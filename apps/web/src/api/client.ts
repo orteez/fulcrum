@@ -55,19 +55,21 @@ function serverMessage(body: unknown): string | undefined {
   return undefined;
 }
 
+/** Builds the typed `ApiError` for a non-2xx response (shared by `request` and `downloadExport`). */
+async function apiErrorFromResponse(res: Response, opts: RequestOptions): Promise<ApiError> {
+  const body = await readErrorBody(res);
+  const message =
+    (opts.useServerMessage === false ? undefined : serverMessage(body)) ?? `${opts.fallback} (${res.status})`;
+  return new ApiError(message, res.status, body, res.headers.get('x-request-id'));
+}
+
 /**
  * The one HTTP entry point for the SPA: JSON in/out, typed `ApiError` (status, body, x-request-id) on non-2xx.
  * Transport failures and `AbortError` propagate untouched so `createRequestGuard` can classify them.
  */
 async function request<T>(url: string, opts: RequestOptions): Promise<T> {
   const res = await fetch(url, { signal: opts.signal });
-  if (!res.ok) {
-    const body = await readErrorBody(res);
-    const message =
-      (opts.useServerMessage === false ? undefined : serverMessage(body)) ??
-      `${opts.fallback} (${res.status})`;
-    throw new ApiError(message, res.status, body, res.headers.get('x-request-id'));
-  }
+  if (!res.ok) throw await apiErrorFromResponse(res, opts);
   const text = await res.text();
   try {
     return JSON.parse(text) as T;
@@ -128,4 +130,35 @@ export async function fetchStintRibbons(
     `/api/ribbons?ast=${encodeURIComponent(encodeAstToUrlParam(ast))}${suffix}`,
     { signal, fallback: 'Ribbons query failed' },
   );
+}
+
+export type ExportKind = 'query' | 'chemistry' | 'ribbons';
+export type ExportFormat = 'csv' | 'json' | 'parquet';
+
+export function exportUrl(kind: ExportKind, format: ExportFormat, ast: QueryAST, gameId?: string): string {
+  const game = kind === 'ribbons' && gameId ? `&gameId=${encodeURIComponent(gameId)}` : '';
+  return `/api/export?kind=${kind}&format=${format}&ast=${encodeURIComponent(encodeAstToUrlParam(ast))}${game}`;
+}
+
+/** `filename="..."` from a Content-Disposition header, restricted to a safe character set. */
+export function filenameFromDisposition(header: string | null, fallback: string): string {
+  const m = /filename="([A-Za-z0-9._-]{1,128})"/.exec(header ?? '');
+  return m?.[1] ?? fallback;
+}
+
+/**
+ * Downloads an export as a Blob. The one deliberate exception to `request<T>()` (a binary body cannot be
+ * JSON-parsed); non-2xx responses still become the same typed `ApiError` (status, body, x-request-id) and
+ * `AbortError` propagates untouched.
+ */
+export async function downloadExport(
+  kind: ExportKind,
+  format: ExportFormat,
+  ast: QueryAST,
+  opts: { gameId?: string; signal?: AbortSignal } = {},
+): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(exportUrl(kind, format, ast, opts.gameId), { signal: opts.signal });
+  if (!res.ok) throw await apiErrorFromResponse(res, { fallback: 'Export failed' });
+  const blob = await res.blob();
+  return { blob, filename: filenameFromDisposition(res.headers.get('content-disposition'), `fulcrum-${kind}.${format}`) };
 }
