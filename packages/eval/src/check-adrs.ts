@@ -12,7 +12,9 @@ if (!res.passed) {
   process.exit(1);
 }
 
-console.info(`ADR Governance Check PASSED: ${res.count}/${res.count} ADRs valid and indexed.`);
+console.info(
+  `ADR Governance Check PASSED: ${res.count}/${res.count} ADRs valid and indexed; ${res.pathsChecked} referenced paths exist.`,
+);
 for (const adr of res.adrs) {
   console.info(`  [${adr.id}] ${adr.status.padEnd(10)} ${adr.date}  ${adr.filename}`);
 }

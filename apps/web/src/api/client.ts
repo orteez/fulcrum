@@ -12,12 +12,71 @@ export interface NlApiResponse extends NlCompileResult {
   compileTimeMs: number;
 }
 
-export async function fetchMeta(sport = 'nba', signal?: AbortSignal): Promise<MetaResponse> {
-  const res = await fetch(`/api/meta?sport=${encodeURIComponent(sport)}`, { signal });
-  if (!res.ok) {
-    throw new Error(`Failed to load metadata (${res.status})`);
+/** Non-2xx API response. `message` is the server's `error` string when present, else `<fallback> (<status>)`. */
+export class ApiError extends Error {
+  readonly status: number;
+  /** Parsed JSON error body (or raw text / null when it was not JSON). */
+  readonly body: unknown;
+  /** Value of the `x-request-id` response header (ADR-0015), for correlating with server logs. */
+  readonly requestId: string | null;
+
+  constructor(message: string, status: number, body: unknown, requestId: string | null) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.body = body;
+    this.requestId = requestId;
   }
-  return (await res.json()) as MetaResponse;
+}
+
+interface RequestOptions {
+  signal?: AbortSignal | undefined;
+  /** Message prefix when the server supplies no `error` string: `<fallback> (<status>)`. */
+  fallback: string;
+  /** When false the server's `error` text is ignored (metadata keeps a fixed, status-only message). */
+  useServerMessage?: boolean;
+}
+
+async function readErrorBody(res: Response): Promise<unknown> {
+  const text = await res.text().catch(() => '');
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+function serverMessage(body: unknown): string | undefined {
+  if (body !== null && typeof body === 'object' && 'error' in body) {
+    const e = (body as { error: unknown }).error;
+    if (typeof e === 'string' && e.length > 0) return e;
+  }
+  return undefined;
+}
+
+/**
+ * The one HTTP entry point for the SPA: JSON in/out, typed `ApiError` (status, body, x-request-id) on non-2xx.
+ * Transport failures and `AbortError` propagate untouched so `createRequestGuard` can classify them.
+ */
+async function request<T>(url: string, opts: RequestOptions): Promise<T> {
+  const res = await fetch(url, { signal: opts.signal });
+  if (!res.ok) {
+    const body = await readErrorBody(res);
+    const message =
+      (opts.useServerMessage === false ? undefined : serverMessage(body)) ??
+      `${opts.fallback} (${res.status})`;
+    throw new ApiError(message, res.status, body, res.headers.get('x-request-id'));
+  }
+  return (await res.json()) as T;
+}
+
+export async function fetchMeta(sport = 'nba', signal?: AbortSignal): Promise<MetaResponse> {
+  return request<MetaResponse>(`/api/meta?sport=${encodeURIComponent(sport)}`, {
+    signal,
+    fallback: 'Failed to load metadata',
+    useServerMessage: false,
+  });
 }
 
 export async function compileNlQuery(
@@ -25,38 +84,27 @@ export async function compileNlQuery(
   sport = 'nba',
   signal?: AbortSignal,
 ): Promise<NlApiResponse> {
-  const res = await fetch(
+  return request<NlApiResponse>(
     `/api/nl-to-ast?q=${encodeURIComponent(query)}&sport=${encodeURIComponent(sport)}`,
-    { signal },
+    { signal, fallback: 'NL compile failed' },
   );
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error ?? `NL compile failed (${res.status})`);
-  }
-  return (await res.json()) as NlApiResponse;
 }
 
 export async function executeQueryAst(ast: QueryAST, signal?: AbortSignal): Promise<QueryResult> {
-  const encoded = encodeAstToUrlParam(ast);
-  const res = await fetch(`/api/query?ast=${encodeURIComponent(encoded)}`, { signal });
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error ?? `Query execution failed (${res.status})`);
-  }
-  return (await res.json()) as QueryResult;
+  return request<QueryResult>(`/api/query?ast=${encodeURIComponent(encodeAstToUrlParam(ast))}`, {
+    signal,
+    fallback: 'Query execution failed',
+  });
 }
 
 export async function fetchChemistryGraph(
   ast: QueryAST,
   signal?: AbortSignal,
 ): Promise<ChemistryGraphData> {
-  const encoded = encodeAstToUrlParam(ast);
-  const res = await fetch(`/api/chemistry?ast=${encodeURIComponent(encoded)}`, { signal });
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error ?? `Chemistry query failed (${res.status})`);
-  }
-  return (await res.json()) as ChemistryGraphData;
+  return request<ChemistryGraphData>(
+    `/api/chemistry?ast=${encodeURIComponent(encodeAstToUrlParam(ast))}`,
+    { signal, fallback: 'Chemistry query failed' },
+  );
 }
 
 export async function fetchStintRibbons(
@@ -64,12 +112,9 @@ export async function fetchStintRibbons(
   gameId?: string,
   signal?: AbortSignal,
 ): Promise<StintRibbonData> {
-  const encoded = encodeAstToUrlParam(ast);
   const suffix = gameId ? `&gameId=${encodeURIComponent(gameId)}` : '';
-  const res = await fetch(`/api/ribbons?ast=${encodeURIComponent(encoded)}${suffix}`, { signal });
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error ?? `Ribbons query failed (${res.status})`);
-  }
-  return (await res.json()) as StintRibbonData;
+  return request<StintRibbonData>(
+    `/api/ribbons?ast=${encodeURIComponent(encodeAstToUrlParam(ast))}${suffix}`,
+    { signal, fallback: 'Ribbons query failed' },
+  );
 }

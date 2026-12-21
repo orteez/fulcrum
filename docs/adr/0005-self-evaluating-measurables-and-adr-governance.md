@@ -12,10 +12,11 @@ Fast agentic iteration risks silent regressions in OLAP latency, SQL-to-domain a
 
 Maintain a first-class `@fulcrum/eval` workspace package (`pnpm eval`) executed inside `pnpm check` that emits structured machine-readable measurables (`eval-report.json`) and fails with a non-zero exit code if any gate drops below threshold.
 
-Enforce Architecture Decision Records (`docs/adr/`) with an automated validator (`pnpm adr:check`, wired as Eval Gate #5) verifying:
+Enforce Architecture Decision Records (`docs/adr/`) with an automated validator (`pnpm adr:check`, also run as the "ADR Governance Audit" eval gate) verifying:
 - Sequential 4-digit IDs (`0001..000N`) with no gaps or duplicates
 - Required metadata (`Status`, `Date`) and required sections (`Context`, `Decision`, `Consequences`, `Measurables & Verification`)
 - Bidirectional parity between files in `docs/adr/` and links inside `docs/adr/INDEX.md`
+- Every concrete backticked `packages/...` or `apps/...` path mentioned in an ADR or in `INDEX.md` exists in the repository (globs, placeholders such as `<name>`, and lines that say a file was removed/deleted/renamed are skipped), so records cannot silently point at files that no longer exist (added 2026-12-21)
 
 ## Consequences
 

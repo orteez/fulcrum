@@ -41,9 +41,9 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - Never use `\b` around non-word punctuation (`/`, `&`, `,`). Use `(?<![a-z0-9])...(?![a-z0-9])` boundaries in `packages/core/src/nl/compiler.ts` and ensure `normalizeText` preserves required delimiters (`,`, `&`, `/`).
 
 9. **Race-free React queries**
-   - Guard async fetches and multi-step NL compiles in `apps/web/src/App.tsx` with a monotonic `requestSeqRef`, `AbortController` (including unmount cleanup), and `activeTabRef` to read the live tab after async compilation.
-   - Check `requestSeqRef.current !== reqId || signal.aborted` before every `setState` (including `setLoading(false)`), ignore `AbortError`, and clear inactive tab state when the active AST changes.
-   - Keep `runTabQueries` dependencies stable so initial metadata hydration does not re-run on tab/game switches.
+   - Route every async fetch and multi-step NL compile through the one `createRequestGuard()` owned by `createSessionController` (`apps/web/src/lib/session-controller.ts`, built on `lib/request-guard.ts`). `guard.begin()` bumps a monotonic id, aborts the previous request and returns `{ signal, isCurrent, isStale, shouldReportError }`.
+   - Check `req.isStale()` (superseded OR aborted) after every `await` before dispatching a result; settle `loading` only when `req.isCurrent()`; report errors only when `req.shouldReportError(err)` (never `AbortError`, never from a superseded request). Call `guard.abort()` on unmount (`useQuerySession` cleanup). Clear inactive tab results when the AST changes (`query/started` with `clearInactiveFor`).
+   - Read the live tab, game and AST from the controller state, never from a closure captured before an `await`. Create the controller once (stable identity) so initial metadata hydration does not re-run on tab/game switches. Add new async flows to the controller and its tests rather than ad-hoc refs in components.
 
 10. **Self-bootstrapping monorepo scripts**
     - Keep `pnpm dev` compiling workspace library dependencies (`@fulcrum/core`, `@fulcrum/engine`) before launching apps so fresh clones start cleanly.
@@ -95,8 +95,14 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Surface the categorical `state` (`clear` / `check_parse` / `needs_input`), unmatched words, assumptions, and defaults in the "Parsed as" panel. Do not reintroduce a numeric `confidence`. Neutral connectors and typo-near-misses must warn or ask, not guess.
 
 21. **Route every AST change through one undoable entry point**
-    - In `apps/web/src/App.tsx`, change the query only through `commitAst` (backed by `lib/ast-history.ts`), so NL submits, presets, chip edits, graph clicks, and URL loads are all undoable, regenerate the NL text via `astToNlText`, and show a toast describing automatic rewrites.
+    - In `apps/web`, change the query only through the session's commit path (`ast/committed` in `lib/query-session.ts`, dispatched by `createSessionController`; undo/redo only via `stepHistory`; backed by `lib/ast-history.ts`), so NL submits, presets, chip edits, graph clicks, and URL loads are all undoable, regenerate the NL text via `astToNlText`, and show a toast describing automatic rewrites.
     - Keep `ast`, `tab`, and `game` in the URL via `lib/url-sync.ts`; a malformed `ast` param must show a notice and fall back to the default query.
+
+22. **Web session state is a pure reducer; async lives in the controller (ADR-0023)**
+    - All query/session state is one `SessionState` in `apps/web/src/lib/query-session.ts`. Add a transition as a `SessionAction` + reducer case + node test; do not add `useState`/refs for query state in components, and keep each user gesture a single dispatch so no half-applied state is ever rendered.
+    - The reducer is pure (no fetches, timers, `window`, or `Date`); derived values belong in selectors (`selectActiveTabQuery`, `selectShareView`, ...). `history/step` must return the identical state object when there is nothing to undo/redo.
+    - Fetching, abort, URL hydration order and the NL compile flow live in `lib/session-controller.ts` with an injected `SessionApi` (test races with deferred fakes). `hooks/useQuerySession.ts` only binds lifecycle (subscribe, unmount abort, address-bar sync, keyboard shortcut).
+    - Every HTTP call goes through `request<T>()` in `apps/web/src/api/client.ts` (typed `ApiError` with `status`, `body`, `requestId`; `AbortError` propagates untouched); do not call `fetch` directly from components or the controller.
 
 ## Testing & Eval Discipline
 
@@ -115,7 +121,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 5. **Promote bug classes into `pnpm eval`**
    - When fixing a systemic bug class, add permanent cases and assertions to `packages/eval/src/run-eval.ts` so future regressions fail `pnpm check`.
 6. **Web testing without a DOM**
-   - Keep `apps/web` logic in hook-free modules (`src/lib/request-guard.ts`, `url-sync.ts`, `wowy-toggle.ts`) and test it in node; render presentational components with `react-dom/server` `renderToStaticMarkup` and validate SVG output with `@xmldom/xmldom`. Build fixtures via `apps/web/src/test/fixtures.ts` (real `@fulcrum/core` transforms), and add new async/abort flows to `createRequestGuard` rather than ad-hoc refs.
+   - Keep `apps/web` logic in hook-free modules (`src/lib/query-session.ts`, `session-controller.ts`, `request-guard.ts`, `url-sync.ts`, `wowy-toggle.ts`) and test it in node; render presentational components with `react-dom/server` `renderToStaticMarkup` and validate SVG output with `@xmldom/xmldom`. Build fixtures via `apps/web/src/test/fixtures.ts` (real `@fulcrum/core` transforms), and add new async/abort flows to `createRequestGuard` rather than ad-hoc refs.
 
 7. **Prove crash and abuse fixes with real reproductions**
    - Test seed integrity with real child processes (`SIGTERM`/`SIGKILL` mid-seed via `packages/engine/src/__tests__/fixtures/seed-child.ts`) and with `scripts/docker-smoke.sh` (hardened container, SIGTERM during seed).

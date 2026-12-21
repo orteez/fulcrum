@@ -30,5 +30,5 @@ Custom user metric expressions use a safe recursive-descent arithmetic parser ov
 
 ## Measurables & Verification
 
-- `pnpm eval` Gate #3 (NL → AST Compiler & Codec): `>= 95%` exact AST match on 26 golden cases, `100%` Zod schema validity, and `100%` lossless URL codec round-trip.
+- `pnpm eval` gate "NL → AST Compiler & Codec": `>= 95%` exact AST match on 26 golden cases, `100%` Zod schema validity, `100%` lossless URL codec round-trip, and (ADR-0020) all `NL_TRANSPARENCY_CASES`.
 - Custom metric unit tests in `core.test.ts` verify malicious identifiers (`process.exit(1)`) are rejected.

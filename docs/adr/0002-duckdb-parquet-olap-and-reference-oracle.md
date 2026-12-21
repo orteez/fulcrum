@@ -4,6 +4,8 @@
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 
+> **Amendment (2026-12-21):** the oracle imports only types from `@fulcrum/core`, never SQL or the metric layer (`buildCohortMetrics`), and parity is asserted on raw team totals (ADR-0019). It still re-implements the same domain conventions as the SQL (flag perspectives, `score_diff` inversion, expected-points inputs), so a convention both sides get wrong would pass parity; independent domain-invariant tests cover that gap (`AGENTS.md`, Testing rule 1).
+
 ## Context
 
 Arbitrary WOWY lineup queries (`hasAll(lineup, [A, B]) AND NOT hasAny(lineup, [C])`) combined with nested boolean context filters require sub-100ms latency without forcing self-hosters to operate a distributed ClickHouse cluster on day one.
@@ -17,7 +19,7 @@ Maintain an independent, brute-force TypeScript **Reference Oracle** (`packages/
 ## Consequences
 
 ### Positive
-- Sub-50ms p95 latency on 12k+ stints / 26k+ events with zero external database process.
+- p95 latency far inside the 100 ms gate (tens of milliseconds, machine-dependent) on 12k+ stints / 26k+ events with zero external database process.
 - Parquet files remain portable to ClickHouse, BigQuery, Trino, or Python notebooks as data scale grows.
 - Zero-trust SQL compiler (`sql-compiler.ts`) strictly validates identifiers and numeric bounds, preventing SQL injection.
 
@@ -26,5 +28,5 @@ Maintain an independent, brute-force TypeScript **Reference Oracle** (`packages/
 
 ## Measurables & Verification
 
-- `pnpm eval` Gate #1 (OLAP Latency): `p95 < 100ms` across 50 diverse WOWY + context queries.
-- `pnpm eval` Gate #2 (Oracle Accuracy Audit): `12/12 (100.0%)` exact parity within `1e-4` float tolerance.
+- `pnpm eval` gate "OLAP Latency": `p95 < 100ms` across 50 diverse WOWY + context queries.
+- `pnpm eval` gate "Oracle Accuracy Audit": `14/14 (100.0%)` cases with exact raw-total parity (12 fields x cohort x side, tolerance `1e-6`; ADR-0007, ADR-0019).

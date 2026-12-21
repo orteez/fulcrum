@@ -37,7 +37,7 @@ Lineup splits compare the subject's own shots in both cohorts. The plain ON/OFF 
 
 ## Measurables & Verification
 
-- `pnpm eval` Gate #2: SQL cohort possessions, `offRtg`, `defRtg`, `xOffRtg`, `tsPct`, and `rimFreq` match the independent TypeScript oracle within `1e-4`.
+- `pnpm eval` gate "Oracle Accuracy Audit": the SQL's raw cohort totals (possessions, points, expected points, shot counts, per side) match the TypeScript oracle's `RawTeamTotals` (tolerance `1e-6`, ADR-0019). `offRtg`, `defRtg`, `xOffRtg`, `tsPct` and `rimFreq` are then derived once by `buildCohortMetrics` from those totals and checked against a textbook reimplementation in tests, not against the oracle.
 - `engine.test.ts` asserts ON/OFF zone-count totals equal the oracle's exactly, `rimFreq` parity, and `0 < shotShare < 0.5` for Cohort A (`0` for Cohort B).
 - `core.test.ts` covers Delta Court shift vectors and Confidence Halo computation.
 

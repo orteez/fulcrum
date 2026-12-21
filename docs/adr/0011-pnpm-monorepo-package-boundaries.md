@@ -24,15 +24,15 @@ Use a **pnpm workspace** (`pnpm-workspace.yaml`: `packages/*`, `apps/*`) with a 
 
 - `@fulcrum/core` must stay free of Node built-ins and native modules so the web app can import it directly.
 - `@fulcrum/web` depends only on `@fulcrum/core` and talks to the engine over HTTP.
-- Libraries are compiled with `tsc` to `dist/` and consumed through `exports` (`types` + `import`). The root `build` and `dev` scripts build `core` → `engine` → `api` → `web` → `eval` in order, so a fresh clone works (ADR-0007).
+- Libraries are compiled with `tsc` to `dist/` and consumed through `exports` (`types` + `import`). The root `build` script builds `core` → `engine` → `api` → `web` → `eval` in order, and `dev` builds `core` and `engine` before starting the API and Vite, so a fresh clone works (ADR-0007).
 - Shared strict compiler settings live in `tsconfig.base.json` (`strict`, `noUncheckedIndexedAccess`, `isolatedModules`, `NodeNext`). One root `eslint.config.mjs` and one `vitest.config.ts` cover all packages.
-- `pnpm check` is the single pre-commit gate: `build && typecheck && lint && test && eval`.
+- `pnpm check` is the single pre-commit gate: `build && typecheck && lint && test && eval` (the eval run includes the ADR governance gate).
 
 ## Consequences
 
 ### Positive
 - Browser bundles never include native or Node-only code; the boundary is enforced by package dependencies, not convention.
-- Pure logic in `core` is reused by the API, web, eval, and the reference oracle, so there is one implementation of each transform.
+- Pure logic in `core` (schemas, AST, NL compiler, chart transforms, metric layer, inference) is reused by the API, web and eval, so each chart/metric transform has one implementation. The SQL aggregation and the reference oracle deliberately remain two independent implementations of the raw cohort totals (ADR-0002).
 - One lockfile and one command (`pnpm check`) verify the whole system.
 
 ### Trade-offs

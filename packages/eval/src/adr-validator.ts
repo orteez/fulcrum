@@ -13,6 +13,8 @@ export interface AdrValidationResult {
   count: number;
   adrs: AdrRecordInfo[];
   errors: string[];
+  /** Number of distinct repo paths (`packages/...`, `apps/...`) that ADRs reference and that were verified to exist. */
+  pathsChecked: number;
 }
 
 const REQUIRED_SECTIONS = [
@@ -27,11 +29,54 @@ const STATUS_RE = /^- \*\*Status:\*\*\s*(.+)$/m;
 const DATE_RE = /^- \*\*Date:\*\*\s*(\d{4}-\d{2}-\d{2})\s*$/m;
 const INDEX_LINK_RE = /\[(\d{4})\]\(\.\/([^)]+\.md)\)/g;
 
+const BACKTICK_RE = /`([^`\n]+)`/g;
+/** A path mention is only checked when it is a concrete `packages/...` / `apps/...` path. */
+const REPO_PATH_RE = /^(?:packages|apps)\/[A-Za-z0-9_.@/-]+$/;
+/** Globs and placeholders are patterns, not files: `packages/*`, `apps/<name>`, `packages/{a,b}`, `$DIR/...`. */
+const PATTERN_CHARS_RE = /[*?[\]{}<>$|\s]|\.\.\.|…|\bNNNN\b|\bXXXX?\b/;
+/** A line that says the file is gone (e.g. "removed `packages/x.ts`") is history, not a live reference. */
+const REMOVED_LINE_RE = /\b(?:removed|deleted|renamed|formerly|no longer)\b/i;
+
+export interface PathReference {
+  /** Normalized path (anchors, `:line` suffixes and trailing punctuation stripped). */
+  path: string;
+  /** 1-based line number of the mention. */
+  line: number;
+}
+
+/**
+ * Extracts concrete backticked repo paths (`packages/...` or `apps/...`) from markdown. Skips globs,
+ * placeholders and any path mentioned on a line that says it was removed/deleted/renamed.
+ */
+export function extractPathReferences(markdown: string): PathReference[] {
+  const refs: PathReference[] = [];
+  const lines = markdown.split('\n');
+  lines.forEach((text, idx) => {
+    if (REMOVED_LINE_RE.test(text)) return;
+    BACKTICK_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = BACKTICK_RE.exec(text)) !== null) {
+      const raw = m[1];
+      if (!raw || PATTERN_CHARS_RE.test(raw.trim())) continue;
+      const cleaned = raw
+        .trim()
+        .replace(/#.*$/, '')
+        .replace(/:\d+(?:-\d+)?$/, '')
+        .replace(/[.,;:]+$/, '');
+      if (!REPO_PATH_RE.test(cleaned) || PATTERN_CHARS_RE.test(cleaned)) continue;
+      refs.push({ path: cleaned, line: idx + 1 });
+    }
+  });
+  return refs;
+}
+
 /**
  * Machine-verifies Architecture Decision Records in `docs/adr/`:
  * - Sequential 4-digit IDs (`0001..000N`) with no gaps or duplicates
  * - Required metadata (`Status`, `Date`) and required sections
  * - 100% bidirectional parity with `docs/adr/INDEX.md`
+ * - Every concrete backticked `packages/...` / `apps/...` path mentioned in an ADR or the index exists
+ *   (globs/placeholders and lines that say a file was removed/deleted are skipped)
  */
 export function validateAdrs(repoRoot: string): AdrValidationResult {
   const adrDir = path.join(repoRoot, 'docs', 'adr');
@@ -44,6 +89,7 @@ export function validateAdrs(repoRoot: string): AdrValidationResult {
       count: 0,
       adrs,
       errors: [`ADR directory missing: ${adrDir}`],
+      pathsChecked: 0,
     };
   }
 
@@ -134,10 +180,26 @@ export function validateAdrs(repoRoot: string): AdrValidationResult {
     }
   }
 
+  // Verify that concrete file/dir paths mentioned in the records still exist.
+  const checkedPaths = new Set<string>();
+  const docsToScan = fs.existsSync(indexPath) ? [...files, 'INDEX.md'] : files;
+  for (const filename of docsToScan) {
+    const content = fs.readFileSync(path.join(adrDir, filename), 'utf8');
+    for (const ref of extractPathReferences(content)) {
+      checkedPaths.add(ref.path);
+      if (!fs.existsSync(path.join(repoRoot, ref.path))) {
+        errors.push(
+          `${filename}:${ref.line}: references missing path \`${ref.path}\` (fix the path, or say it was removed on that line)`,
+        );
+      }
+    }
+  }
+
   return {
     passed: errors.length === 0 && adrs.length > 0,
     count: adrs.length,
     adrs,
     errors,
+    pathsChecked: checkedPaths.size,
   };
 }

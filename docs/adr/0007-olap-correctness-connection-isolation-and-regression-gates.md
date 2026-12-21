@@ -22,13 +22,13 @@ A codebase review following the initial release and ADR-0006 visualization addit
 3. **Per-query DuckDB connection isolation:** Replace the shared `this.conn` with isolated per-query connections (`runQueryAll`) closed in `finally`.
 4. **Deterministic post-filter sampling:** Sample shot chart dots per cohort inside subqueries using `ORDER BY hash(event_id) LIMIT 260`.
 5. **ON/OFF population symmetry & `subject_attempts`:** Aggregate team shots on both sides of ON vs OFF splits for zone deltas and `Rim%`, while separately counting `subject_attempts` for player-level `shotShare`.
-6. **Alias-safe SQL & hardened API/NL/UI contracts:** Pass validated `tableAlias` directly into the SQL compiler, use numeric chemistry node aliases, normalize `LLM_*` env vars with `.trim() || undefined`, guard non-object `POST /api/ribbons` payloads, fix punctuation boundaries in the NL compiler, and guard React fetches with `requestSeqRef` + `AbortController` + `activeTabRef`.
-7. **Persistent engineering rules (`AGENTS.md`) & expanded gates:** Record reusable building patterns and testing invariants in root `AGENTS.md`, add targeted regression tests across `core`, `engine`, and `api`, and expand `pnpm eval` Gate #2 from 12 to 14 oracle cases including `vs_top10_def`, `duration_sec`, and `rimFreq` parity.
+6. **Alias-safe SQL & hardened API/NL/UI contracts:** Pass validated `tableAlias` directly into the SQL compiler, use numeric chemistry node aliases, normalize `LLM_*` env vars with `.trim() || undefined`, guard non-object `POST /api/ribbons` payloads, fix punctuation boundaries in the NL compiler, and guard React fetches with a monotonic request id + `AbortController` (originally `requestSeqRef` + `activeTabRef` in `App.tsx`; now `createRequestGuard`, see ADR-0023).
+7. **Persistent engineering rules (`AGENTS.md`) & expanded gates:** Record reusable building patterns and testing invariants in root `AGENTS.md`, add targeted regression tests across `core`, `engine`, and `api`, and expand the `pnpm eval` "Oracle Accuracy Audit" gate from 12 to 14 oracle cases including `vs_top10_def`, `duration_sec`, and `rimFreq` parity.
 
 ## Consequences
 
 ### Positive
-- Eliminates shared-connection race conditions while maintaining ~19ms p95 OLAP latency across 50 queries.
+- Eliminates shared-connection race conditions while keeping p95 OLAP latency well under the 100ms gate (about 19ms when this ADR was written; the gate, not that number, is the contract).
 - Preserves backward compatibility with legacy Parquet datasets missing `defense_context_flags` or denormalized event columns.
 - Breaks shared SQL/oracle blind spots via independent domain-invariant assertions and permanent `pnpm eval` cases.
 - Codifies project building and testing patterns in `AGENTS.md` for future contributors and coding agents.
@@ -39,7 +39,7 @@ A codebase review following the initial release and ADR-0006 visualization addit
 
 ## Measurables & Verification
 
-- `pnpm eval` Gate #1 (OLAP Latency): `p95 < 100ms` with isolated per-query connections (`19.21ms` measured).
-- `pnpm eval` Gate #2 (Oracle Accuracy Audit): `14/14 (100.0%)` exact parity including `vs_top10_def`, `duration_sec`, and `rimFreq`.
-- `pnpm eval` Gate #5 (ADR Governance Audit): `7/7` valid & indexed.
+- `pnpm eval` gate "OLAP Latency": `p95 < 100ms` with isolated per-query connections.
+- `pnpm eval` gate "Oracle Accuracy Audit": `14/14 (100.0%)` exact parity including `vs_top10_def`, `duration_sec`, and `rimFreq`.
+- `pnpm eval` gate "ADR Governance Audit": every ADR valid & indexed.
 - Unit & regression tests cover concurrency (12 overlapping queries), legacy `stints.parquet` loading, ON/OFF team-shot parity & `shotShare` bounds, 260-dot post-filter sampling, empty/whitespace LLM env vars, malformed JSON bodies, and `w/` NL polarity permutations.
