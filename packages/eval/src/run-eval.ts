@@ -21,16 +21,21 @@ import {
 } from '@fulcrum/core';
 import {
   compileFilterNodeToSql,
+  acquireSeedLock,
   ensureDataset,
   evaluateChemistryPairWithOracle,
   evaluateQueryWithOracle,
   FulcrumQueryRunner,
   generateNbaDataset,
   hasParquetDataset,
+  inspectDataset,
   generateRandomAsts,
+  QueryAbortedError,
+  QueryGovernor,
+  QueryOverloadedError,
   writeDatasetToParquet,
 } from '@fulcrum/engine';
-import { createServer, NBA_PRESET_QUERIES } from '@fulcrum/api';
+import { createServer, NBA_PRESET_QUERIES, rateLimitKey, readEdgeEnv, FixedWindowRateLimiter } from '@fulcrum/api';
 import { validateAdrs } from './adr-validator.js';
 
 function percentile(sorted: readonly number[], p: number): number {
@@ -711,6 +716,95 @@ async function runEval() {
       } finally {
         await limited.app.close();
       }
+
+      // (f) ADR-0017/0018 amendments: restart-safe lock, repeated query params, governor queue/abort, health, config.
+      const lockDir = path.join(os.tmpdir(), `fulcrum-eval-lock-${process.pid}-${Date.now()}`);
+      try {
+        fs.mkdirSync(lockDir, { recursive: true });
+        // a restarted container reuses pid AND hostname; only the per-process nonce marks the old lock as dead
+        fs.writeFileSync(
+          path.join(lockDir, '.seed.lock'),
+          JSON.stringify({ pid: process.pid, host: os.hostname(), startedAt: Date.now(), nonce: 'previous-incarnation', token: 'old' }),
+        );
+        const t0 = Date.now();
+        const takenOver = await acquireSeedLock(lockDir, () => false, { pollMs: 10, waitTimeoutMs: 5_000 });
+        note('lock left by a previous incarnation (same pid + host, foreign nonce) is stale immediately', takenOver !== null && Date.now() - t0 < 2_000);
+        takenOver?.release();
+        note('release() removes only our own lock', !fs.existsSync(path.join(lockDir, '.seed.lock')));
+      } finally {
+        fs.rmSync(lockDir, { recursive: true, force: true });
+      }
+
+      const markerDir = path.join(os.tmpdir(), `fulcrum-eval-marker-${process.pid}-${Date.now()}`);
+      try {
+        await writeDatasetToParquet(markerDir, { games: 6, seed: 11 });
+        fs.writeFileSync(path.join(markerDir, '.seed-in-progress'), '1\n');
+        note('stale seed marker next to a valid manifest stays valid', inspectDataset(markerDir).state === 'valid');
+        fs.appendFileSync(path.join(markerDir, 'stints.parquet'), 'junk');
+        note('marker + manifest + size mismatch is invalid (no auto-wipe)', inspectDataset(markerDir).state === 'invalid');
+      } finally {
+        fs.rmSync(markerDir, { recursive: true, force: true });
+      }
+
+      const ast0 = encodeAstToUrlParam(preset0Ast());
+      const repeated: number[] = [];
+      for (const ep of ['query', 'chemistry', 'ribbons']) {
+        repeated.push((await app.inject({ method: 'GET', url: `/api/${ep}?ast=${ast0}&ast=${ast0}` })).statusCode);
+      }
+      note('repeated ?ast= -> 400 on query/chemistry/ribbons (never 500)', repeated.every((c) => c === 400));
+
+      const longSport = 'LEAK'.padEnd(2_000, 'x');
+      const sportRes = await app.inject({ method: 'POST', url: '/api/query', payload: { ...preset0Ast(), sport: longSport } });
+      const unknownSport = await app.inject({ method: 'GET', url: '/api/meta?sport=SECRETSPORT' });
+      note(
+        'over-long / unknown sport -> 400 without echoing the value',
+        sportRes.statusCode === 400 && unknownSport.statusCode === 400 && !sportRes.body.includes('LEAK') && !unknownSport.body.includes('SECRETSPORT'),
+      );
+
+      const health = (await app.inject({ method: 'GET', url: '/api/health?detail=1' })).json() as Record<string, unknown>;
+      note('health default is minimal (status + dataset.source only)', Object.keys(health).sort().join() === 'dataset,status' && JSON.stringify(health.dataset) === '{"source":"synthetic"}');
+
+      const gov = new QueryGovernor({ maxConcurrent: 1, maxQueued: 4, maxQueueWaitMs: 50, timeoutMs: 5_000 });
+      let releaseSlot!: () => void;
+      const holder = gov.run(() => new Promise<void>((r) => (releaseSlot = r)));
+      await new Promise((r) => setTimeout(r, 5));
+      const shed = await gov.run(async () => 'ran').then(() => 'ran', (e: unknown) => (e instanceof QueryOverloadedError ? 'shed' : 'other'));
+      note('queued request is shed after MAX_QUEUE_WAIT_MS (503 semantics)', shed === 'shed');
+      const gone = new AbortController();
+      const abandoned = gov.run(async () => 'ran', { signal: gone.signal }).then(() => 'ran', (e: unknown) => (e instanceof QueryAbortedError ? 'aborted' : 'other'));
+      await new Promise((r) => setTimeout(r, 5));
+      const queuedBefore = gov.stats().queued;
+      gone.abort();
+      note('client abort frees the queue slot', (await abandoned) === 'aborted' && queuedBefore === 1 && gov.stats().queued === 0);
+      releaseSlot();
+      await holder;
+
+      const fast = await createServer({ dataDir, autoSeed: false, logLevel: 'silent', runnerOptions: { governor: { timeoutMs: 1 }, cacheSize: 0 } });
+      try {
+        const timeoutCodes = [
+          (await fast.app.inject({ method: 'POST', url: '/api/chemistry', payload: preset0Ast() })).statusCode,
+          (await fast.app.inject({ method: 'POST', url: '/api/ribbons', payload: preset0Ast() })).statusCode,
+        ];
+        note('chemistry and ribbons statements hitting the governor deadline -> 504', timeoutCodes.join() === '504,504');
+      } finally {
+        await fast.app.close();
+      }
+
+      const throws = (fn: () => unknown, re: RegExp) => {
+        try {
+          fn();
+          return false;
+        } catch (e) {
+          return e instanceof Error && re.test(e.message);
+        }
+      };
+      note('TRUST_PROXY=true refused without TRUST_PROXY_UNSAFE_ALLOW_ALL', throws(() => readEdgeEnv({ TRUST_PROXY: 'true' }), /TRUST_PROXY_UNSAFE_ALLOW_ALL/));
+      note('BODY_LIMIT_BYTES=0 and NL_RATE_LIMIT_PER_MIN=0 are startup errors', throws(() => readEdgeEnv({ BODY_LIMIT_BYTES: '0' }), /BODY_LIMIT_BYTES/) && throws(() => readEdgeEnv({ NL_RATE_LIMIT_PER_MIN: '0' }), /NL_RATE_LIMIT_PER_MIN/));
+      note('IPv6 /64 grouping in limiter keys', rateLimitKey('2001:db8:1:2::1') === rateLimitKey('2001:db8:1:2:ffff::9') && rateLimitKey('2001:db8:1:2::1') !== rateLimitKey('2001:db8:1:3::1'));
+      const flood = new FixedWindowRateLimiter(3, 60_000, 20);
+      for (let i = 0; i < 5; i++) flood.check('limited-client', 1_000 + i);
+      for (let i = 0; i < 500; i++) flood.check(`noise-${i}`, 1_100 + i);
+      note('key flood cannot evict an actively limited client', !flood.check('limited-client', 2_000).allowed);
 
       const govPassed = govChecks.filter((c) => c.ok).length;
       gates.push({

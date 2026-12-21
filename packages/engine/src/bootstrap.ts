@@ -24,6 +24,8 @@ export interface EnsureDatasetOptions {
   lock?: SeedLockOptions;
   generate?: GenerateOptions;
   log?: (message: string) => void;
+  /** Receives operator-facing warnings (logged once per `ensureDataset` call). Defaults to `console.warn`. */
+  warn?: (message: string) => void;
 }
 
 export interface EnsureDatasetResult {
@@ -31,7 +33,13 @@ export interface EnsureDatasetResult {
   manifest: DatasetManifest | null;
   /** True when this call generated the data (false for pre-existing or another replica's seed). */
   seeded: boolean;
+  /** Operator-facing caveats about the served dataset (e.g. an external dataset without a manifest). */
+  warnings: string[];
 }
+
+export const EXTERNAL_DATASET_WARNING =
+  'External dataset has no MANIFEST.json: it is trusted by Parquet file magic only (no size/checksum/schema-version ' +
+  'verification). Add a manifest with source "external" to enable integrity checks; it is never auto-migrated.';
 
 /** Parses a boolean env flag; unset/blank -> undefined, malformed -> startup error. */
 export function parseBooleanEnv(name: string, raw: string | undefined): boolean | undefined {
@@ -43,8 +51,12 @@ export function parseBooleanEnv(name: string, raw: string | undefined): boolean 
 }
 
 function usable(i: DatasetInspection): EnsureDatasetResult | undefined {
-  if (i.state === 'valid') return { source: i.manifest?.source ?? 'synthetic', manifest: i.manifest, seeded: false };
-  if (i.state === 'external') return { source: 'external', manifest: null, seeded: false };
+  if (i.state === 'valid') {
+    return { source: i.manifest?.source ?? 'synthetic', manifest: i.manifest, seeded: false, warnings: [] };
+  }
+  if (i.state === 'external') {
+    return { source: 'external', manifest: null, seeded: false, warnings: [EXTERNAL_DATASET_WARNING] };
+  }
   return undefined;
 }
 
@@ -57,6 +69,7 @@ export async function ensureDataset(
   options: EnsureDatasetOptions = {},
 ): Promise<EnsureDatasetResult> {
   const log = options.log ?? ((m: string) => console.info(m));
+  const warn = options.warn ?? ((m: string) => console.warn(m));
   const { autoSeed, forceReseed = false } = options;
 
   const initial = inspectDataset(dataDir);
@@ -64,6 +77,7 @@ export async function ensureDataset(
   if (ready) {
     if (ready.source === 'external') {
       log(`Serving external dataset in ${dataDir} (no MANIFEST.json; it will never be overwritten without FORCE_RESEED=1).`);
+      for (const w of ready.warnings) warn(`WARN ${w}`);
     }
     return ready;
   }
@@ -98,6 +112,7 @@ export async function ensureDataset(
     // Another replica seeded while we waited.
     const done = usable(inspectDataset(dataDir)) as EnsureDatasetResult;
     log(`Dataset in ${dataDir} was seeded by another process; using it.`);
+    for (const w of done.warnings) warn(`WARN ${w}`);
     return done;
   }
 
@@ -120,7 +135,7 @@ export async function ensureDataset(
         'This is generated data, not real play-by-play; use `pnpm seed` as an init step in production.',
     );
     const res = await writeDatasetToParquet(dataDir, { ...options.generate, signal: options.signal });
-    return { source: 'synthetic', manifest: res.manifest, seeded: true };
+    return { source: 'synthetic', manifest: res.manifest, seeded: true, warnings: [] };
   } finally {
     lock.release();
   }

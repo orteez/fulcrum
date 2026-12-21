@@ -20,7 +20,14 @@ import {
   type QueryCacheStats,
 } from './result-cache.js';
 import { readManifest, type DatasetManifest, type DatasetSource } from './dataset.js';
-import { QueryGovernor, resolveDuckDbConfig, runQueryAll, type GovernorOptions, type GovernorStats } from './governor.js';
+import {
+  QueryGovernor,
+  resolveDuckDbConfig,
+  runQueryAll,
+  type GovernorOptions,
+  type GovernorStats,
+  type RunOptions,
+} from './governor.js';
 import { BaselineLoader } from './runner/baseline-loader.js';
 import { computeChemistry } from './runner/chemistry.js';
 import { EntityIndex } from './runner/context.js';
@@ -167,25 +174,39 @@ export class FulcrumQueryRunner {
   }
 
   /**
+   * Runs `fn` under the same slot / deadline / abort governance as the built-in endpoints (statements must go
+   * through `runQueryAll`). Used by custom endpoints and by tests that need to hold a slot.
+   */
+  runGoverned<T>(fn: () => Promise<T>, options?: RunOptions): Promise<T> {
+    return this.governor.run(fn, options);
+  }
+
+  /**
    * Cached WOWY query. The caller passes an AST that was ALREADY validated once (API edge /
    * `QueryASTSchema.parse`); the engine does not re-parse. Results are keyed by the normalized AST
    * (wowy/lineup id sets sorted + de-duplicated, key-order independent, `meta` ignored), de-duplicated
    * while in flight, executed under the concurrency/deadline governor, and returned as private clones.
+   * `options.signal` is the caller's cancellation (e.g. a disconnected HTTP client): it frees a queue slot,
+   * or interrupts the running statements once no other caller is waiting on the same computation.
    */
-  async executeQuery(validatedAst: QueryAST): Promise<QueryResult> {
+  async executeQuery(validatedAst: QueryAST, options: RunOptions = {}): Promise<QueryResult> {
     const ast = normalizeQueryAst(validatedAst);
-    const result = await this.cache.getOrCompute(astCacheKey('query', ast), () =>
-      this.governor.run(() => computeQuery(this.deps, ast)),
+    const result = await this.cache.getOrCompute(
+      astCacheKey('query', ast),
+      (signal) => this.governor.run(() => computeQuery(this.deps, ast), { signal }),
+      options.signal,
     );
     // `meta` and id order are not part of the key, so echo the caller's own AST back.
     result.ast = structuredClone(validatedAst);
     return result;
   }
 
-  async executeChemistryQuery(validatedAst: QueryAST): Promise<ChemistryGraphData> {
+  async executeChemistryQuery(validatedAst: QueryAST, options: RunOptions = {}): Promise<ChemistryGraphData> {
     const ast = normalizeQueryAst(validatedAst);
-    return this.cache.getOrCompute(astCacheKey('chemistry', ast), () =>
-      this.governor.run(() => computeChemistry(this.deps, ast)),
+    return this.cache.getOrCompute(
+      astCacheKey('chemistry', ast),
+      (signal) => this.governor.run(() => computeChemistry(this.deps, ast), { signal }),
+      options.signal,
     );
   }
 
@@ -194,12 +215,18 @@ export class FulcrumQueryRunner {
    * select (junk, other team, older than the latest 24) resolves to the default selection and shares
    * one entry, so a client cannot mint unbounded distinct keys for identical results.
    */
-  async executeRibbonQuery(validatedAst: QueryAST, requestedGameId?: string): Promise<StintRibbonData> {
+  async executeRibbonQuery(
+    validatedAst: QueryAST,
+    requestedGameId?: string,
+    options: RunOptions = {},
+  ): Promise<StintRibbonData> {
     const ast = normalizeQueryAst(validatedAst);
     const resolvedGameId = resolveRibbonCacheGameId(this.index, this.teamRibbonGameIds, ast, requestedGameId);
     const key = astCacheKey('ribbons', ast, { gameId: resolvedGameId });
-    return this.cache.getOrCompute(key, () =>
-      this.governor.run(() => computeRibbons(this.deps, ast, resolvedGameId ?? undefined)),
+    return this.cache.getOrCompute(
+      key,
+      (signal) => this.governor.run(() => computeRibbons(this.deps, ast, resolvedGameId ?? undefined), { signal }),
+      options.signal,
     );
   }
 

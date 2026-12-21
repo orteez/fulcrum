@@ -195,7 +195,8 @@ export type CustomMetricDef = z.infer<typeof CustomMetricDefSchema>;
 
 export const QueryASTSchema = z.object({
   version: z.literal(1).default(1),
-  sport: z.string().min(1).default(DEFAULT_SPORT_ID),
+  // Bounded: the value is echoed into logs/errors by some callers, so it must not be an unbounded dimension.
+  sport: z.string().min(1).max(32).default(DEFAULT_SPORT_ID),
   subjectPlayerId: PlayerIdSchema,
   wowy: z
     .object({

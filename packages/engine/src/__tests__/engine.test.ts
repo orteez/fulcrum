@@ -674,15 +674,15 @@ describe('@fulcrum/engine', () => {
       });
     });
 
-    it('normalizes QUERY_CACHE_SIZE (trim, empty -> default, 0 disables, invalid -> default)', () => {
+    it('normalizes QUERY_CACHE_SIZE (trim, empty -> default, 0 disables, invalid -> startup error)', () => {
       expect(resolveQueryCacheSize(undefined, undefined)).toBe(256);
       expect(resolveQueryCacheSize(undefined, '')).toBe(256);
       expect(resolveQueryCacheSize(undefined, '   ')).toBe(256);
       expect(resolveQueryCacheSize(undefined, ' 32 ')).toBe(32);
       expect(resolveQueryCacheSize(undefined, '0')).toBe(0);
-      expect(resolveQueryCacheSize(undefined, '-5')).toBe(256);
-      expect(resolveQueryCacheSize(undefined, '1.5')).toBe(256);
-      expect(resolveQueryCacheSize(undefined, 'abc')).toBe(256);
+      // A typo must not silently become the default (the API edge fails fast the same way).
+      for (const bad of ['-5', '1.5', 'abc']) expect(() => resolveQueryCacheSize(undefined, bad)).toThrow(/QUERY_CACHE_SIZE/);
+      expect(() => resolveQueryCacheSize(-1, undefined)).toThrow(/QUERY_CACHE_SIZE/);
       expect(resolveQueryCacheSize(8, '32')).toBe(8); // explicit option wins
       expect(resolveQueryCacheSize(0, '32')).toBe(0);
     });
