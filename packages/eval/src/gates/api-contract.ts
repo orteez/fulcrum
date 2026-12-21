@@ -55,7 +55,7 @@ export async function runApiContractGate(opts: { dataDir: string }): Promise<Api
     metricsToken: 'eval-token',
   });
   try {
-    const spec = (await app.inject({ method: 'GET', url: '/api/openapi.json' })).json() as Record<string, any>;
+    const spec = (await app.inject({ method: 'GET', url: '/api/openapi.json' })).json() as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
     const validator = createSpecValidator(spec);
 
     // (a) coverage: registered API routes == documented operations.

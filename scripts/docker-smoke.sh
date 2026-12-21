@@ -144,6 +144,12 @@ for leaked in uptimeSec manifest '"cache"' '"queries"'; do
 done
 echo "OK: /api/health reports status ok + dataset.source=synthetic and nothing more"
 
+# The OpenAPI contract (ADR-0027) is served and lists the export route.
+openapi_json="$(curl -s --max-time 10 "$base/api/openapi.json")"
+echo "$openapi_json" | grep -q '"openapi":"3.1.0"' || fail "GET /api/openapi.json is not an OpenAPI 3.1 document"
+echo "$openapi_json" | grep -q '"/api/export"' || fail "OpenAPI document does not list /api/export"
+echo "OK: GET /api/openapi.json -> OpenAPI 3.1 document listing /api/export"
+
 # Restart on the SAME volume: the manifest-validated dataset is reused (no reseed, fast boot).
 docker restart "$CONTAINER" >/dev/null
 # A random published port changes across restarts; re-resolve it.

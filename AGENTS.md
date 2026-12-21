@@ -124,6 +124,11 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Decide how an A-B delta is shown only through `deltaView` (`apps/web/src/lib/delta-display.ts`): a cohort with no possessions or shot attempts is `n/a` (no number, tone, glyph or interval), a non-`distinguishable` delta is muted, and the headline, hero KPIs, rows, export, fingerprint and chemistry read the same result. Wording of interval bands comes from `seMethod` in the data (`bandWording`), never a hard-coded "assumed-variance".
     - Mute with a dashed outline, hatch, or text label (`noise-muted`, `zoneLook`, `edgeView`), never opacity; `design-tokens.test.ts` scans components for `opacity`/`fill-opacity`.
 
+30. **The public contract is generated, exports are honest, metrics labels are bounded (ADR-0027)**
+    - Request schemas in `packages/api/src/openapi.ts` come from the Zod schemas the routes use (`request-schemas.ts`); result schemas are hand-maintained and must validate against real responses of every endpoint (`contract.test.ts`, `API Contract Audit` gate). A new route must appear in the spec or the coverage test fails.
+    - Every exported delta row carries `se`, `ci95Low`, `ci95High`, `distinguishable`, `noData`; no-data cohorts/deltas are empty cells or null (never `0`), scopes and warnings travel with the rows, and Parquet is written only inside `runner.runGoverned`. Export is an expensive route: strict limiter bucket and a row cap.
+    - Metrics `route` labels come from `req.routeOptions.url` intersected with the registered route set (`unmatched`/`static` otherwise); never label by raw URL, query string, id or any client text.
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**

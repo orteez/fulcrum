@@ -46,7 +46,7 @@ describe('public API contract: OpenAPI, export, metrics (ADR-0027)', () => {
   const dir = path.join(os.tmpdir(), `fulcrum-api-contract-${process.pid}-${Date.now()}`);
   let ctx: FulcrumServerContext;
   let validator: ReturnType<typeof createSpecValidator>;
-  let spec: Record<string, any>;
+  let spec: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
   beforeAll(async () => {
     await writeDatasetToParquet(dir, { games: 12, seed: 3 });

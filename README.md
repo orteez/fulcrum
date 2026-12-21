@@ -10,7 +10,7 @@ Monorepo built with **pnpm**, strict **TypeScript**, **DuckDB + Parquet**, **Fas
 | --- | --- |
 | `@fulcrum/core` | Universal sport-agnostic `Stint` / `SportEvent` Zod schemas, `SportPlugin` interface + `NBAPlugin`, URL-serializable `QueryAST` (v1), safe custom metric expression parser (no `eval()`), chart data transforms, and dual NL → AST semantic compiler. |
 | `@fulcrum/engine` | DuckDB + Parquet OLAP engine (`@duckdb/node-api`), deterministic synthetic NBA dataset generator (with causal teammate chemistry effects), safe AST → SQL compiler (`list_has_all`, `list_has_any`), and independent brute-force TypeScript reference oracle. |
-| `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query`, `/api/chemistry`, and `/api/ribbons` (`GET` & `POST`), plus optional static SPA hosting for single-container self-hosting. |
+| `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query`, `/api/chemistry`, `/api/ribbons` (`GET` & `POST`), `/api/export`, and an OpenAPI 3.1 document at `/api/openapi.json`, plus optional static SPA hosting for single-container self-hosting. |
 | `@fulcrum/web` | Responsive Desktop **Workbench Mode** & Mobile **Card Mode** UI featuring the NL → Filter Chip bar, expandable Power-User AST Workbench, **WOWY Delta Court**, **Luck-Adjusted Split Card**, **Outlier Fingerprint Strip** (16-metric percentile strip), **Interactive Chemistry Graph** (force-directed click-to-toggle network), **Stint Ribbons** (game/season timeline + lineup continuity bands), and 1-click SVG / 2× PNG Broadcast Card export. |
 | `@fulcrum/eval` | Automated self-evaluation suite producing quantitative measurables (`eval-report.json`) for OLAP latency, oracle accuracy, NL compiler accuracy, API health, Chemistry/Ribbons parity, and **ADR governance**. |
 
@@ -37,6 +37,30 @@ By default, Fulcrum runs its fast deterministic NL → AST compiler with zero ex
 ```bash
 LLM_API_KEY=... LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini docker compose up --build
 ```
+
+### API reference (ADR-0012, ADR-0027)
+
+The machine-readable contract is `GET /api/openapi.json` (OpenAPI 3.1; request schemas are generated from the Zod schemas, result schemas are validated against real responses in CI). Every response carries `x-request-id`; `429`/`503` carry `Retry-After`.
+
+| Endpoint | Methods | Input | Notes |
+| --- | --- | --- | --- |
+| `/api/health` | GET | `?detail=1` (needs `HEALTH_DETAIL=1`) | Exempt from rate limiting; `503` when DuckDB is unreachable |
+| `/api/meta` | GET | `?sport=` | Roster, presets, sport plugin |
+| `/api/nl-to-ast` | GET, POST | `?q=` / `{query, sport}` | Strict rate-limit bucket; deterministic fallback when no LLM is configured |
+| `/api/query`, `/api/chemistry` | GET, POST | `?ast=` / `QueryAST` | Cached, governed |
+| `/api/ribbons` | GET, POST | `?ast=&gameId=` / `QueryAST` or `{ast, gameId}` | Cached, governed |
+| `/api/export` | GET, POST | `?kind=query\|chemistry\|ribbons&format=csv\|json\|parquet` plus the inputs above | Strict rate-limit bucket, `EXPORT_MAX_ROWS` cap (`413`), `Content-Disposition: attachment` |
+| `/api/openapi.json` | GET | - | Cacheable (`ETag`), rate-limited like other routes |
+| `/metrics` | GET | - | Only with `METRICS_ENABLED=1`; `Authorization: Bearer $METRICS_TOKEN` when set |
+
+**Export layout.** One rectangular table per export. `query` has one row per delta metric with `metric, scope, cohortA, cohortB, delta, se, ci95Low, ci95High, z, p, pAdj, distinguishable, noData, seMethod, df, ..., warnings`; `chemistry` has one row per pair edge with the same interval columns; `ribbons` has one row per stint segment. A cohort or delta with no data is an **empty cell** (null in JSON/Parquet) with `noData=true` and `distinguishable=false`, never `0`. Result warnings repeat in the `warnings` column (joined with ` | `) and in the JSON `warnings` array.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `EXPORT_MAX_ROWS` | `10000` | Max rows in one export; larger answers `413`. Positive integer |
+| `EXPORT_RATE_LIMIT_PER_MIN` | a tenth of `RATE_LIMIT_PER_MIN` | Strict per-client limit on `/api/export`; `0` while the global limiter is on is a startup error |
+| `METRICS_ENABLED` | unset | `1` serves Prometheus metrics at `/metrics` (route labels are matched routes only: bounded cardinality) |
+| `METRICS_TOKEN` | unset | When set, `/metrics` requires `Authorization: Bearer <token>`; without it keep `/metrics` on an internal network |
 
 ### API Hardening (optional environment variables)
 
