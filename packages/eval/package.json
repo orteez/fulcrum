@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
     "adr:check": "tsx src/check-adrs.ts",
-    "eval": "tsx src/run-eval.ts"
+    "eval": "tsx --tsconfig tsconfig.test.json src/run-eval.ts"
   },
   "dependencies": {
     "@fulcrum/api": "workspace:*",

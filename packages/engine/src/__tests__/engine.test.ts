@@ -368,7 +368,8 @@ describe('@fulcrum/engine', () => {
     const graph = await runner.executeChemistryQuery(ast);
     expect(graph.nodes.length).toBe(6);
     expect(graph.edges.length).toBeGreaterThan(0);
-    expect(graph.queryTimeMs).toBeLessThan(100);
+    // Sanity bound only (finishes at all, not hung); the p95 latency gate is `pnpm eval`, run serially.
+    expect(graph.queryTimeMs).toBeLessThan(5_000);
 
     const edge = graph.edges.find(
       (e) =>
@@ -405,7 +406,7 @@ describe('@fulcrum/engine', () => {
     expect(ribbons.selectedGameId).toBeTruthy();
     expect(ribbons.gameSegments.length).toBeGreaterThan(0);
     expect(ribbons.continuityBands.length).toBe(6);
-    expect(ribbons.queryTimeMs).toBeLessThan(100);
+    expect(ribbons.queryTimeMs).toBeLessThan(5_000);
   });
 
   describe('bounded LRU result cache', () => {
