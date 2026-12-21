@@ -1,0 +1,139 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { extractPathReferences, validateAdrs } from './adr-validator';
+
+const tmpRoots: string[] = [];
+
+afterEach(() => {
+  for (const d of tmpRoots.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function adrBody(extra: string): string {
+  return [
+    '# ADR-0001: Test',
+    '',
+    '- **Status:** Accepted',
+    '- **Date:** 2026-12-21',
+    '',
+    '## Context',
+    'c',
+    '## Decision',
+    extra,
+    '## Consequences',
+    'c',
+    '## Measurables & Verification',
+    'm',
+    '',
+  ].join('\n');
+}
+
+/** Builds a minimal repo: one valid ADR containing `decisionText`, plus the listed files/dirs. */
+function makeRepo(decisionText: string, files: string[] = [], dirs: string[] = []): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adr-paths-'));
+  tmpRoots.push(root);
+  const adrDir = path.join(root, 'docs', 'adr');
+  fs.mkdirSync(adrDir, { recursive: true });
+  fs.writeFileSync(path.join(adrDir, '0000-template.md'), '# template\n');
+  fs.writeFileSync(path.join(adrDir, '0001-test.md'), adrBody(decisionText));
+  fs.writeFileSync(path.join(adrDir, 'INDEX.md'), '| [0001](./0001-test.md) | Test |\n');
+  for (const f of files) {
+    fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    fs.writeFileSync(path.join(root, f), '');
+  }
+  for (const d of dirs) fs.mkdirSync(path.join(root, d), { recursive: true });
+  return root;
+}
+
+describe('extractPathReferences', () => {
+  it('finds concrete backticked packages/ and apps/ paths with their line numbers', () => {
+    const refs = extractPathReferences(
+      ['intro', 'See `packages/api/src/app.ts` and `apps/web/src/` here.', '`packages/core`'].join('\n'),
+    );
+    expect(refs).toEqual([
+      { path: 'packages/api/src/app.ts', line: 2 },
+      { path: 'apps/web/src/', line: 2 },
+      { path: 'packages/core', line: 3 },
+    ]);
+  });
+
+  it('normalizes #anchors, :line suffixes and trailing punctuation', () => {
+    const refs = extractPathReferences('`packages/a/b.ts:42` `packages/a/c.ts#L10` `packages/a/d.ts.`');
+    expect(refs.map((r) => r.path)).toEqual(['packages/a/b.ts', 'packages/a/c.ts', 'packages/a/d.ts']);
+  });
+
+  it('skips globs, placeholders, commands, bare filenames and non-backticked text', () => {
+    const md = [
+      '`packages/*` `apps/*` `packages/*/src/**/*.test.ts` `packages/{api,web}/src`',
+      '`apps/<name>/src` `packages/NNNN/x.ts` `packages/foo/...` `packages/x?`',
+      '`grep -rn "d3.select" apps/web/src` `app.ts` `src/packages/foo.ts`',
+      'plain text packages/api/src/app.ts is not backticked',
+    ].join('\n');
+    expect(extractPathReferences(md)).toEqual([]);
+  });
+
+  it('skips a path on a line that says it was removed, deleted or renamed', () => {
+    const md = [
+      'The file `packages/engine/src/old.ts` was removed in ADR-0017.',
+      'Deleted: `packages/engine/src/gone.ts`',
+      'Renamed `apps/web/src/Old.tsx` to `apps/web/src/New.tsx`.',
+      'Still live: `packages/engine/src/new.ts`',
+    ].join('\n');
+    expect(extractPathReferences(md)).toEqual([{ path: 'packages/engine/src/new.ts', line: 4 }]);
+  });
+});
+
+describe('validateAdrs path check', () => {
+  it('passes when every referenced file and directory exists', () => {
+    const root = makeRepo(
+      'Uses `packages/api/src/app.ts` and `apps/web/src/lib/`.',
+      ['packages/api/src/app.ts'],
+      ['apps/web/src/lib'],
+    );
+    const res = validateAdrs(root);
+    expect(res.errors).toEqual([]);
+    expect(res.passed).toBe(true);
+    expect(res.pathsChecked).toBe(2);
+  });
+
+  it('flags a missing path with file, line and the path itself', () => {
+    const root = makeRepo('Uses `packages/api/src/missing.ts`.', ['packages/api/src/app.ts']);
+    const res = validateAdrs(root);
+    expect(res.passed).toBe(false);
+    expect(res.errors).toHaveLength(1);
+    expect(res.errors[0]).toMatch(/^0001-test\.md:9: references missing path `packages\/api\/src\/missing\.ts`/);
+  });
+
+  it('does not flag globs, placeholders or paths listed as removed', () => {
+    const root = makeRepo(
+      [
+        'Globs `packages/*/src/**/*.test.ts` and `apps/<app>/src` are patterns.',
+        'The helper `packages/engine/src/legacy.ts` was deleted.',
+      ].join('\n'),
+    );
+    const res = validateAdrs(root);
+    expect(res.errors).toEqual([]);
+    expect(res.passed).toBe(true);
+    expect(res.pathsChecked).toBe(0);
+  });
+
+  it('also checks paths mentioned in INDEX.md', () => {
+    const root = makeRepo('ok');
+    fs.appendFileSync(path.join(root, 'docs', 'adr', 'INDEX.md'), 'See `packages/core/src/nope.ts`.\n');
+    const res = validateAdrs(root);
+    expect(res.passed).toBe(false);
+    expect(res.errors.some((e) => e.startsWith('INDEX.md:2:') && e.includes('packages/core/src/nope.ts'))).toBe(true);
+  });
+});
+
+describe('validateAdrs on this repository', () => {
+  it('every concrete path mentioned in docs/adr exists', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    const res = validateAdrs(repoRoot);
+    // Only path errors are asserted here; ID sequencing/index parity are enforced by `pnpm adr:check`.
+    expect(res.errors.filter((e) => e.includes('references missing path'))).toEqual([]);
+    expect(res.pathsChecked).toBeGreaterThan(10);
+  });
+});

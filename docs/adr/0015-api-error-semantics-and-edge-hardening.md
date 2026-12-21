@@ -42,4 +42,4 @@ Harden `packages/api` with a single error-classification path and three opt-in e
 ## Measurables & Verification
 
 - `packages/api/src/__tests__/api.test.ts` covers: `400` vs `500` split (runner stubbed to throw across `query`/`chemistry`/`ribbons`, asserting no `SELECT`/path/stack leakage and that the error is logged), `413` (default and configured limits), `429` + `Retry-After` with `/api/health` exempt and limiter disabled by default, CORS allowlist vs permissive default, `x-request-id` minting/echo/sanitizing, `classifyError` by class, and env normalization (`""`, `"   "`) / malformed-value rejection.
-- `pnpm eval` Gate #4 additionally asserts an unknown-subject query returns `400` and that responses carry `x-request-id` (still `100%` pass, `< 100ms` per call).
+- The `pnpm eval` "API End-to-End Audit" gate additionally asserts an unknown-subject query returns `400` and that responses carry `x-request-id` (still `100%` pass, `< 100ms` per call).

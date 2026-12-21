@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeAstToUrlParam } from '@fulcrum/core';
 import { makeAst } from '../test/fixtures';
 import {
+  ApiError,
   compileNlQuery,
   executeQueryAst,
   fetchChemistryGraph,
@@ -110,5 +111,50 @@ describe('AST-backed endpoints', () => {
     fetchMock.mockRejectedValue(abort);
     await expect(executeQueryAst(ast)).rejects.toBe(abort);
     await expect(fetchMeta()).rejects.toBe(abort);
+  });
+});
+
+describe('ApiError', () => {
+  it('carries status, parsed body and the x-request-id header', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Query deadline exceeded', code: 'timeout' }), {
+        status: 504,
+        headers: { 'content-type': 'application/json', 'x-request-id': 'req-abc' },
+      }),
+    );
+    const err = await executeQueryAst(makeAst()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toBeInstanceOf(Error);
+    const api = err as ApiError;
+    expect(api.message).toBe('Query deadline exceeded');
+    expect(api.status).toBe(504);
+    expect(api.body).toEqual({ error: 'Query deadline exceeded', code: 'timeout' });
+    expect(api.requestId).toBe('req-abc');
+  });
+
+  it('keeps a non-JSON body as text, a missing id as null, and an empty body as null', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('<html>502</html>', { status: 502 }));
+    const text = (await fetchChemistryGraph(makeAst()).catch((e: unknown) => e)) as ApiError;
+    expect(text.body).toBe('<html>502</html>');
+    expect(text.requestId).toBeNull();
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 500 }));
+    const empty = (await fetchChemistryGraph(makeAst()).catch((e: unknown) => e)) as ApiError;
+    expect(empty.body).toBeNull();
+    expect(empty.message).toBe('Chemistry query failed (500)');
+  });
+
+  it('fetchMeta ignores the server message and keeps its fixed status-only text', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Server busy' }, 503));
+    const err = (await fetchMeta().catch((e: unknown) => e)) as ApiError;
+    expect(err.message).toBe('Failed to load metadata (503)');
+    expect(err.status).toBe(503);
+    expect(err.body).toEqual({ error: 'Server busy' });
+  });
+
+  it('ignores a non-string or empty `error` field', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: { nested: true } }, 400));
+    await expect(compileNlQuery('x')).rejects.toThrow('NL compile failed (400)');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: '' }, 400));
+    await expect(compileNlQuery('x')).rejects.toThrow('NL compile failed (400)');
   });
 });

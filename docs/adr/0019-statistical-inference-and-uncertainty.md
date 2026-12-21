@@ -50,7 +50,7 @@ Every displayed A-B comparison must carry an honest interval, and every number m
 
 ## Measurables & Verification
 
-- `pnpm eval` Gate #2 compares **raw totals** (12 fields x A/B x off/def) SQL vs oracle for 14 cases; the "Oracle Raw-Total Property Test" gate runs 100 seeded random ASTs at `100%` parity.
+- The `pnpm eval` "Oracle Accuracy Audit" gate compares **raw totals** (12 fields x A/B x off/def) SQL vs oracle for 14 cases; the "Oracle Raw-Total Property Test" gate runs 100 seeded random ASTs at `100%` parity.
 - "Null Simulation & Coverage" gate: Delta Court vector rate under a random split `<= 10%` (5.4%, legacy 95%) with power `>= 85%`; BH any-flag under a global null `<= 9%`; TS% interval coverage `>= 93%` (94.8% vs legacy binomial 90.9%); game-clustered rating coverage `>= 92%` (94.8% vs constant 90.5%).
 - "Luck Calibration" gate: pooled league and shot-level `|z| < 2.5` over 5 seeds and `stint xPts = shot xPts + 0.8 * FTA`.
 - `packages/core/src/__tests__/inference.test.ts` and `packages/engine/src/__tests__/inference.test.ts` cover the primitives, simulations, fingerprint shrinkage, chemistry complement, ribbons, scopes, balance and warnings.

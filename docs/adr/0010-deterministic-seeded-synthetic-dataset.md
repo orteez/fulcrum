@@ -34,4 +34,4 @@ Generate the dataset in `packages/engine/src/generator.ts` from a fixed roster (
 
 - `pnpm eval` scorecard reports a fixed dataset size (`12,096 stints | 26,735 events | 2025-10-22..2026-06-10`); a change in these numbers signals a generator change.
 - `engine.test.ts` generates with an explicit `seed: 20260421` and asserts domain invariants (e.g., Denver defensive stints vs BOS/OKC carry `vs_top10_def`, vs GSW do not).
-- `pnpm eval` Gate #2 oracle parity runs against the generated Parquet files.
+- The `pnpm eval` "Oracle Accuracy Audit" gate runs against the generated Parquet files.

@@ -31,5 +31,5 @@ Phase 1 delivered the WOWY Delta Court and Luck-Adjusted Split Card. To fulfill 
 
 ## Measurables & Verification
 
-- `pnpm eval` Gate #6 verifies `/api/chemistry` and `/api/ribbons` respond in `< 100ms` and match `evaluateChemistryPairWithOracle` exactly.
+- The `pnpm eval` gate "Chemistry & Ribbons Audit" verifies `/api/chemistry` and `/api/ribbons` respond in `< 100ms` and match `evaluateChemistryPairWithOracle` exactly.
 - Unit tests in `core.test.ts`, `engine.test.ts`, and `api.test.ts` cover percentile polarity inversion (`defRtg`), continuity band merging, and route contracts.

@@ -32,6 +32,6 @@ Represent every query as one typed, versioned `QueryAST` defined with Zod in `pa
 
 ## Measurables & Verification
 
-- `pnpm eval` Gate #3: `100%` Zod validity and `100%` lossless URL codec round-trip across all golden NL cases.
+- `pnpm eval` gate "NL → AST Compiler & Codec": `100%` Zod validity and `100%` lossless URL codec round-trip across all golden NL cases.
 - `core.test.ts` covers lossless codec round-trips and AST → filter chip projection.
 - `api.test.ts` asserts `GET /api/query?ast=not-valid` and injection-shaped `subjectPlayerId` payloads both return `400`.
