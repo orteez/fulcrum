@@ -18,3 +18,4 @@ export * from './nl/compiler.js';
 export * from './types.js';
 // Sport modules: registered plugins + their data. Generic code above must not import from here.
 export * from './nba/index.js';
+export * from './hockey/index.js';

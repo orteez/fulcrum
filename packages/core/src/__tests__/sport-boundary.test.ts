@@ -6,6 +6,12 @@ import {
   compileNaturalLanguageToAst,
   compileNaturalLanguageWithLlm,
   evaluateCustomMetricExpression,
+  EventTypeSchema,
+  fingerprintMetricsFor,
+  HOCKEY_GOLDEN_NL_CASES,
+  HOCKEY_PLAYERS,
+  HockeyPlugin,
+  listSportPlugins,
   GENERIC_METRIC_VARS,
   getSportPlugin,
   NBA_GOLDEN_NL_CASES,
@@ -20,10 +26,13 @@ import {
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+/** Folders that ARE sports; everything else in core is generic. */
+const SPORT_MODULES = ['nba', 'hockey'];
+
 function sourceFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) return e.name === '__tests__' || e.name === 'nba' ? [] : sourceFiles(full);
+    if (e.isDirectory()) return e.name === '__tests__' || SPORT_MODULES.includes(e.name) ? [] : sourceFiles(full);
     return e.name.endsWith('.ts') ? [full] : [];
   });
 }
@@ -38,13 +47,39 @@ describe('sport-agnostic core boundary (ADR-0022)', () => {
     expect(GENERIC_FILES.length).toBeGreaterThan(15);
   });
 
-  it('generic core code never imports the NBA module or names an NBA plugin/player', () => {
-    for (const file of GENERIC_FILES) {
+  /** Engine endpoint and SQL code is just as sport-agnostic (the generator, seed and oracle are not scanned). */
+  const ENGINE = path.resolve(SRC, '../../engine/src');
+  const ENGINE_FILES = [...sourceFiles(path.join(ENGINE, 'runner')), path.join(ENGINE, 'sql-compiler.ts')];
+  const SCANNED = [...GENERIC_FILES, ...ENGINE_FILES];
+  /** Zone ids and context-flag ids that only one sport defines (`playoffs`, `b2b`, `rest_adv` are shared). */
+  const SPORT_VOCABULARY = listSportPlugins().flatMap((p) => [
+    ...p.zones.map((z) => z.id),
+    ...p.contextFlags.map((f) => f.id),
+    ...p.shotEventTypes.filter((t) => t !== 'shot'),
+  ]);
+
+  it('generic code never imports a sport module or names a sport plugin/player', () => {
+    for (const file of SCANNED) {
       const code = strip(fs.readFileSync(file, 'utf8'));
       const rel = path.relative(SRC, file);
-      expect(code, `${rel} imports the nba module`).not.toMatch(/from\s+['"][^'"]*\/nba(\/|\.js|['"])/);
-      expect(code, `${rel} references NBAPlugin`).not.toMatch(/NBAPlugin|NBA_[A-Z_]+/);
-      expect(code, `${rel} references an NBA player`).not.toMatch(/nikola_jokic|jamal_murray/);
+      for (const sport of SPORT_MODULES) {
+        expect(code, `${rel} imports the ${sport} module`).not.toMatch(new RegExp(`from\\s+['"][^'"]*/${sport}(/|\\.js|['"])`));
+      }
+      expect(code, `${rel} references a sport plugin`).not.toMatch(/NBAPlugin|HockeyPlugin|(NBA|HOCKEY)_[A-Z_]+/);
+      expect(code, `${rel} references a player`).not.toMatch(/nikola_jokic|jamal_murray|tavio_brennholt/);
+    }
+  });
+
+  it('generic code never names a sport-specific zone, context flag or shot event type', () => {
+    expect(ENGINE_FILES.length).toBeGreaterThan(6);
+    const shared = new Set(['playoffs', 'b2b', 'rest_adv']);
+    for (const file of SCANNED) {
+      // The event-type schema is the one closed union of every sport's event types.
+      if (file.endsWith(path.join('schema', 'event.ts'))) continue;
+      const code = strip(fs.readFileSync(file, 'utf8'));
+      for (const word of SPORT_VOCABULARY.filter((w) => !shared.has(w))) {
+        expect(code, `${path.relative(SRC, file)} names "${word}"`).not.toMatch(new RegExp(`['"]${word}['"]`));
+      }
     }
   });
 
@@ -152,5 +187,47 @@ describe('plugin-driven natural language', () => {
     const system = body.messages[0]!.content;
     expect(system).toContain('"sport": "fakeball"');
     expect(system).not.toContain('"sport": "nba"');
+  });
+});
+
+describe('every registered sport plugin honours the contract (ADR-0025)', () => {
+  const plugins = listSportPlugins();
+
+  it('registers basketball and hockey', () => {
+    expect(plugins.map((p) => p.id).sort()).toEqual(['hockey', 'nba']);
+  });
+
+  it.each(plugins.map((p) => [p.id, p] as const))('%s declares consistent zones, flags, covariates and metrics', (_id, p) => {
+    const zoneIds = p.zones.map((z) => z.id);
+    const flagIds = p.contextFlags.map((f) => f.id);
+    // every zone belongs to exactly one shot-diet group
+    expect(p.zoneGroups.flatMap((g) => [...g.zoneIds]).sort()).toEqual([...zoneIds].sort());
+    expect(new Set(p.zoneGroups.map((g) => g.metricId)).size).toBe(p.zoneGroups.length);
+    expect(p.keyZone.zoneIds.every((z) => zoneIds.includes(z))).toBe(true);
+    for (const z of p.zones) expect(p.classifyZone(z.cx, z.cy), z.id).toBe(z.id);
+    const referenced = [
+      ...p.scoreStateFlags,
+      ...p.fuzz.contextFlags,
+      ...p.nlContextRules.map((r) => r.flag),
+      ...p.balanceCovariates.flatMap((c) => ('flag' in c ? [c.flag] : [])),
+    ];
+    for (const flag of referenced) expect(flagIds, flag).toContain(flag);
+    expect(p.shotEventTypes.length).toBeGreaterThan(0);
+    for (const t of p.shotEventTypes) expect(EventTypeSchema.options).toContain(t);
+    expect(fingerprintMetricsFor(p).length).toBe(11 + p.zoneGroups.length);
+  });
+
+  it('compiles every hockey golden case against the fictional roster', () => {
+    for (const g of HOCKEY_GOLDEN_NL_CASES) {
+      const res = compileNaturalLanguageToAst(g.query, HOCKEY_PLAYERS, HockeyPlugin);
+      expect(res.ast, g.id).toMatchObject({
+        sport: 'hockey',
+        subjectPlayerId: g.expected.subjectPlayerId,
+        wowy: { withIds: g.expected.withIds, withoutIds: g.expected.withoutIds },
+        minPossessions: g.expected.minPossessions,
+      });
+      expect(res.ast?.filter, g.id).toEqual(g.expected.filter);
+      expect(res.state, g.id).toBe('clear');
+    }
   });
 });

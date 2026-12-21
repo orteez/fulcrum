@@ -65,6 +65,47 @@ export interface NlContextRule {
   label: string;
 }
 
+/** A named group of zones: one shot-diet column of the Outlier Fingerprint. */
+export interface ZoneGroupDef {
+  /** Fingerprint metric id, unique within the sport. */
+  metricId: string;
+  label: string;
+  shortLabel: string;
+  zoneIds: readonly string[];
+}
+
+/** The sport's headline shot-location share (`CohortMetrics.keyZoneShare`; legacy field name `rimFreq`). */
+export interface KeyZoneDef {
+  label: string;
+  shortLabel: string;
+  zoneIds: readonly string[];
+}
+
+/** One confounding covariate: the possession share with a context flag, or from a period onwards. */
+export type BalanceCovariateDef = { id: string; label: string } & ({ flag: string } | { periodAtLeast: number });
+
+/** One natural-language period phrasing. Rules are tried in order and the first hit wins. */
+export interface NlPeriodRule {
+  pattern: RegExp;
+  parse: (match: RegExpMatchArray) => { min?: number; max?: number; label: string };
+}
+
+/** Per-possession scoring SDs (per 100 possessions) behind the constant-sigma fallbacks (ADR-0019). */
+export interface RatingSigmas {
+  rating: number;
+  netRating: number;
+  xRating: number;
+  xNetRating: number;
+}
+
+/** Value ranges the seeded random-AST property test draws this sport's filters from. */
+export interface FuzzProfile {
+  contextFlags: readonly string[];
+  scoreDiff: { spread: number; span: number };
+  durationSec: { min: number; spread: number; span: number };
+  possessions: { spread: number; span: number };
+}
+
 export interface SportPlugin {
   id: string;
   name: string;
@@ -92,6 +133,18 @@ export interface SportPlugin {
   nlContextRules: readonly NlContextRule[];
   /** A short example query naming the subject first, shown in NL hints (e.g. "Jokic with Murray"). */
   nlExampleQuery: string;
+  nlPeriodRules: readonly NlPeriodRule[];
+  /** `event_type` values that are shots (zone, shot-diet and shot-dot populations). */
+  shotEventTypes: readonly string[];
+  /** Points of an ordinary score (basketball 2, hockey 1); an `isThree` zone is worth one more. */
+  scoringUnit: number;
+  keyZone: KeyZoneDef;
+  zoneGroups: readonly ZoneGroupDef[];
+  balanceCovariates: readonly BalanceCovariateDef[];
+  /** Context flags that select on the score state (and therefore bias luck). */
+  scoreStateFlags: readonly string[];
+  ratingSigmas: RatingSigmas;
+  fuzz: FuzzProfile;
 }
 
 /** Seconds in a regulation game: the ONLY source of the pace / ribbon-axis game length. */

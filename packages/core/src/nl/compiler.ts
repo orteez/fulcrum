@@ -506,21 +506,20 @@ export function compileNaturalLanguageToAst(
     matchedTokens.push('score_diff:>=1');
   }
 
-  // Period / quarter filter
-  const qMatch = norm.match(/\b(?:q([1-4])|([1-4])(?:st|nd|rd|th)\s*(?:qtr|quarter))\b/);
-  if (qMatch) {
-    const q = Number(qMatch[1] ?? qMatch[2]);
-    if (q >= 1 && q <= 4) {
-      filters.push({ type: 'range', field: 'period', min: q, max: q });
-      markMatch(qMatch);
-      matchedTokens.push(`period:Q${q}`);
-    }
-  } else if (hit(/\b(?:second half|2nd half|2h)\b/)) {
-    filters.push({ type: 'range', field: 'period', min: 3 });
-    matchedTokens.push('period:2H');
-  } else if (hit(/\b(?:first half|1st half|1h)\b/)) {
-    filters.push({ type: 'range', field: 'period', max: 2 });
-    matchedTokens.push('period:1H');
+  // Period filter: the phrasings (quarters, halves, periods, overtime) come from the sport plugin.
+  for (const rule of plugin.nlPeriodRules) {
+    const m = norm.match(rule.pattern);
+    if (!m) continue;
+    const { min, max, label } = rule.parse(m);
+    filters.push({
+      type: 'range',
+      field: 'period',
+      ...(min !== undefined ? { min } : {}),
+      ...(max !== undefined ? { max } : {}),
+    });
+    markMatch(m);
+    matchedTokens.push(`period:${label}`);
+    break;
   }
 
   // Date range parsing ("since jan 2026", "after 2026-02-01")

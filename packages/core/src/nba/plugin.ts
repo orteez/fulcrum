@@ -1,4 +1,13 @@
-import type { ContextFlagDef, MetricDef, NlContextRule, ShotZoneDef, SportPlugin } from '../plugins/sport-plugin.js';
+import type {
+  BalanceCovariateDef,
+  ContextFlagDef,
+  MetricDef,
+  NlContextRule,
+  NlPeriodRule,
+  ShotZoneDef,
+  SportPlugin,
+  ZoneGroupDef,
+} from '../plugins/sport-plugin.js';
 
 const RIM_X = 0;
 const RIM_Y = 4.75;
@@ -357,6 +366,35 @@ export const NBA_NL_CONTEXT_RULES: readonly NlContextRule[] = [
   { flag: 'vs_top10_off', value: true, label: 'vs_top10_off', pattern: /\b(?:vs\.?|against)?\s*(?:top[- ]?10|elite)\s*(?:off|offense|offenses)\b/ },
 ];
 
+export const NBA_ZONE_GROUPS: readonly ZoneGroupDef[] = [
+  { metricId: 'rimFreq', label: 'Restricted Area %', shortLabel: 'Rim%', zoneIds: ['rim'] },
+  { metricId: 'paintFreq', label: 'Paint (Non-RA) %', shortLabel: 'Paint%', zoneIds: ['paint'] },
+  { metricId: 'midFreq', label: 'Mid-Range %', shortLabel: 'Mid%', zoneIds: ['mid_left', 'mid_right'] },
+  { metricId: 'corner3Freq', label: 'Corner 3 %', shortLabel: 'C3%', zoneIds: ['corner_3_left', 'corner_3_right'] },
+  { metricId: 'atb3Freq', label: 'Above-the-Break 3 %', shortLabel: 'ATB3%', zoneIds: ['atb_3'] },
+];
+
+export const NBA_BALANCE_COVARIATES: readonly BalanceCovariateDef[] = [
+  { id: 'vsTop10Def', label: 'vs top-10 defense', flag: 'vs_top10_def' },
+  { id: 'garbageTime', label: 'garbage time', flag: 'garbage_time' },
+  { id: 'clutch', label: 'clutch', flag: 'clutch' },
+  { id: 'playoffs', label: 'playoffs', flag: 'playoffs' },
+  { id: 'b2b', label: 'back-to-back', flag: 'b2b' },
+  { id: 'lateGame', label: '4th quarter', periodAtLeast: 4 },
+];
+
+export const NBA_NL_PERIOD_RULES: readonly NlPeriodRule[] = [
+  {
+    pattern: /\b(?:q([1-4])|([1-4])(?:st|nd|rd|th)\s*(?:qtr|quarter))\b/,
+    parse: (m) => {
+      const q = Number(m[1] ?? m[2]);
+      return { min: q, max: q, label: `Q${q}` };
+    },
+  },
+  { pattern: /\b(?:second half|2nd half|2h)\b/, parse: () => ({ min: 3, label: '2H' }) },
+  { pattern: /\b(?:first half|1st half|1h)\b/, parse: () => ({ max: 2, label: '1H' }) },
+];
+
 const zoneMap = new Map(NBA_ZONES.map((z) => [z.id, z]));
 const contextMap = new Map(NBA_CONTEXT_FLAGS.map((c) => [c.id, c]));
 
@@ -394,6 +432,21 @@ export const NBAPlugin: SportPlugin = {
   customMetricVars: ['rimFreq'],
   nlContextRules: NBA_NL_CONTEXT_RULES,
   nlExampleQuery: 'Jokic with Murray',
+  nlPeriodRules: NBA_NL_PERIOD_RULES,
+  shotEventTypes: ['shot_2', 'shot_3'],
+  scoringUnit: 2,
+  keyZone: { label: 'Rim Frequency', shortLabel: 'Rim%', zoneIds: ['rim'] },
+  zoneGroups: NBA_ZONE_GROUPS,
+  balanceCovariates: NBA_BALANCE_COVARIATES,
+  scoreStateFlags: ['garbage_time', 'clutch'],
+  ratingSigmas: { rating: 112, netRating: 158, xRating: 46, xNetRating: 65 },
+  fuzz: {
+    // Order matters: it fixes the seeded random-AST stream.
+    contextFlags: ['playoffs', 'clutch', 'garbage_time', 'b2b', 'rest_adv', 'vs_top10_def', 'vs_top10_off'],
+    scoreDiff: { spread: 30, span: 12 },
+    durationSec: { min: 70, spread: 25, span: 10 },
+    possessions: { spread: 4, span: 2 },
+  },
 };
 
 export const NBA_CORNER_BREAK_Y = CORNER_BREAK_Y;

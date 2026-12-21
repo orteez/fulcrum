@@ -1,18 +1,9 @@
+import type { GoldenNlCase } from '../nl/golden.js';
 import type { FilterNode } from '../ast/query-ast.js';
 import type { PlayerMeta } from '../schema/player.js';
 import type { NlNeedsReason, NlParseState } from '../nl/compiler.js';
 
-export interface GoldenNlCase {
-  id: string;
-  query: string;
-  expected: {
-    subjectPlayerId: string;
-    withIds: string[];
-    withoutIds: string[];
-    minPossessions: number;
-    filter?: FilterNode;
-  };
-}
+export type { GoldenNlCase };
 
 /**
  * 26 golden natural-language evaluation cases verifying semantic compiler accuracy against the NBA

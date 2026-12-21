@@ -115,6 +115,8 @@ export function computeChemistryGraphData(params: {
   edgeStats: readonly RawChemistryEdgeStat[];
   queryTimeMs: number;
   footnote: string;
+  /** Per-possession scoring SD of the sport (default: basketball's). */
+  ratingSigma?: number;
 }): ChemistryGraphData {
   const {
     ast,
@@ -203,7 +205,7 @@ export function computeChemistryGraphData(params: {
       const netRtgDeltaSE =
         netRtgDelta === null
           ? null
-          : RATING_SIGMA * Math.sqrt(1 / e.offPoss + 1 / e.defPoss + 1 / offWo + 1 / defWo);
+          : (params.ratingSigma ?? RATING_SIGMA) * Math.sqrt(1 / e.offPoss + 1 / e.defPoss + 1 / offWo + 1 / defWo);
       return {
         source: e.playerA,
         target: e.playerB,
