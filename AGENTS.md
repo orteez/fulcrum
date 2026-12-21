@@ -138,6 +138,9 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Request schemas in `packages/api/src/openapi.ts` come from the Zod schemas the routes use (`request-schemas.ts`); result schemas are hand-maintained and must validate against real responses of every endpoint (`contract.test.ts`, `API Contract Audit` gate). A new route must appear in the spec or the coverage test fails.
     - Every exported delta row carries `se`, `ci95Low`, `ci95High`, `distinguishable`, `noData`; no-data cohorts/deltas are empty cells or null (never `0`), scopes and warnings travel with the rows, and Parquet is written only inside `runner.runGoverned`. Export is an expensive route: strict limiter bucket and a row cap.
     - Metrics `route` labels come from `req.routeOptions.url` intersected with the registered route set (`unmatched`/`static` otherwise); never label by raw URL, query string, id or any client text.
+31. **Sport differences are plugin declarations (ADR-0025)**
+    - Zones, shot event types, scoring unit, shot-diet groups, balance covariates, score-state flags, sigmas and NL period phrasings come from the `SportPlugin`; no such literal in generic core, `engine/src/runner/` or `sql-compiler.ts`. The reference oracle keeps its own literals.
+    - Keep basketball generator rows and payloads unchanged when adding a sport, and run oracle parity plus random-AST tests for every sport.
 
 ## Testing & Eval Discipline
 

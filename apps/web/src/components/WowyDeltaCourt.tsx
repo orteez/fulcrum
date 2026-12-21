@@ -8,6 +8,7 @@ import {
   COURT_VIEWBOX,
   courtLineShapes,
   formatZoneValue,
+  hasZoneMap,
   NOISE_OUTLINE_DASH,
   zoneColorScale,
   zoneLabelAnchor,
@@ -76,6 +77,7 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
   const showShortLabels = width >= 480;
   const noShots = deltaCourt.totalWithShots === 0 || deltaCourt.totalWithoutShots === 0;
 
+  const zoneMap = hasZoneMap(result.ast.sport);
   const selectZone = (id: string) => interact({ type: 'select', zoneId: id });
   const unit = mode === 'freq' ? 'pp' : 'PPS';
 
@@ -100,6 +102,7 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
           </p>
         </div>
 
+        {zoneMap && (
         <div className="panel-controls">
           <div className="segmented" role="group" aria-label="Court metric">
             <button
@@ -131,12 +134,21 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
             {showDots ? 'Shots shown' : 'Show shots'}
           </button>
         </div>
+        )}
       </div>
 
       <p className={`headline headline-${headline.noise}`} id="court-headline">
         {headline.text}
       </p>
 
+      {!zoneMap && (
+        <p className="court-empty" role="status">
+          Zone map not available for this sport; the zone table below has the same numbers.
+        </p>
+      )}
+
+      {zoneMap && (
+      <>
       <div className="court-frame" ref={measured.ref}>
         {noShots && (
           <p className="court-empty" role="status">
@@ -446,7 +458,10 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
         </div>
       )}
 
-      <details className="zone-table-wrap">
+      </>
+      )}
+
+      <details className="zone-table-wrap" open={!zoneMap}>
         <summary>Zone-by-zone table</summary>
         <table className="zone-table">
           <caption className="sr-only">

@@ -16,9 +16,9 @@ import { num, str } from './util.js';
  */
 export async function computeChemistry(deps: EndpointDeps, ast: QueryAST): Promise<ChemistryGraphData> {
   const startMs = performance.now();
-  const ctx = resolveContext(deps.index, ast);
+  const ctx = resolveContext(deps.index, ast, deps.sport);
   const { team, teamPlayers } = ctx;
-  const sql = buildChemistrySql(ast, team.id, teamPlayers);
+  const sql = buildChemistrySql(ast, team.id, teamPlayers, ctx.plugin);
 
   const [offRes, defRes, shotsRes] = await Promise.all([
     deps.queryAll(sql.offense),
@@ -65,5 +65,6 @@ export async function computeChemistry(deps: EndpointDeps, ast: QueryAST): Promi
     edgeStats,
     queryTimeMs: Number((performance.now() - startMs).toFixed(2)),
     footnote: ctx.footnote(),
+    ratingSigma: ctx.plugin.ratingSigmas.rating,
   });
 }

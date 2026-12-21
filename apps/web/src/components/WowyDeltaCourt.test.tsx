@@ -63,4 +63,14 @@ describe('WowyDeltaCourt', () => {
     expect(html).toContain('<title');
     expect(html).toContain('<desc');
   });
+
+  it('shows the zone table instead of a court for a sport without a half court', () => {
+    const base = makeQueryResult();
+    const html = render(undefined, { ...base, ast: { ...base.ast, sport: 'hockey' } });
+    expect(html).toContain('Zone map not available');
+    expect(html).not.toContain('court-svg');
+    expect(html).not.toContain('court-mode-freq');
+    expect(html).toMatch(/<details class="zone-table-wrap" open="">/);
+    expect(html).toContain('class="zone-table"');
+  });
 });

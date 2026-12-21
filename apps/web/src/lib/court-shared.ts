@@ -1,5 +1,5 @@
 import * as d3 from 'd3';
-import { NBA_CORNER_BREAK_Y, NBAPlugin, type SportPlugin, type ZoneSplitStat } from '@fulcrum/core';
+import { getSportPlugin, NBA_CORNER_BREAK_Y, NBAPlugin, type SportPlugin, type ZoneSplitStat } from '@fulcrum/core';
 import { TOKENS } from './design-tokens';
 import { formatPp, formatSignedNumber, zoneHasData, type CourtMode } from './zone-shift';
 
@@ -15,6 +15,11 @@ export interface ShapeDef {
   tag: 'rect' | 'line' | 'path' | 'circle';
   /** Presentation attributes in camelCase (React style); the exporter converts to kebab-case. */
   attrs: Record<string, string | number>;
+}
+
+/** Only a basketball half court can be drawn; other sports get the zone table (ADR-0025). */
+export function hasZoneMap(sportId: string): boolean {
+  return getSportPlugin(sportId).surface.kind === 'half_court';
 }
 
 /** Court markings in native surface coordinates (y up from the baseline). */

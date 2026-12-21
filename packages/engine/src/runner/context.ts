@@ -57,8 +57,16 @@ export interface QueryContext {
  * `UnknownEntityError` (never a bare `Error`) so the API maps it once: unknown subject -> 400,
  * dangling team -> dataset fault.
  */
-export function resolveContext(index: EntityIndex, ast: QueryAST): QueryContext {
+export function resolveContext(index: EntityIndex, ast: QueryAST, datasetSport?: string): QueryContext {
   const plugin = getSportPlugin(ast.sport);
+  if (datasetSport !== undefined && ast.sport !== datasetSport) {
+    // Client input fault (400). Typed as an unknown player: no player of that sport exists in this dataset.
+    throw new UnknownEntityError(
+      'player',
+      ast.subjectPlayerId,
+      `Query sport does not match this dataset; its sport is "${datasetSport}"`,
+    );
+  }
   const subject = index.player(ast.subjectPlayerId);
   if (!subject) {
     throw new UnknownEntityError('player', ast.subjectPlayerId, `Unknown subjectPlayerId "${ast.subjectPlayerId}"`);

@@ -23,6 +23,15 @@ All key architectural decisions are tracked in [`docs/adr/INDEX.md`](./docs/adr/
 pnpm adr:check
 ```
 
+## Adding a sport
+
+Ice hockey is the worked example ([ADR-0025](docs/adr/0025-second-sport-ice-hockey.md)): `SPORT=hockey DATA_DIR=/path/to/empty-dir pnpm seed`, then point the API at that directory and pass `sport=hockey` (the web UI is still basketball-first).
+
+1. Create `packages/core/src/<sport>/` with a `SportPlugin` (zones, zone groups, context flags, balance covariates, NL rules, shot event types, scoring unit, rating sigmas), register it, and export it from the core root.
+2. Write stints and events in the canonical schemas (a generator or ingest) and record `sport` in `MANIFEST.json`.
+3. Never name the sport's zones or flags in generic core or engine code; `sport-boundary.test.ts` fails if you do.
+4. Add golden NL cases and run the oracle parity and random-AST tests on the new dataset.
+
 ## Self-Hosting with Docker (Cloud-Agnostic)
 
 ```bash

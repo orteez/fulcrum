@@ -10,14 +10,15 @@ import {
 } from '@fulcrum/core';
 import { runQueryAll } from '../governor.js';
 import { RIBBON_GAME_WINDOW } from './constants.js';
+import { shotEventsSql, sqlWordList } from './shot-sql.js';
 import { num, str } from './util.js';
 
-const SHOT_DIET_SQL = `
-  SUM(CASE WHEN shot_zone = 'rim' THEN 1 ELSE 0 END) AS rim,
-  SUM(CASE WHEN shot_zone = 'paint' THEN 1 ELSE 0 END) AS paint,
-  SUM(CASE WHEN shot_zone IN ('mid_left', 'mid_right') THEN 1 ELSE 0 END) AS mid,
-  SUM(CASE WHEN shot_zone IN ('corner_3_left', 'corner_3_right') THEN 1 ELSE 0 END) AS c3,
-  SUM(CASE WHEN shot_zone = 'atb_3' THEN 1 ELSE 0 END) AS atb3`;
+/** One `g_${i}` column per plugin shot-diet group. */
+function shotDietSql(plugin: SportPlugin): string {
+  return plugin.zoneGroups
+    .map((g, i) => `\n  SUM(CASE WHEN shot_zone IN (${sqlWordList(g.zoneIds)}) THEN 1 ELSE 0 END) AS g_${i}`)
+    .join(',');
+}
 
 /**
  * Boot-time league baselines: the population the Outlier Fingerprint percentiles are measured
@@ -65,9 +66,9 @@ export class BaselineLoader {
         this.instance,
         `
         SELECT actor_id AS player_id,
-          COUNT(*) AS shots,${SHOT_DIET_SQL}
+          COUNT(*) AS shots,${shotDietSql(this.plugin)}
         FROM events
-        WHERE event_type IN ('shot_2', 'shot_3')
+        WHERE ${shotEventsSql(this.plugin)}
         GROUP BY actor_id
       `,
       ),
@@ -76,9 +77,9 @@ export class BaselineLoader {
         this.instance,
         `
         SELECT pid AS player_id,
-          COUNT(*) AS shots,${SHOT_DIET_SQL}
+          COUNT(*) AS shots,${shotDietSql(this.plugin)}
         FROM (
-          SELECT UNNEST(offense_ids) AS pid, shot_zone FROM events WHERE event_type IN ('shot_2', 'shot_3')
+          SELECT UNNEST(offense_ids) AS pid, shot_zone FROM events WHERE ${shotEventsSql(this.plugin)}
         )
         GROUP BY pid
       `,
@@ -114,6 +115,7 @@ export class BaselineLoader {
       const xOffRtg = ratingPer100(offXPts, offPoss);
       const defRtg = ratingPer100(defPts, defPoss);
       const xDefRtg = ratingPer100(defXPts, defPoss);
+      const unit = this.plugin.scoringUnit;
       const tsa = fga + 0.44 * fta;
       const shots = num(s?.['shots']);
       const t = teamDietMap.get(p.id);
@@ -128,26 +130,18 @@ export class BaselineLoader {
         xOffRtg,
         xDefRtg,
         pace: paceFromTotals(offPoss, defPoss, dur, regulationSec),
-        tsPct: tsa > 0 ? offPts / (2 * tsa) : 0,
-        efgPct: fga > 0 ? (fgm + 0.5 * fg3m) / fga : 0,
+        tsPct: tsa > 0 ? offPts / (unit * tsa) : 0,
+        efgPct: fga > 0 ? (fgm + fg3m / unit) / fga : 0,
         luckOffDelta: offRtg - xOffRtg,
         shotShare: fga > 0 ? shots / fga : 0,
-        rimFreq: shots > 0 ? num(s?.['rim']) / shots : 0,
-        paintFreq: shots > 0 ? num(s?.['paint']) / shots : 0,
-        midFreq: shots > 0 ? num(s?.['mid']) / shots : 0,
-        corner3Freq: shots > 0 ? num(s?.['c3']) / shots : 0,
-        atb3Freq: shots > 0 ? num(s?.['atb3']) / shots : 0,
+        ...Object.fromEntries(
+          this.plugin.zoneGroups.map((g, i) => [g.metricId, shots > 0 ? num(s?.[`g_${i}`]) / shots : 0]),
+        ),
       };
       return {
         playerId: p.id,
         metrics,
-        teamShotDiet: {
-          rimFreq: teamShare('rim'),
-          paintFreq: teamShare('paint'),
-          midFreq: teamShare('mid'),
-          corner3Freq: teamShare('c3'),
-          atb3Freq: teamShare('atb3'),
-        },
+        teamShotDiet: Object.fromEntries(this.plugin.zoneGroups.map((g, i) => [g.metricId, teamShare(`g_${i}`)])),
         sample: { possessions: offPoss, fga, shots },
       };
     });

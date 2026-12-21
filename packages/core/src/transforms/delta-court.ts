@@ -234,8 +234,8 @@ export function computeDeltaCourtData(params: {
     const withXPps = hasA ? (a?.expectedPoints ?? 0) / wAtt : null;
     const withoutXPps = hasB ? (b?.expectedPoints ?? 0) / woAtt : null;
 
-    // For shot-level scoring: eFG% == PPS / 2
-    const half = (v: number | null) => (v === null ? null : v / 2);
+    // For shot-level scoring: eFG% == PPS / scoring unit (2 in basketball).
+    const half = (v: number | null) => (v === null ? null : v / plugin.scoringUnit);
     const diff = (x: number | null, y: number | null) => (x === null || y === null ? null : x - y);
 
     // Empirical-Bayes shrinkage of each cohort's PPS toward the league zone PPS (pooled cohorts only
@@ -256,7 +256,7 @@ export function computeDeltaCourtData(params: {
       const se0 = Math.sqrt(pPool * (1 - pPool) * (1 / totalWithShots + 1 / totalWithoutShots));
       freqZ = se0 > 0 ? (withFreq - withoutFreq) / se0 : 0;
 
-      const shotValue = def.isThree ? 3 : 2;
+      const shotValue = def.isThree ? plugin.scoringUnit + 1 : plugin.scoringUnit;
       const makeP = Math.min(0.99, Math.max(0.01, pooledAtt > 0 ? pooledPps / shotValue : 0.5));
       const sePps = shotValue * Math.sqrt(makeP * (1 - makeP) * (1 / wAtt + 1 / woAtt));
       ppsZ = sePps > 0 && withPps !== null && withoutPps !== null ? (withPps - withoutPps) / sePps : 0;

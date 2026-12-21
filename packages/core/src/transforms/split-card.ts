@@ -6,6 +6,9 @@ import {
   Z_95,
   type RatioSums,
 } from '../stats/inference.js';
+import { DEFAULT_SPORT_ID } from '../ast/query-ast.js';
+import { getSportPlugin } from '../plugins/registry.js';
+import type { RatingSigmas } from '../plugins/sport-plugin.js';
 import { paceFromTotals, ratingPer100 } from '../stats/rates.js';
 
 export type ReliabilityTier = 'high' | 'moderate' | 'noisy';
@@ -106,7 +109,10 @@ export interface CohortMetrics {
   efgPct: number;
   xEfgPct: number;
   threeFreq: number;
+  /** Share of shots from the sport's key zone (legacy name; equals `keyZoneShare`). */
   rimFreq: number;
+  /** Share of shots from `SportPlugin.keyZone` (basketball: the rim). */
+  keyZoneShare: number;
   luckOffDelta: number;
   luckNetDelta: number;
   reliability: ReliabilityTier;
@@ -125,10 +131,10 @@ export function classifyReliability(possessions: number): ReliabilityTier {
  * (so the smaller cohort and the clustering both count; ADR-0019). Thresholds keep the legacy
  * boundary: two equal cohorts of ~350 possessions give SE ~ 11.9 -> `moderate`.
  */
-export function classifyDeltaReliability(seNetRtgDelta: number | null): ReliabilityTier {
+export function classifyDeltaReliability(seNetRtgDelta: number | null, scale = 1): ReliabilityTier {
   if (seNetRtgDelta === null || !Number.isFinite(seNetRtgDelta)) return 'noisy';
-  if (seNetRtgDelta <= 6) return 'high';
-  if (seNetRtgDelta <= 12) return 'moderate';
+  if (seNetRtgDelta <= 6 * scale) return 'high';
+  if (seNetRtgDelta <= 12 * scale) return 'moderate';
   return 'noisy';
 }
 
@@ -258,6 +264,8 @@ export interface HaloOptions {
   /** Empirical / cluster standard error in the metric's units (overrides the parametric constant). */
   se?: number;
   seMethod?: SeMethod;
+  /** Constant-sigma fallback SDs of the sport (default: the module constants). */
+  sigmas?: RatingSigmas;
   /** Cluster count - 1: ratings use a Student-t critical value instead of 1.96 when supplied. */
   df?: number;
 }
@@ -303,7 +311,12 @@ export function computeConfidenceHalo(
       se = options.se;
       seMethod = options.seMethod ?? 'game_cluster';
     } else {
-      const sigma = kind === 'net_rating' ? NET_RATING_SIGMA : kind === 'rating' ? RATING_SIGMA : PACE_SIGMA_PER_SQRT_POSS;
+      const sigma =
+        kind === 'net_rating'
+          ? (options.sigmas?.netRating ?? NET_RATING_SIGMA)
+          : kind === 'rating'
+            ? (options.sigmas?.rating ?? RATING_SIGMA)
+            : PACE_SIGMA_PER_SQRT_POSS;
       se = sigma / Math.sqrt(n);
       seMethod = 'constant_sigma';
     }
@@ -342,9 +355,14 @@ export function buildCohortMetrics(params: {
   variance?: CohortVarianceInputs;
   /** League FT prior used to split expected points into field-goal and free-throw parts. */
   leagueFtPct?: number;
+  /** `SportPlugin.scoringUnit`: points of an ordinary score (default: basketball's). */
+  scoringUnit?: number;
+  sigmas?: RatingSigmas;
 }): CohortMetrics {
   const { label, regulationSec, off, def, subjectRimAttempts, subjectTotalAttempts, variance } = params;
   const ftPrior = params.leagueFtPct ?? DEFAULT_LEAGUE_FT_PCT;
+  const unit = params.scoringUnit ?? getSportPlugin(DEFAULT_SPORT_ID).scoringUnit;
+  const sigmas = params.sigmas;
 
   const offPoss = off.possessions;
   const defPoss = def.possessions;
@@ -361,13 +379,14 @@ export function buildCohortMetrics(params: {
   const pace = paceFromTotals(offPoss, defPoss, totalDur, regulationSec);
 
   const tsa = off.fga + 0.44 * off.fta;
-  const tsPct = tsa > 0 ? off.points / (2 * tsa) : 0;
-  const xTsPct = tsa > 0 ? off.expectedPoints / (2 * tsa) : 0;
+  const tsPct = tsa > 0 ? off.points / (unit * tsa) : 0;
+  const xTsPct = tsa > 0 ? off.expectedPoints / (unit * tsa) : 0;
 
-  const efgPct = off.fga > 0 ? (off.fgm + 0.5 * off.fg3m) / off.fga : 0;
+  // A 3-point make is worth (unit + 1) / unit ordinary makes (1.5 in basketball).
+  const efgPct = off.fga > 0 ? (off.fgm + off.fg3m / unit) / off.fga : 0;
   // Expected points = sum(shot expected_value) + fta * league FT prior, so the field-goal part is exact.
   const xFgPts = Math.max(0, off.expectedPoints - off.fta * ftPrior);
-  const xEfgPct = off.fga > 0 ? xFgPts / (2 * off.fga) : 0;
+  const xEfgPct = off.fga > 0 ? xFgPts / (unit * off.fga) : 0;
 
   const threeFreq = off.fga > 0 ? off.fg3a / off.fga : 0;
   const rimFreq = subjectTotalAttempts > 0 ? subjectRimAttempts / subjectTotalAttempts : 0;
@@ -382,7 +401,7 @@ export function buildCohortMetrics(params: {
   const clustered = (se: number | null, kind: RatingKind): HaloOptions =>
     se !== null && se > 0 && clusters
       ? { se, seMethod: 'game_cluster', df: usableGames(clusters, kind) - 1 }
-      : {};
+      : { sigmas };
   const stint = (sums: RatioSums | undefined, scale = 1): HaloOptions => {
     const se = empiricalSe(sums, scale);
     return se !== undefined ? { se, seMethod: 'stint_ratio' } : {};
@@ -427,6 +446,7 @@ export function buildCohortMetrics(params: {
     xEfgPct,
     threeFreq,
     rimFreq,
+    keyZoneShare: rimFreq,
     luckOffDelta,
     luckNetDelta,
     reliability: classifyReliability(offPoss),

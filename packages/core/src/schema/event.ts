@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const EventTypeSchema = z.enum(['shot_2', 'shot_3', 'free_throw', 'turnover', 'assist']);
+export const EventTypeSchema = z.enum(['shot_2', 'shot_3', 'shot', 'free_throw', 'turnover', 'assist']);
 
 export type EventType = z.infer<typeof EventTypeSchema>;
 

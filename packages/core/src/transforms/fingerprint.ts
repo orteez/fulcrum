@@ -1,3 +1,6 @@
+import { DEFAULT_SPORT_ID } from '../ast/query-ast.js';
+import { getSportPlugin } from '../plugins/registry.js';
+import { regulationDurationSec, type RatingSigmas, type SportPlugin } from '../plugins/sport-plugin.js';
 import { normalCdf } from '../stats/inference.js';
 import {
   NET_RATING_SIGMA,
@@ -22,26 +25,42 @@ export interface FingerprintMetricDef {
   lowerIsBetter: boolean;
 }
 
-export const FINGERPRINT_METRICS = [
+/** Metrics every sport has; each sport appends one shot-diet column per `SportPlugin.zoneGroups` entry. */
+export const BASE_FINGERPRINT_METRICS = [
   { id: 'netRtg', label: 'Net Rating', shortLabel: 'NetRtg', category: 'impact', format: 'signed', lowerIsBetter: false },
   { id: 'offRtg', label: 'Offensive Rating', shortLabel: 'OffRtg', category: 'impact', format: 'rating', lowerIsBetter: false },
   { id: 'defRtg', label: 'Defensive Rating', shortLabel: 'DefRtg', category: 'impact', format: 'rating', lowerIsBetter: true },
   { id: 'xNetRtg', label: 'Expected Net Rating', shortLabel: 'xNet', category: 'impact', format: 'signed', lowerIsBetter: false },
   { id: 'xOffRtg', label: 'Expected Off Rating', shortLabel: 'xOff', category: 'impact', format: 'rating', lowerIsBetter: false },
   { id: 'xDefRtg', label: 'Expected Def Rating', shortLabel: 'xDef', category: 'impact', format: 'rating', lowerIsBetter: true },
-  { id: 'pace', label: 'Pace (poss/48m)', shortLabel: 'Pace', category: 'impact', format: 'pace', lowerIsBetter: false },
+  { id: 'pace', label: 'Pace', shortLabel: 'Pace', category: 'impact', format: 'pace', lowerIsBetter: false },
   { id: 'tsPct', label: 'True Shooting %', shortLabel: 'TS%', category: 'efficiency', format: 'percent', lowerIsBetter: false },
   { id: 'efgPct', label: 'Effective FG %', shortLabel: 'eFG%', category: 'efficiency', format: 'percent', lowerIsBetter: false },
   { id: 'luckOffDelta', label: 'Shooting Luck Δ', shortLabel: 'LuckΔ', category: 'efficiency', format: 'signed', lowerIsBetter: false },
   { id: 'shotShare', label: 'Team Shot Share', shortLabel: 'Shot%', category: 'efficiency', format: 'percent', lowerIsBetter: false },
-  { id: 'rimFreq', label: 'Restricted Area %', shortLabel: 'Rim%', category: 'shot_diet', format: 'percent', lowerIsBetter: false },
-  { id: 'paintFreq', label: 'Paint (Non-RA) %', shortLabel: 'Paint%', category: 'shot_diet', format: 'percent', lowerIsBetter: false },
-  { id: 'midFreq', label: 'Mid-Range %', shortLabel: 'Mid%', category: 'shot_diet', format: 'percent', lowerIsBetter: false },
-  { id: 'corner3Freq', label: 'Corner 3 %', shortLabel: 'C3%', category: 'shot_diet', format: 'percent', lowerIsBetter: false },
-  { id: 'atb3Freq', label: 'Above-the-Break 3 %', shortLabel: 'ATB3%', category: 'shot_diet', format: 'percent', lowerIsBetter: false },
 ] as const;
 
-export type FingerprintMetricId = (typeof FINGERPRINT_METRICS)[number]['id'];
+export type FingerprintMetricId = (typeof BASE_FINGERPRINT_METRICS)[number]['id'] | (string & {});
+
+/** The full metric list of one sport. */
+export function fingerprintMetricsFor(
+  plugin: Pick<SportPlugin, 'zoneGroups' | 'periodDurationSec' | 'regulationPeriods'>,
+): FingerprintMetricDef[] {
+  const minutes = regulationDurationSec(plugin) / 60;
+  return [
+    ...BASE_FINGERPRINT_METRICS.map((m) => (m.id === 'pace' ? { ...m, label: `Pace (poss/${minutes}m)` } : { ...m })),
+    ...plugin.zoneGroups.map(
+      (g): FingerprintMetricDef => ({
+        id: g.metricId,
+        label: g.label,
+        shortLabel: g.shortLabel,
+        category: 'shot_diet',
+        format: 'percent',
+        lowerIsBetter: false,
+      }),
+    ),
+  ];
+}
 
 /** Sampling denominators behind a metric value (possessions for ratings, attempts for shares). */
 export interface FingerprintSample {
@@ -122,6 +141,8 @@ export interface FingerprintOptions {
   sampleB?: FingerprintSample;
   /** Cohort A possessions below this cannot show an extreme tier. */
   minExtremePossessions?: number;
+  /** The sport (metric list, shot-diet columns, sigmas); default: the default sport module. */
+  plugin?: SportPlugin;
 }
 
 export const DEFAULT_MIN_BASELINE_POSSESSIONS = 500;
@@ -155,35 +176,32 @@ export function classifyOutlierTier(percentile: number): OutlierTier {
   return 'muted';
 }
 
-const SHOT_DIET_IDS: ReadonlySet<FingerprintMetricId> = new Set([
-  'rimFreq',
-  'paintFreq',
-  'midFreq',
-  'corner3Freq',
-  'atb3Freq',
-]);
+const BASE_IDS: ReadonlySet<string> = new Set(BASE_FINGERPRINT_METRICS.map((m) => m.id));
+/** Every metric a sport adds on top of the base list is a shot-diet share. */
+const isShotDiet = (id: FingerprintMetricId): boolean => !BASE_IDS.has(id);
 
 /** Approximate sampling SE of a fingerprint metric given its sample (null if the sample is unknown). */
 export function fingerprintMetricSe(
   id: FingerprintMetricId,
   value: number,
   sample: FingerprintSample | undefined,
+  sigmas?: RatingSigmas,
 ): number | null {
   if (!sample) return null;
   const binom = (p: number, n: number) => (n > 0 ? Math.sqrt((Math.min(0.99, Math.max(0.01, p)) * (1 - Math.min(0.99, Math.max(0.01, p)))) / n) : null);
   const poss = Math.max(sample.possessions, 0);
   switch (id) {
     case 'netRtg':
-      return poss > 0 ? NET_RATING_SIGMA / Math.sqrt(poss) : null;
+      return poss > 0 ? (sigmas?.netRating ?? NET_RATING_SIGMA) / Math.sqrt(poss) : null;
     case 'xNetRtg':
-      return poss > 0 ? X_NET_RATING_SIGMA / Math.sqrt(poss) : null;
+      return poss > 0 ? (sigmas?.xNetRating ?? X_NET_RATING_SIGMA) / Math.sqrt(poss) : null;
     case 'offRtg':
     case 'defRtg':
     case 'luckOffDelta':
-      return poss > 0 ? RATING_SIGMA / Math.sqrt(poss) : null;
+      return poss > 0 ? (sigmas?.rating ?? RATING_SIGMA) / Math.sqrt(poss) : null;
     case 'xOffRtg':
     case 'xDefRtg':
-      return poss > 0 ? X_RATING_SIGMA / Math.sqrt(poss) : null;
+      return poss > 0 ? (sigmas?.xRating ?? X_RATING_SIGMA) / Math.sqrt(poss) : null;
     case 'pace':
       return poss > 0 ? PACE_SIGMA_PER_SQRT_POSS / Math.sqrt(poss) : null;
     case 'tsPct':
@@ -191,7 +209,7 @@ export function fingerprintMetricSe(
     case 'shotShare':
       return binom(value, sample.fga);
     default:
-      return SHOT_DIET_IDS.has(id) ? binom(value, sample.shots) : null;
+      return isShotDiet(id) ? binom(value, sample.shots) : null;
   }
 }
 
@@ -203,14 +221,8 @@ export function fingerprintHasData(id: FingerprintMetricId, sample: FingerprintS
     case 'efgPct':
     case 'shotShare':
       return sample.fga > 0;
-    case 'rimFreq':
-    case 'paintFreq':
-    case 'midFreq':
-    case 'corner3Freq':
-    case 'atb3Freq':
-      return sample.shots > 0;
     default:
-      return sample.possessions > 0;
+      return isShotDiet(id) ? sample.shots > 0 : sample.possessions > 0;
   }
 }
 
@@ -248,13 +260,19 @@ export function computeOutlierFingerprint(
   let extremeHighCount = 0;
   let extremeLowCount = 0;
   const unidentifiedMetrics: string[] = [];
+  const plugin = options.plugin ?? getSportPlugin(DEFAULT_SPORT_ID);
 
-  const items: FingerprintMetricItem[] = FINGERPRINT_METRICS.map((def) => {
-    const useTeamDiet = SHOT_DIET_IDS.has(def.id) && shotDietScope === 'team';
-    const baseVals = eligible.map((b) => (useTeamDiet ? b.teamShotDiet?.[def.id] ?? b.metrics[def.id] : b.metrics[def.id]));
+  const items: FingerprintMetricItem[] = fingerprintMetricsFor(plugin).map((def) => {
+    const useTeamDiet = isShotDiet(def.id) && shotDietScope === 'team';
+    // A player who never shoots (e.g. a goalie) has no own shot mix or shot share to be ranked against.
+    const ownShots = def.id === 'shotShare' || (isShotDiet(def.id) && !useTeamDiet);
+    const peers = ownShots ? eligible.filter((b) => b.sample === undefined || b.sample.shots > 0) : eligible;
+    const baseVals = peers.map(
+      (b) => (useTeamDiet ? (b.teamShotDiet?.[def.id] ?? b.metrics[def.id]) : b.metrics[def.id]) ?? 0,
+    );
     const dist = baseVals;
-    const valueA = cohortAValues[def.id];
-    const valueB = cohortBValues[def.id];
+    const valueA = cohortAValues[def.id] ?? 0;
+    const valueB = cohortBValues[def.id] ?? 0;
     const percentileA = computeEmpiricalPercentile(valueA, dist, def.lowerIsBetter);
     const percentileB = computeEmpiricalPercentile(valueB, dist, def.lowerIsBetter);
 
@@ -262,9 +280,9 @@ export function computeOutlierFingerprint(
     const mean = n > 0 ? dist.reduce((a, v) => a + v, 0) / n : 0;
     // Sample variance (n - 1): after leave-one-out the league is a small sample of true talents.
     const obsVar = n > 1 ? dist.reduce((a, v) => a + (v - mean) ** 2, 0) / (n - 1) : 0;
-    const sampVars = eligible
+    const sampVars = peers
       .map((b, i) => {
-        const se = fingerprintMetricSe(def.id, baseVals[i] ?? 0, b.sample);
+        const se = fingerprintMetricSe(def.id, baseVals[i] ?? 0, b.sample, plugin.ratingSigmas);
         return se === null ? null : se * se;
       })
       .filter((v): v is number => v !== null);
@@ -281,7 +299,7 @@ export function computeOutlierFingerprint(
         // No data is not a value: do not rank the placeholder 0 against the league.
         return { se: null, zSe: null, shrunkPct: 50, empty: true };
       }
-      const se = fingerprintMetricSe(def.id, value, sampleFor(which));
+      const se = fingerprintMetricSe(def.id, value, sampleFor(which), plugin.ratingSigmas);
       const zSe = se !== null && se > 0 ? (value - mean) / se : null;
       if (obsVar <= 1e-18 || !tauIdentifiable) {
         // Flat league, or a spread we cannot tell from noise: the raw empirical rank (flagged in the caveat).
@@ -331,7 +349,7 @@ export function computeOutlierFingerprint(
       shortLabel: def.shortLabel,
       category: def.category,
       format: def.format,
-      scope: SHOT_DIET_IDS.has(def.id) ? shotDietScope : def.id === 'shotShare' ? 'subject' : 'team',
+      scope: isShotDiet(def.id) ? shotDietScope : def.id === 'shotShare' ? 'subject' : 'team',
       valueA,
       valueB,
       percentileA: rawA,

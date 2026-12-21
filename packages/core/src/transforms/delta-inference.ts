@@ -1,3 +1,6 @@
+import { DEFAULT_SPORT_ID } from '../ast/query-ast.js';
+import { getSportPlugin } from '../plugins/registry.js';
+import type { BalanceCovariateDef, RatingSigmas } from '../plugins/sport-plugin.js';
 import type { FilterNode, QueryAST } from '../ast/query-ast.js';
 import { benjaminiHochberg, tCritical, twoSidedP, twoSidedPStudentT, Z_95 } from '../stats/inference.js';
 import {
@@ -147,6 +150,8 @@ export function computeDeltaInference(params: {
   clustersB?: readonly GameClusterRow[];
   isOnOffSplit: boolean;
   fdrQ?: number;
+  /** The sport's constant-sigma fallbacks (default: the basketball constants). */
+  sigmas?: RatingSigmas;
 }): { deltaHalos: DeltaHalos; inference: InferenceSummary; reliability: ReliabilityTier } {
   const { cohortA, cohortB, clustersA, clustersB, isOnOffSplit } = params;
   const fdrQ = params.fdrQ ?? 0.05;
@@ -182,7 +187,8 @@ export function computeDeltaInference(params: {
     if (kind && seMethod !== 'game_cluster') {
       // Constant-sigma fallback: sigma * sqrt(1/nA + 1/nB), net uses sqrt(2) * sigma. No `||` fallback to
       // the other side's possessions: an empty side is "no data" (handled above), never borrowed.
-      const sigma = kind === 'net' ? NET_RATING_SIGMA : RATING_SIGMA;
+      const sigma =
+        kind === 'net' ? (params.sigmas?.netRating ?? NET_RATING_SIGMA) : (params.sigmas?.rating ?? RATING_SIGMA);
       const n = (c: CohortMetrics) =>
         Math.max(kind === 'def' ? c.defPossessions : kind === 'off' ? c.possessions : Math.min(c.possessions, c.defPossessions), 1);
       se = sigma * Math.sqrt(1 / n(cohortA) + 1 / n(cohortB));
@@ -268,7 +274,7 @@ export function computeDeltaInference(params: {
     note: `${looks} deltas tested; "distinguishable" uses Benjamini-Hochberg (FDR ${(fdrQ * 100).toFixed(0)}%). Judged one-by-one at 95%, expect ~${(looks * 0.05).toFixed(1)} spurious flags even if nothing differs.`,
   };
 
-  const reliability = excludedNoData.includes('netRtg') ? 'noisy' : classifyDeltaReliability(deltaHalos.netRtg.se);
+  const reliability = excludedNoData.includes('netRtg') ? 'noisy' : classifyDeltaReliability(deltaHalos.netRtg.se, (params.sigmas?.rating ?? RATING_SIGMA) / RATING_SIGMA);
   return { deltaHalos, inference, reliability };
 }
 
@@ -276,19 +282,16 @@ export function computeDeltaInference(params: {
 /* Confounding / balance diagnostics                                           */
 /* -------------------------------------------------------------------------- */
 
-/** Possession-weighted sufficient statistics per cohort (offense-side stints). */
+/**
+ * Possession-weighted sufficient statistics per cohort (offense-side stints). Besides the three fixed
+ * fields it holds the possessions of each of the sport's `balanceCovariates`, keyed by covariate id.
+ */
 export interface BalanceRawSums {
   possessions: number;
-  vsTop10Def: number;
-  garbageTime: number;
-  clutch: number;
-  playoffs: number;
-  b2b: number;
-  /** Possessions played in period >= 4. */
-  lateGame: number;
   /** sum(possessions * score_diff) and sum(possessions * score_diff^2). */
   scoreDiffSum: number;
   scoreDiffSqSum: number;
+  [covariateId: string]: number;
 }
 
 export interface BalanceCovariate {
@@ -318,7 +321,11 @@ function shareSmd(pa: number, pb: number): number {
   return denom > 0 ? (pa - pb) / denom : 0;
 }
 
-export function computeBalanceDiagnostics(a: BalanceRawSums, b: BalanceRawSums): BalanceDiagnostics {
+export function computeBalanceDiagnostics(
+  a: BalanceRawSums,
+  b: BalanceRawSums,
+  defs: readonly BalanceCovariateDef[] = getSportPlugin(DEFAULT_SPORT_ID).balanceCovariates,
+): BalanceDiagnostics {
   const covariates: BalanceCovariate[] = [];
   const share = (id: string, label: string, na: number, nb: number) => {
     const pa = a.possessions > 0 ? na / a.possessions : 0;
@@ -326,12 +333,7 @@ export function computeBalanceDiagnostics(a: BalanceRawSums, b: BalanceRawSums):
     const smd = shareSmd(pa, pb);
     covariates.push({ id, label, kind: 'share', a: pa, b: pb, smd, flagged: Math.abs(smd) >= BALANCE_SMD_THRESHOLD });
   };
-  share('vsTop10Def', 'vs top-10 defense', a.vsTop10Def, b.vsTop10Def);
-  share('garbageTime', 'garbage time', a.garbageTime, b.garbageTime);
-  share('clutch', 'clutch', a.clutch, b.clutch);
-  share('playoffs', 'playoffs', a.playoffs, b.playoffs);
-  share('b2b', 'back-to-back', a.b2b, b.b2b);
-  share('lateGame', '4th quarter', a.lateGame, b.lateGame);
+  for (const d of defs) share(d.id, d.label, a[d.id] ?? 0, b[d.id] ?? 0);
 
   const mean = (s: BalanceRawSums) => (s.possessions > 0 ? s.scoreDiffSum / s.possessions : 0);
   const variance = (s: BalanceRawSums) =>
@@ -362,18 +364,19 @@ export function computeBalanceDiagnostics(a: BalanceRawSums, b: BalanceRawSums):
 /* Warnings                                                                    */
 /* -------------------------------------------------------------------------- */
 
-const SCORE_STATE_FLAGS: ReadonlySet<string> = new Set(['garbage_time', 'clutch']);
-
 /** Names of the filter terms that condition on the game score state (and therefore on luck). */
-export function scoreConditioningTerms(node: FilterNode | undefined): string[] {
+export function scoreConditioningTerms(
+  node: FilterNode | undefined,
+  scoreStateFlags: readonly string[] = getSportPlugin(DEFAULT_SPORT_ID).scoreStateFlags,
+): string[] {
   if (!node) return [];
   switch (node.type) {
     case 'group':
-      return node.children.flatMap((c) => scoreConditioningTerms(c));
+      return node.children.flatMap((c) => scoreConditioningTerms(c, scoreStateFlags));
     case 'not':
-      return scoreConditioningTerms(node.child);
+      return scoreConditioningTerms(node.child, scoreStateFlags);
     case 'context':
-      return SCORE_STATE_FLAGS.has(node.flag) ? [node.flag] : [];
+      return scoreStateFlags.includes(node.flag) ? [node.flag] : [];
     case 'range':
       return node.field === 'score_diff' ? ['score_diff'] : [];
     default:
@@ -389,11 +392,12 @@ export function buildResultWarnings(params: {
   ast: QueryAST;
   inference: InferenceSummary;
   balance: BalanceDiagnostics;
+  scoreStateFlags?: readonly string[];
 }): string[] {
   const { ast, inference, balance } = params;
   const warnings: string[] = [];
 
-  const terms = [...new Set(scoreConditioningTerms(ast.filter))];
+  const terms = [...new Set(scoreConditioningTerms(ast.filter, params.scoreStateFlags))];
   if (terms.length > 0) {
     warnings.push(
       `Luck is biased under this filter: ${terms.join(', ')} selects on the score state, which is itself driven by shooting luck, so actual-minus-expected is not centred on 0.`,
