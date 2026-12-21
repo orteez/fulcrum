@@ -9,11 +9,12 @@
   },
   "scripts": {
     "dev": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/api --filter @fulcrum/web --parallel dev",
-    "build": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/api build && pnpm --filter @fulcrum/web build && pnpm --filter @fulcrum/eval build",
+    "build": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/ingest build && pnpm --filter @fulcrum/api build && pnpm --filter @fulcrum/web build && pnpm --filter @fulcrum/eval build",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
     "seed": "pnpm --filter @fulcrum/engine seed",
+    "ingest": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && tsx packages/ingest/src/cli.ts",
     "adr:check": "pnpm --filter @fulcrum/eval adr:check",
     "eval": "pnpm --filter @fulcrum/eval eval",
     "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test && pnpm eval",

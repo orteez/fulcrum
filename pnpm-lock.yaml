@@ -111,6 +111,24 @@ importers:
       '@fulcrum/engine':
         specifier: workspace:*
         version: link:../engine
+      '@fulcrum/ingest':
+        specifier: workspace:*
+        version: link:../ingest
+
+  packages/ingest:
+    dependencies:
+      '@duckdb/node-api':
+        specifier: ^2.0.1-r.2
+        version: 2.0.1-r.2
+      '@fulcrum/core':
+        specifier: workspace:*
+        version: link:../core
+      '@fulcrum/engine':
+        specifier: workspace:*
+        version: link:../engine
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
 
 packages:
 
