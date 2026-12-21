@@ -530,7 +530,7 @@ describe('statistical gates, tightened (finding 6)', () => {
 
   it('non-null: the 95% delta interval covers the KNOWN true delta (off, def, net, eFG%)', () => {
     const r = simulateDeltaCoverage({ trials: 1500, seed: 9 });
-    expect(r.truth.netRtg).toBeCloseTo(r.truth.offRtg - r.truth.defRtg, 9);
+    expect(r.truth.netRtg).toBeCloseTo((r.truth.offRtg ?? Number.NaN) - (r.truth.defRtg ?? Number.NaN), 9);
     for (const [m, c] of Object.entries(r.coverage)) expect(c, `${m} ${JSON.stringify(r.coverage)}`).toBeGreaterThanOrEqual(0.93);
     // A bigger true effect over a longer season is found (power), not just covered.
     const big = simulateDeltaCoverage({ trials: 600, seed: 10, shiftA: 0.06, defShiftA: -0.04, games: 48 });

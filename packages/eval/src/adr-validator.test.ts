@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { extractPathReferences, validateAdrs } from './adr-validator';
+import { extractPathReferences, validateAdrs } from './adr-validator.js';
 
 const tmpRoots: string[] = [];
 
