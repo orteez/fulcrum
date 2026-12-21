@@ -46,14 +46,34 @@ See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are
 | --- | --- | --- |
 | `LOG_LEVEL` | `info` (`silent` under test) | Fastify/pino log level; unexpected `500`s are always logged with full detail |
 | `CORS_ORIGINS` | unset (permissive, reflects any origin) | Comma-separated exact-origin allowlist |
-| `RATE_LIMIT_PER_MIN` | `0` (disabled) | Per-IP fixed-window limit on `/api/*` (not `/api/health`); `429` + `Retry-After` |
+| `RATE_LIMIT_PER_MIN` | `0` in code (disabled); `600` in `docker-compose.yml` | Per-IP fixed-window limit on every `/api/*` route except the exact `/api/health` route, keyed on the matched route so URL spellings cannot dodge it; `429` + `Retry-After` + CORS headers |
+| `NL_RATE_LIMIT_PER_MIN` | a tenth of `RATE_LIMIT_PER_MIN` | Stricter per-IP limit on `/api/nl-to-ast` |
+| `TRUST_PROXY` | unset (never trust `X-Forwarded-For`) | `true`, a hop count (`1`) or a CIDR list (`10.0.0.0/8`) for Fastify `trustProxy` |
 | `BODY_LIMIT_BYTES` | `262144` | Max POST body; larger returns `413` |
+| `PORT` | `3001` | Blank is treated as unset; must be 1-65535 |
+| `LLM_BASE_URL` | OpenAI | Must be `https://` (`http://` only for localhost) |
+| `EXPOSE_SQL_PREVIEW` | unset | `1` includes `sqlPreview` in `/api/query` responses (debug) |
+
+### Resource governance & dataset lifecycle (ADR-0017, ADR-0018)
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `QUERY_TIMEOUT_MS` | `10000` | Per-request wall-clock deadline; DuckDB is interrupted and the API answers `504` |
+| `MAX_CONCURRENT_QUERIES` / `MAX_QUEUED_QUERIES` | `8` / `64` | Concurrency slots and bounded wait queue; overflow answers `503` + `Retry-After` |
+| `DUCKDB_MEMORY_LIMIT` / `DUCKDB_THREADS` / `DUCKDB_TEMP_DIR` | `1GB` / `min(4, cores)` / `os.tmpdir()` | Explicit DuckDB instance limits (spill dir must be writable; mount a tmpfs at `/tmp` when the root fs is read-only) |
+| `QUERY_CACHE_SIZE` / `QUERY_CACHE_MAX_BYTES` | `256` / `67108864` | Result-cache entry and approximate byte bounds |
+| `AUTO_SEED` | seed only an empty data dir | `0` never seeds; a non-empty dir without a valid `MANIFEST.json` is never overwritten |
+| `FORCE_RESEED` | unset | `1` wipes dataset files and regenerates synthetic data (one boot) |
+
+AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list. `/api/health` reports `dataset.source` (`synthetic` or `external`), the manifest version and DuckDB liveness.
+
+**Production data path.** Seeding inside server boot takes ~8s (default scale) to ~100s (9x) before the port opens. In production run the init step once instead (idempotent, lock-protected, atomic): `docker run --rm -v fulcrum-data:/app/data fulcrum:local node packages/engine/dist/seed.js` (`--force` to regenerate). `docker-compose.yml` uses a named volume, a read-only root filesystem, dropped capabilities, resource limits and a loopback-only port binding by default (`BIND_ADDR=0.0.0.0` to expose; if you bind-mount a host directory instead of the volume, `chown -R 1000:1000` it first).
 
 ## Local Development & Verification
 
 ```bash
 pnpm install
-pnpm seed        # Generate ./data/*.parquet
+pnpm seed        # Idempotent atomic seed of ./data (--force to regenerate)
 pnpm adr:check   # Validate docs/adr/ records and INDEX.md parity
 pnpm check       # Run build, typecheck, lint, test, and all 6 eval gates
 pnpm dev         # Run API (:3001) + Vite dev server (:5173)
@@ -74,7 +94,7 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:
 
 - **`check`**: Node 22 + the pnpm version pinned in `package.json` (`packageManager`), `pnpm install --frozen-lockfile`, then `pnpm check` (build, typecheck, lint, test, eval, ADR governance). `eval-report.json` is uploaded as a build artifact on every run.
-- **`docker-smoke`**: builds the `Dockerfile`, starts the container, waits for `GET /api/health`, then verifies `GET /` and `POST /api/query` return `200` and tears the container down.
+- **`docker-smoke`**: builds the `Dockerfile`, starts the container with the hardened production flags (read-only root, `cap-drop ALL`, named volume), proves `SIGTERM` during the first-boot seed leaves a recoverable empty data dir, then waits for `GET /api/health`, then verifies `GET /` and `POST /api/query` return `200` and tears the container down.
 
 Run the Docker smoke test locally (requires Docker; first boot generates the Parquet dataset, so allow a minute or two):
 

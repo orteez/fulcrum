@@ -24,11 +24,29 @@ export type CustomMetricVar = (typeof CUSTOM_METRIC_VARS)[number];
 
 export const CustomMetricVarSet: ReadonlySet<string> = new Set(CUSTOM_METRIC_VARS);
 
+/**
+ * Resource limits for untrusted ASTs (ADR-0018). The filter tree is walked ITERATIVELY
+ * (see `checkFilterTreeLimits`) before Zod recurses, so a hostile 100k-deep body is rejected
+ * without ever growing the JS stack.
+ */
+export const AST_LIMITS = {
+  /** Max filter nesting depth; the root filter node is depth 1. */
+  maxFilterDepth: 8,
+  /** Max total filter nodes (groups, nots and leaves). */
+  maxFilterNodes: 100,
+  /** Max ids per lineup node and per wowy with/without list. */
+  maxIdsPerList: 30,
+  /** Max customMetrics definitions. */
+  maxCustomMetrics: 6,
+} as const;
+
+const PlayerIdSchema = z.string().max(64).regex(/^[a-z0-9_-]+$/i);
+
 export const LineupFilterNodeSchema = z.object({
   type: z.literal('lineup'),
   side: z.enum(['team', 'opponent']),
   op: z.enum(['has_all', 'has_any', 'not_has_any']),
-  playerIds: z.array(z.string().regex(/^[a-z0-9_-]+$/i)).min(1),
+  playerIds: z.array(PlayerIdSchema).min(1).max(AST_LIMITS.maxIdsPerList),
 });
 
 export const ContextFilterNodeSchema = z.object({
@@ -74,23 +92,76 @@ export type FilterNode =
   | RangeFilterNode
   | DateRangeFilterNode;
 
-export const FilterNodeSchema: z.ZodType<FilterNode> = z.lazy(() =>
-  z.union([
-    z.object({
-      type: z.literal('group'),
-      op: z.enum(['AND', 'OR']),
-      children: z.array(FilterNodeSchema),
-    }),
-    z.object({
-      type: z.literal('not'),
-      child: FilterNodeSchema,
-    }),
-    LineupFilterNodeSchema,
-    ContextFilterNodeSchema,
-    RangeFilterNodeSchema,
-    DateRangeFilterNodeSchema,
-  ]),
-);
+/** Structural schema without limit checks; recursion happens only through this reference. */
+const StructuralFilterNodeSchema: z.ZodType<FilterNode> = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('group'),
+    op: z.enum(['AND', 'OR']),
+    children: z.array(z.lazy(() => StructuralFilterNodeSchema)),
+  }),
+  z.object({
+    type: z.literal('not'),
+    child: z.lazy(() => StructuralFilterNodeSchema),
+  }),
+  LineupFilterNodeSchema,
+  ContextFilterNodeSchema,
+  RangeFilterNodeSchema,
+  DateRangeFilterNodeSchema,
+]);
+
+export interface FilterTreeStats {
+  depth: number;
+  nodes: number;
+  /** True when a limit was exceeded and the walk stopped early (stats are then lower bounds). */
+  truncated: boolean;
+}
+
+/**
+ * Measures depth and node count of an untrusted filter tree with an explicit stack (no recursion),
+ * stopping as soon as a limit is crossed so the cost is O(maxFilterNodes) regardless of input size.
+ */
+export function measureFilterTree(
+  root: unknown,
+  maxDepth: number = AST_LIMITS.maxFilterDepth,
+  maxNodes: number = AST_LIMITS.maxFilterNodes,
+): FilterTreeStats {
+  const stack: Array<{ node: unknown; depth: number }> = [{ node: root, depth: 1 }];
+  let nodes = 0;
+  let depth = 0;
+  while (stack.length > 0) {
+    const item = stack.pop() as { node: unknown; depth: number };
+    if (item.node === null || typeof item.node !== 'object') continue;
+    nodes += 1;
+    depth = Math.max(depth, item.depth);
+    if (item.depth > maxDepth || nodes > maxNodes) return { depth, nodes, truncated: true };
+    const rec = item.node as { type?: unknown; children?: unknown; child?: unknown };
+    if (rec.type === 'group' && Array.isArray(rec.children)) {
+      // A giant sibling array alone would blow the node budget; bail before pushing it all.
+      if (rec.children.length > maxNodes) return { depth, nodes: nodes + rec.children.length, truncated: true };
+      for (const child of rec.children) stack.push({ node: child, depth: item.depth + 1 });
+    } else if (rec.type === 'not' && rec.child !== undefined) {
+      stack.push({ node: rec.child, depth: item.depth + 1 });
+    }
+  }
+  return { depth, nodes, truncated: false };
+}
+
+/**
+ * Public filter schema: the limit check runs first and (because a failed refinement marks the
+ * pipeline dirty) the recursive structural parse never sees an over-limit tree.
+ */
+export const FilterNodeSchema: z.ZodType<FilterNode> = z
+  .unknown()
+  .superRefine((value, ctx) => {
+    const stats = measureFilterTree(value);
+    if (stats.truncated) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Filter exceeds limits (max depth ${AST_LIMITS.maxFilterDepth}, max ${AST_LIMITS.maxFilterNodes} nodes)`,
+      });
+    }
+  })
+  .pipe(StructuralFilterNodeSchema) as unknown as z.ZodType<FilterNode>;
 
 export const CustomMetricDefSchema = z.object({
   id: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,31}$/),
@@ -104,16 +175,16 @@ export type CustomMetricDef = z.infer<typeof CustomMetricDefSchema>;
 export const QueryASTSchema = z.object({
   version: z.literal(1).default(1),
   sport: z.string().min(1).default('nba'),
-  subjectPlayerId: z.string().regex(/^[a-z0-9_-]+$/i),
+  subjectPlayerId: PlayerIdSchema,
   wowy: z
     .object({
-      withIds: z.array(z.string().regex(/^[a-z0-9_-]+$/i)).default([]),
-      withoutIds: z.array(z.string().regex(/^[a-z0-9_-]+$/i)).default([]),
+      withIds: z.array(PlayerIdSchema).max(AST_LIMITS.maxIdsPerList).default([]),
+      withoutIds: z.array(PlayerIdSchema).max(AST_LIMITS.maxIdsPerList).default([]),
     })
     .default({ withIds: [], withoutIds: [] }),
   filter: FilterNodeSchema.optional(),
   minPossessions: z.number().int().min(0).max(5000).default(100),
-  customMetrics: z.array(CustomMetricDefSchema).max(6).default([]),
+  customMetrics: z.array(CustomMetricDefSchema).max(AST_LIMITS.maxCustomMetrics).default([]),
   meta: z
     .object({
       title: z.string().max(120).optional(),
@@ -123,6 +194,104 @@ export const QueryASTSchema = z.object({
 });
 
 export type QueryAST = z.infer<typeof QueryASTSchema>;
+
+export interface FlatIssue {
+  path: string;
+  message: string;
+}
+
+export const MAX_REPORTED_ISSUES = 10;
+
+/**
+ * Flattens a ZodError into at most `max` `{path,message}` pairs. Never forwards nested
+ * `unionErrors`, so an invalid deeply-nested body cannot amplify into a multi-megabyte response.
+ */
+export function summarizeZodIssues(
+  error: { issues: ReadonlyArray<{ path: ReadonlyArray<string | number>; message: string }> },
+  max: number = MAX_REPORTED_ISSUES,
+): FlatIssue[] {
+  return error.issues.slice(0, max).map((issue) => ({
+    path: issue.path.join('.'),
+    message: issue.message.slice(0, 200),
+  }));
+}
+
+/** Iteratively tests whether any array/object nesting in `value` is deeper than `maxDepth`. */
+export function exceedsJsonDepth(value: unknown, maxDepth: number): boolean {
+  const stack: Array<{ v: unknown; d: number }> = [{ v: value, d: 1 }];
+  let visited = 0;
+  while (stack.length > 0) {
+    const { v, d } = stack.pop() as { v: unknown; d: number };
+    if (v === null || typeof v !== 'object') continue;
+    if (d > maxDepth) return true;
+    // A body this large is bounded by the HTTP body limit; cap the walk anyway.
+    if ((visited += 1) > 200_000) return true;
+    const children = Array.isArray(v) ? v : Object.values(v as Record<string, unknown>);
+    for (const c of children) stack.push({ v: c, d: d + 1 });
+  }
+  return false;
+}
+
+/** Player ids referenced by a (validated) filter tree, collected iteratively. */
+export function collectFilterPlayerIds(filter: FilterNode | undefined): string[] {
+  if (!filter) return [];
+  const ids = new Set<string>();
+  const stack: FilterNode[] = [filter];
+  while (stack.length > 0) {
+    const node = stack.pop() as FilterNode;
+    if (node.type === 'lineup') node.playerIds.forEach((id) => ids.add(id));
+    else if (node.type === 'group') stack.push(...node.children);
+    else if (node.type === 'not') stack.push(node.child);
+  }
+  return [...ids];
+}
+
+function sortedUnique(ids: readonly string[]): string[] {
+  return [...new Set(ids)].sort();
+}
+
+function normalizeFilter(node: FilterNode): FilterNode {
+  // Depth/node counts are bounded by AST_LIMITS for validated ASTs, so plain recursion is safe here.
+  switch (node.type) {
+    case 'group':
+      return { ...node, children: node.children.map(normalizeFilter) };
+    case 'not':
+      return { ...node, child: normalizeFilter(node.child) };
+    case 'lineup':
+      return { ...node, playerIds: sortedUnique(node.playerIds) };
+    default:
+      return node;
+  }
+}
+
+/**
+ * Semantic normalization of an already-validated AST: wowy id lists and lineup id lists are SETS
+ * (`list_has_all` / `list_has_any` ignore order and duplicates), so they are de-duplicated and
+ * sorted. The subject is dropped from both wowy lists (it is always ON in cohort A by definition).
+ * Group child order and display-only `meta` are preserved. Results (labels, footnote) therefore
+ * list ids in sorted order; the caller's own AST is still echoed in `QueryResult.ast`.
+ */
+export function normalizeQueryAst(ast: QueryAST): QueryAST {
+  return {
+    ...ast,
+    wowy: {
+      withIds: sortedUnique(ast.wowy.withIds.filter((id) => id !== ast.subjectPlayerId)),
+      withoutIds: sortedUnique(ast.wowy.withoutIds.filter((id) => id !== ast.subjectPlayerId)),
+    },
+    ...(ast.filter ? { filter: normalizeFilter(ast.filter) } : {}),
+  };
+}
+
+/** Domain-level contradictions Zod cannot express; returns a human message or null. */
+export function findAstContradiction(ast: QueryAST): string | null {
+  const without = new Set(ast.wowy.withoutIds);
+  if (without.has(ast.subjectPlayerId)) {
+    return `subjectPlayerId "${ast.subjectPlayerId}" cannot also appear in wowy.withoutIds`;
+  }
+  const overlap = ast.wowy.withIds.find((id) => without.has(id));
+  if (overlap) return `wowy.withIds and wowy.withoutIds overlap on "${overlap}"`;
+  return null;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Safe recursive-descent arithmetic expression evaluator (no eval/Function)  */

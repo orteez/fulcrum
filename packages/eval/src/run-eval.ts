@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   compileNaturalLanguageToAst,
@@ -10,10 +11,13 @@ import {
   type QueryAST,
 } from '@fulcrum/core';
 import {
+  compileFilterNodeToSql,
+  ensureDataset,
   evaluateChemistryPairWithOracle,
   evaluateQueryWithOracle,
   FulcrumQueryRunner,
   generateNbaDataset,
+  hasParquetDataset,
   writeDatasetToParquet,
 } from '@fulcrum/engine';
 import { createServer, NBA_PRESET_QUERIES } from '@fulcrum/api';
@@ -43,10 +47,8 @@ async function runEval() {
     ? path.resolve(process.env['DATA_DIR'])
     : path.join(repoRoot, 'data');
 
-  if (!fs.existsSync(path.join(dataDir, 'stints.parquet'))) {
-    console.info(`Generating Parquet dataset in ${dataDir}...`);
-    await writeDatasetToParquet(dataDir);
-  }
+  // Atomic, lock-protected, manifest-gated seed (ADR-0017); never overwrites a non-empty dir.
+  await ensureDataset(dataDir);
 
   const gates: GateResult[] = [];
   // Cache disabled on the audited runner so latency / oracle gates always measure real DuckDB work;
@@ -398,6 +400,7 @@ async function runEval() {
       /* -------------------------------------------------------------------- */
       /* Gate 6: Chemistry & Ribbons Latency + Pair Oracle Parity             */
       /* -------------------------------------------------------------------- */
+      const preset0Ast = () => structuredClone(NBA_PRESET_QUERIES[0]!.ast);
       const chemPreset = NBA_PRESET_QUERIES[0]!;
       const encodedChem = encodeURIComponent(encodeAstToUrlParam(chemPreset.ast));
       const tChem = performance.now();
@@ -443,6 +446,94 @@ async function runEval() {
         metric: `chem=${chemMs.toFixed(1)}ms, rib=${ribMs.toFixed(1)}ms, pairOracle=${pairMatch ? '100%' : 'FAIL'}`,
         threshold: '< 100ms & exact pair parity',
         details: { chemMs, ribMs, pairMatch, pairEdge, pairOracle },
+      });
+
+      /* -------------------------------------------------------------------- */
+      /* Gate 7: Dataset Integrity & Resource Governance (ADR-0017 / ADR-0018) */
+      /* Promotes: torn-seed crash loop, empty-OR identity, AST amplification,  */
+      /* ribbons cache-key cardinality, rate-limit URL-normalization bypass.   */
+      /* -------------------------------------------------------------------- */
+      const govChecks: Array<{ name: string; ok: boolean }> = [];
+      const note = (name: string, ok: boolean) => govChecks.push({ name, ok });
+
+      // (a) atomic seed + manifest: a zero-byte events.parquet must NOT look like a dataset.
+      const integrityDir = path.join(os.tmpdir(), `fulcrum-eval-integrity-${process.pid}-${Date.now()}`);
+      try {
+        await writeDatasetToParquet(integrityDir, { games: 6, seed: 11 });
+        note('manifest written and dataset recognised', hasParquetDataset(integrityDir));
+        note('no .seed-* temp debris after seed', !fs.readdirSync(integrityDir).some((e) => e.startsWith('.seed-')));
+        fs.writeFileSync(path.join(integrityDir, 'events.parquet'), '');
+        note('zero-byte events.parquet is NOT a valid dataset', !hasParquetDataset(integrityDir));
+        const refused = await ensureDataset(integrityDir, { log: () => undefined }).then(
+          () => false,
+          (e: unknown) => e instanceof Error && /FORCE_RESEED=1/.test(e.message),
+        );
+        note('torn dataset refused with actionable error (no silent overwrite)', refused);
+      } finally {
+        fs.rmSync(integrityDir, { recursive: true, force: true });
+      }
+
+      // (b) empty OR is FALSE, empty AND is TRUE - end to end, independent of the oracle mirror.
+      note(
+        'empty OR compiles to FALSE, empty AND to TRUE',
+        compileFilterNodeToSql({ type: 'group', op: 'OR', children: [] }, 'offense') === 'FALSE' &&
+          compileFilterNodeToSql({ type: 'group', op: 'AND', children: [] }, 'offense') === 'TRUE',
+      );
+      const orAst = QueryASTSchema.parse({ ...NBA_PRESET_QUERIES[0]!.ast, wowy: { withIds: [], withoutIds: [] }, filter: { type: 'group', op: 'OR', children: [] } });
+      const orRes = await cachedRunner.executeQuery(orAst);
+      note('empty-OR query matches zero possessions', orRes.cohortA.possessions === 0 && orRes.cohortB.possessions === 0);
+
+      // (c) AST limits + bounded error bodies through the real HTTP edge.
+      let deepNot: unknown = { type: 'context', flag: 'clutch', value: true };
+      for (let i = 0; i < 8; i++) deepNot = { type: 'not', child: deepNot };
+      note('filter depth 9 rejected by schema', !QueryASTSchema.safeParse({ ...preset0Ast(), filter: deepNot }).success);
+      note(
+        '101 filter nodes rejected by schema',
+        !QueryASTSchema.safeParse({
+          ...preset0Ast(),
+          filter: { type: 'group', op: 'AND', children: Array.from({ length: 100 }, () => ({ type: 'context', flag: 'clutch', value: true })) },
+        }).success,
+      );
+      let bogus: unknown = { type: 'bogus' };
+      for (let i = 0; i < 7; i++) bogus = { type: 'group', op: 'AND', children: [bogus, bogus] };
+      const nestedRes = await app.inject({
+        method: 'POST',
+        url: '/api/query',
+        payload: { ...preset0Ast(), filter: { type: 'group', op: 'AND', children: [bogus, ...Array.from({ length: 60 }, () => ({ type: 'nope', pad: 'y'.repeat(100) }))] } },
+      });
+      note('nested invalid body -> 400 with a small flat issue list', nestedRes.statusCode === 400 && nestedRes.body.length < 4000 && !nestedRes.body.includes('unionErrors') && (nestedRes.json() as { issues: unknown[] }).issues.length <= 10);
+      const deepBody = `{"version":1,"subjectPlayerId":"nikola_jokic","filter":${'{"type":"not","child":'.repeat(8_000)}{"type":"context","flag":"clutch","value":true}${'}'.repeat(8_000)}}`;
+      const deepRes = await app.inject({ method: 'POST', url: '/api/query', headers: { 'content-type': 'application/json' }, payload: deepBody });
+      note('8k-deep body -> 400 (no stack overflow / 500)', deepRes.statusCode === 400);
+      const ghostRes = await app.inject({ method: 'POST', url: '/api/query', payload: { ...preset0Ast(), wowy: { withIds: ['not_a_player'], withoutIds: [] } } });
+      note('unknown wowy id -> 400', ghostRes.statusCode === 400);
+
+      // (d) ribbons cache keys use the RESOLVED game id: 300 junk ids -> one entry.
+      cachedRunner.clearCache();
+      for (let i = 0; i < 300; i++) await cachedRunner.executeRibbonQuery(preset0Ast(), `junk_${i}`);
+      const ribStats = cachedRunner.cacheStats();
+      note('300 junk gameIds share one ribbons cache entry', ribStats.size === 1 && ribStats.misses === 1);
+
+      // (e) rate limiter keys on the matched route, so URL spellings cannot bypass it.
+      const limited = await createServer({ dataDir, autoSeed: false, logLevel: 'silent', rateLimitPerMin: 3 });
+      try {
+        const codes: number[] = [];
+        for (const u of ['/api/meta', '/%61pi/meta', '/api//meta', 'http://localhost/api/meta', '/api/meta', '/%61pi/meta', '/api/meta']) {
+          codes.push((await limited.app.inject({ method: 'GET', url: u })).statusCode);
+        }
+        note('limiter not bypassable via encoded / absolute-form URLs', codes.filter((c) => c === 429).length >= 3);
+        note('health stays exempt under limit', (await limited.app.inject({ method: 'GET', url: '/api/health' })).statusCode === 200);
+      } finally {
+        await limited.app.close();
+      }
+
+      const govPassed = govChecks.filter((c) => c.ok).length;
+      gates.push({
+        name: 'Integrity & Governance Audit',
+        passed: govPassed === govChecks.length,
+        metric: `${govPassed}/${govChecks.length} invariants hold`,
+        threshold: '100% (ADR-0017/0018)',
+        details: { failed: govChecks.filter((c) => !c.ok).map((c) => c.name) },
       });
     } finally {
       await app.close();

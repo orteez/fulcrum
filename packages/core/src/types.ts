@@ -34,7 +34,8 @@ export interface QueryResult {
   };
   gamesCount: number;
   queryTimeMs: number;
-  sqlPreview: {
+  /** Omitted by the API unless EXPOSE_SQL_PREVIEW=1 (ADR-0018). */
+  sqlPreview?: {
     cohortAWhere: string;
     cohortBWhere: string;
   };

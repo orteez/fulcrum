@@ -9,7 +9,7 @@ import {
   evaluateCustomMetricExpression,
   formatAstFootnote,
   getSportPlugin,
-  QueryASTSchema,
+  normalizeQueryAst,
   type ChemistryGraphData,
   type CustomMetricVar,
   type FingerprintMetricId,
@@ -29,11 +29,16 @@ import {
 } from '@fulcrum/core';
 import {
   astCacheKey,
+  resolveQueryCacheMaxBytes,
   resolveQueryCacheSize,
   ResultCache,
   type QueryCacheStats,
 } from './result-cache.js';
 import { compileFilterNodeToSql, compileQueryAstToSql } from './sql-compiler.js';
+import { readManifest, type DatasetManifest, type DatasetSource } from './dataset.js';
+import { QueryGovernor, resolveDuckDbConfig, runQueryAll, type GovernorOptions, type GovernorStats } from './governor.js';
+
+export { runQueryAll } from './governor.js';
 
 function num(v: unknown): number {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
@@ -48,15 +53,6 @@ function str(v: unknown): string {
 
 function sqlEscape(value: string): string {
   return value.replace(/'/g, "''");
-}
-
-async function runQueryAll(instance: DuckDBInstance, sql: string) {
-  const conn = await instance.connect();
-  try {
-    return await conn.runAndReadAll(sql);
-  } finally {
-    conn.closeSync();
-  }
 }
 
 function emptyTotals(): RawTeamTotals {
@@ -119,6 +115,18 @@ export interface FulcrumQueryRunnerOptions {
    * `0` disables caching. Defaults to env `QUERY_CACHE_SIZE`, then 256.
    */
   cacheSize?: number;
+  /** Approximate cache byte budget (JSON size). Defaults to env `QUERY_CACHE_MAX_BYTES`, then 64 MiB. */
+  cacheMaxBytes?: number;
+  /** Deadline / concurrency limits (env QUERY_TIMEOUT_MS, MAX_CONCURRENT_QUERIES, MAX_QUEUED_QUERIES). */
+  governor?: GovernorOptions;
+  /** DuckDB instance limits (env DUCKDB_MEMORY_LIMIT, DUCKDB_THREADS, DUCKDB_TEMP_DIR). */
+  duckdb?: { memoryLimit?: string; threads?: number; tempDirectory?: string };
+}
+
+export interface DatasetInfo {
+  source: DatasetSource;
+  /** MANIFEST.json contents, or null for an external dataset. */
+  manifest: DatasetManifest | null;
 }
 
 export interface DatasetStats {
@@ -137,6 +145,7 @@ export class FulcrumQueryRunner {
   private readonly playerMap: Map<string, PlayerMeta>;
   private readonly teamMap: Map<string, TeamMeta>;
   private readonly cache: ResultCache;
+  private readonly governor: QueryGovernor;
 
   private constructor(
     private readonly instance: DuckDBInstance,
@@ -144,9 +153,14 @@ export class FulcrumQueryRunner {
     public readonly teams: TeamMeta[],
     public readonly stats: DatasetStats,
     private readonly leagueBaselines: PlayerLeagueBaseline[],
+    private readonly teamRibbonGameIds: Map<string, Set<string>>,
+    public readonly datasetInfo: DatasetInfo,
     cacheSize: number,
+    cacheMaxBytes: number | undefined,
+    governor: QueryGovernor,
   ) {
-    this.cache = new ResultCache(cacheSize);
+    this.cache = new ResultCache(cacheSize, cacheMaxBytes);
+    this.governor = governor;
     this.playerMap = new Map(players.map((p) => [p.id, p]));
     this.teamMap = new Map(teams.map((t) => [t.id, t]));
   }
@@ -159,7 +173,21 @@ export class FulcrumQueryRunner {
     dataDir: string,
     options: FulcrumQueryRunnerOptions = {},
   ): Promise<FulcrumQueryRunner> {
-    const instance = await DuckDBInstance.create(':memory:');
+    const instance = await DuckDBInstance.create(':memory:', resolveDuckDbConfig(dataDir, options.duckdb));
+    try {
+      return await FulcrumQueryRunner.init(instance, dataDir, options);
+    } catch (err) {
+      // A failed boot (corrupt Parquet, bad schema, ...) must not leak the instance and its memory.
+      instance.closeSync();
+      throw err;
+    }
+  }
+
+  private static async init(
+    instance: DuckDBInstance,
+    dataDir: string,
+    options: FulcrumQueryRunnerOptions,
+  ): Promise<FulcrumQueryRunner> {
     const setupConn = await instance.connect();
 
     let teams: TeamMeta[];
@@ -179,6 +207,10 @@ export class FulcrumQueryRunner {
       const stintColsRes = await setupConn.runAndReadAll('DESCRIBE stints');
       const stintCols = new Set(stintColsRes.getRowObjects().map((r) => str(r['column_name'])));
       if (!stintCols.has('defense_context_flags')) {
+        // Legacy Parquet (pre dual-perspective flags): derive the defender's flags from the
+        // opposing-side stint of the same possession window; COALESCE falls back to the offense
+        // flags only when no mirrored stint exists. Covered by engine.test.ts (legacy fallback test).
+        console.warn(`[fulcrum] ${dataDir}: stints.parquet lacks defense_context_flags; deriving them (legacy dataset).`);
         await setupConn.run(`
           CREATE OR REPLACE TABLE stints AS
           SELECT s.*, COALESCE(opp.context_flags, s.context_flags) AS defense_context_flags
@@ -366,8 +398,48 @@ export class FulcrumQueryRunner {
       return { playerId: p.id, metrics };
     });
 
+    // Games a team's ribbon can ever select (its latest 24). Used to canonicalise the ribbon cache key:
+    // any requested gameId outside this set resolves to the same default selection, so it must not
+    // mint a distinct cache entry.
+    const ribbonGamesRes = await runQueryAll(
+      instance,
+      `
+      SELECT team_id, game_id FROM (
+        SELECT team_id, game_id,
+          ROW_NUMBER() OVER (PARTITION BY team_id ORDER BY game_date DESC, game_id DESC) AS rn
+        FROM (SELECT DISTINCT offense_team_id AS team_id, game_id, game_date FROM stints)
+      ) WHERE rn <= 24
+    `,
+    );
+    const teamRibbonGameIds = new Map<string, Set<string>>();
+    for (const r of ribbonGamesRes.getRowObjects()) {
+      const team = str(r['team_id']);
+      const set = teamRibbonGameIds.get(team) ?? new Set<string>();
+      set.add(str(r['game_id']));
+      teamRibbonGameIds.set(team, set);
+    }
+
+    let manifest: DatasetManifest | null = null;
+    try {
+      manifest = readManifest(dataDir);
+    } catch {
+      manifest = null; // malformed manifest is surfaced by ensureDataset; create() stays tolerant for legacy dirs
+    }
+    const datasetInfo: DatasetInfo = { source: manifest?.source ?? 'external', manifest };
+
     const cacheSize = resolveQueryCacheSize(options.cacheSize, process.env['QUERY_CACHE_SIZE']);
-    return new FulcrumQueryRunner(instance, players, teams, stats, leagueBaselines, cacheSize);
+    return new FulcrumQueryRunner(
+      instance,
+      players,
+      teams,
+      stats,
+      leagueBaselines,
+      teamRibbonGameIds,
+      datasetInfo,
+      cacheSize,
+      resolveQueryCacheMaxBytes(options.cacheMaxBytes, process.env['QUERY_CACHE_MAX_BYTES']),
+      new QueryGovernor(options.governor),
+    );
   }
 
   /** Cache counters; one LRU of `maxSize` entries is shared by query, chemistry and ribbons. */
@@ -380,36 +452,57 @@ export class FulcrumQueryRunner {
     this.cache.clear();
   }
 
+  /** Liveness probe through the same isolated-connection path as real queries (`SELECT 1`). */
+  async ping(): Promise<boolean> {
+    const res = await runQueryAll(this.instance, 'SELECT 1 AS ok');
+    return num(res.getRowObjects()[0]?.['ok']) === 1;
+  }
+
+  governorStats(): GovernorStats {
+    return this.governor.stats();
+  }
+
   /**
-   * Cached WOWY query. Results are keyed by the validated AST (key-order independent, `meta` ignored),
-   * de-duplicated while in flight, and always returned as private clones.
+   * Cached WOWY query. The caller passes an AST that was ALREADY validated once (API edge /
+   * `QueryASTSchema.parse`); the engine does not re-parse. Results are keyed by the normalized AST
+   * (wowy/lineup id sets sorted + de-duplicated, key-order independent, `meta` ignored), de-duplicated
+   * while in flight, executed under the concurrency/deadline governor, and returned as private clones.
    */
-  async executeQuery(rawAst: QueryAST): Promise<QueryResult> {
-    const ast = QueryASTSchema.parse(rawAst);
+  async executeQuery(validatedAst: QueryAST): Promise<QueryResult> {
+    const ast = normalizeQueryAst(validatedAst);
     const result = await this.cache.getOrCompute(astCacheKey('query', ast), () =>
-      this.computeQuery(ast),
+      this.governor.run(() => this.computeQuery(ast)),
     );
-    // `meta` is not part of the key, so echo the caller's own AST back.
-    result.ast = ast;
+    // `meta` and id order are not part of the key, so echo the caller's own AST back.
+    result.ast = structuredClone(validatedAst);
     return result;
   }
 
-  async executeChemistryQuery(rawAst: QueryAST): Promise<ChemistryGraphData> {
-    const ast = QueryASTSchema.parse(rawAst);
+  async executeChemistryQuery(validatedAst: QueryAST): Promise<ChemistryGraphData> {
+    const ast = normalizeQueryAst(validatedAst);
     return this.cache.getOrCompute(astCacheKey('chemistry', ast), () =>
-      this.computeChemistryQuery(ast),
+      this.governor.run(() => this.computeChemistryQuery(ast)),
     );
   }
 
-  async executeRibbonQuery(rawAst: QueryAST, requestedGameId?: string): Promise<StintRibbonData> {
-    const ast = QueryASTSchema.parse(rawAst);
-    const key = astCacheKey('ribbons', ast, { gameId: requestedGameId ?? null });
-    return this.cache.getOrCompute(key, () => this.computeRibbonQuery(ast, requestedGameId));
+  /**
+   * Cached ribbons. The key uses the RESOLVED game id: a requested id that the team's ribbon cannot
+   * select (junk, other team, older than the latest 24) resolves to the default selection and shares
+   * one entry, so a client cannot mint unbounded distinct keys for identical results.
+   */
+  async executeRibbonQuery(validatedAst: QueryAST, requestedGameId?: string): Promise<StintRibbonData> {
+    const ast = normalizeQueryAst(validatedAst);
+    const teamId = this.playerMap.get(ast.subjectPlayerId)?.teamId;
+    const selectable = teamId ? this.teamRibbonGameIds.get(teamId) : undefined;
+    const resolvedGameId = requestedGameId && selectable?.has(requestedGameId) ? requestedGameId : null;
+    const key = astCacheKey('ribbons', ast, { gameId: resolvedGameId });
+    return this.cache.getOrCompute(key, () =>
+      this.governor.run(() => this.computeRibbonQuery(ast, resolvedGameId ?? undefined)),
+    );
   }
 
-  private async computeQuery(rawAst: QueryAST): Promise<QueryResult> {
+  private async computeQuery(ast: QueryAST): Promise<QueryResult> {
     const startMs = performance.now();
-    const ast = QueryASTSchema.parse(rawAst);
     const plugin = getSportPlugin(ast.sport);
     const subject = this.playerMap.get(ast.subjectPlayerId);
     if (!subject) {
@@ -706,9 +799,8 @@ export class FulcrumQueryRunner {
    * Computes the Interactive Chemistry Graph for the subject player's team using
    * single-scan DuckDB conditional aggregation across all roster nodes and pairs.
    */
-  private async computeChemistryQuery(rawAst: QueryAST): Promise<ChemistryGraphData> {
+  private async computeChemistryQuery(ast: QueryAST): Promise<ChemistryGraphData> {
     const startMs = performance.now();
-    const ast = QueryASTSchema.parse(rawAst);
     const plugin = getSportPlugin(ast.sport);
     const subject = this.playerMap.get(ast.subjectPlayerId);
     if (!subject) throw new Error(`Unknown subjectPlayerId "${ast.subjectPlayerId}"`);
@@ -848,11 +940,10 @@ export class FulcrumQueryRunner {
    * for the subject player's team, highlighting stints matching Cohort A.
    */
   private async computeRibbonQuery(
-    rawAst: QueryAST,
+    ast: QueryAST,
     requestedGameId?: string,
   ): Promise<StintRibbonData> {
     const startMs = performance.now();
-    const ast = QueryASTSchema.parse(rawAst);
     const plugin = getSportPlugin(ast.sport);
     const subject = this.playerMap.get(ast.subjectPlayerId);
     if (!subject) throw new Error(`Unknown subjectPlayerId "${ast.subjectPlayerId}"`);
@@ -897,7 +988,7 @@ export class FulcrumQueryRunner {
         d.def_poss, d.def_dur, d.def_pts, d.ca_def_poss, d.ca_def_pts
       FROM off_g o
       JOIN def_g d ON o.game_id = d.game_id
-      ORDER BY o.game_date DESC
+      ORDER BY o.game_date DESC, o.game_id DESC
       LIMIT 24
     `);
 

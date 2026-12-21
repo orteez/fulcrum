@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import type { QueryAST } from '@fulcrum/core';
 
 export const DEFAULT_QUERY_CACHE_SIZE = 256;
+/** Approximate byte budget for completed entries (JSON length), enforced in addition to entry count. */
+export const DEFAULT_QUERY_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 
 export type QueryCacheEndpoint = 'query' | 'chemistry' | 'ribbons';
 
@@ -14,6 +16,21 @@ export interface QueryCacheStats {
   size: number;
   /** Configured capacity; `0` means the cache is disabled. */
   maxSize: number;
+  /** Approximate bytes held (sum of JSON lengths of stored values). */
+  bytes: number;
+  /** Configured byte budget. */
+  maxBytes: number;
+}
+
+/** Resolves the cache byte budget from an option or raw `QUERY_CACHE_MAX_BYTES` (blank/invalid -> default). */
+export function resolveQueryCacheMaxBytes(option?: number, envValue?: string): number {
+  if (typeof option === 'number' && Number.isSafeInteger(option) && option > 0) return option;
+  const raw = envValue?.trim() || undefined;
+  if (raw !== undefined && /^\d+$/.test(raw)) {
+    const parsed = Number(raw);
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_QUERY_CACHE_MAX_BYTES;
 }
 
 /**
@@ -49,6 +66,15 @@ export function canonicalJson(value: unknown): string {
   return `{${parts.join(',')}}`;
 }
 
+/** Approximate retained size of a result: UTF-16 JSON length x 2 (cheap, monotone, good enough to bound memory). */
+export function approxBytes(value: unknown): number {
+  try {
+    return (JSON.stringify(value)?.length ?? 0) * 2;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Canonical cache key for an already-validated AST: stable key ordering, `meta` (display-only
  * title / NL echo) ignored, namespaced by endpoint and by any endpoint-specific extras (ribbons gameId).
@@ -65,14 +91,25 @@ export function astCacheKey(
   return `${endpoint}:${digest}`;
 }
 
-/** Bounded least-recently-used cache built on Map insertion order (no dependencies). */
+/**
+ * Bounded least-recently-used cache built on Map insertion order (no dependencies). Bounded by entry
+ * count and, optionally, by an approximate byte budget supplied per entry at `set` time.
+ */
 export class LruCache<V> {
-  private readonly entries = new Map<string, V>();
+  private readonly entries = new Map<string, { value: V; bytes: number }>();
+  private totalBytes = 0;
 
-  constructor(readonly maxSize: number) {}
+  constructor(
+    readonly maxSize: number,
+    readonly maxBytes: number = Number.POSITIVE_INFINITY,
+  ) {}
 
   get size(): number {
     return this.entries.size;
+  }
+
+  get bytes(): number {
+    return this.totalBytes;
   }
 
   has(key: string): boolean {
@@ -81,30 +118,37 @@ export class LruCache<V> {
 
   /** Returns the value and marks it most-recently-used. */
   get(key: string): V | undefined {
-    if (!this.entries.has(key)) return undefined;
-    const value = this.entries.get(key) as V;
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
     this.entries.delete(key);
-    this.entries.set(key, value);
-    return value;
+    this.entries.set(key, entry);
+    return entry.value;
   }
 
-  set(key: string, value: V): void {
+  /** Stores a value; an entry larger than the whole byte budget is not cached at all. */
+  set(key: string, value: V, bytes = 0): void {
     if (this.maxSize <= 0) return;
-    this.entries.delete(key);
-    this.entries.set(key, value);
-    while (this.entries.size > this.maxSize) {
+    this.delete(key);
+    if (bytes > this.maxBytes) return;
+    this.entries.set(key, { value, bytes });
+    this.totalBytes += bytes;
+    while (this.entries.size > this.maxSize || this.totalBytes > this.maxBytes) {
       const oldest = this.entries.keys().next();
       if (oldest.done) break;
-      this.entries.delete(oldest.value);
+      this.delete(oldest.value);
     }
   }
 
   delete(key: string): boolean {
+    const entry = this.entries.get(key);
+    if (!entry) return false;
+    this.totalBytes -= entry.bytes;
     return this.entries.delete(key);
   }
 
   clear(): void {
     this.entries.clear();
+    this.totalBytes = 0;
   }
 
   /** Keys from least- to most-recently used (for tests / diagnostics). */
@@ -124,8 +168,11 @@ export class ResultCache {
   private hits = 0;
   private misses = 0;
 
-  constructor(readonly maxSize: number) {
-    this.lru = new LruCache<unknown>(maxSize);
+  constructor(
+    readonly maxSize: number,
+    readonly maxBytes: number = DEFAULT_QUERY_CACHE_MAX_BYTES,
+  ) {
+    this.lru = new LruCache<unknown>(maxSize, maxBytes);
   }
 
   get enabled(): boolean {
@@ -133,7 +180,14 @@ export class ResultCache {
   }
 
   stats(): QueryCacheStats {
-    return { hits: this.hits, misses: this.misses, size: this.lru.size, maxSize: this.maxSize };
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      size: this.lru.size,
+      maxSize: this.maxSize,
+      bytes: this.lru.bytes,
+      maxBytes: this.maxBytes,
+    };
   }
 
   clear(): void {
@@ -166,7 +220,7 @@ export class ResultCache {
       (value) => {
         if (this.inflight.get(key) === promise) {
           this.inflight.delete(key);
-          this.lru.set(key, structuredClone(value));
+          this.lru.set(key, structuredClone(value), approxBytes(value));
         }
       },
       () => {

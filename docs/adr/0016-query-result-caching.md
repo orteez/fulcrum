@@ -4,6 +4,8 @@
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 
+> **Amended by ADR-0018:** keys are built from the normalized AST (id sets sorted + de-duplicated) and ribbons use the RESOLVED game id; the cache is also bounded by approximate bytes (`QUERY_CACHE_MAX_BYTES`); `execute*` no longer re-parse the AST.
+
 ## Context
 
 Analysts and the UI repeatedly issue identical queries: tab switches, share-link reloads, preset clicks, and the three endpoints (`/api/query`, `/api/chemistry`, `/api/ribbons`) fired together for one `QueryAST`. Each call re-runs several isolated DuckDB statements even though the dataset is immutable for the lifetime of a runner. ADR-0007 requires a fresh DuckDB connection per statement, so any caching must sit above `runQueryAll` and must not weaken connection isolation, oracle parity, or the "never 500" API contract (ADR-0012). The cache must also never let a caller mutate shared state, because results are plain objects handed to Fastify and the UI.

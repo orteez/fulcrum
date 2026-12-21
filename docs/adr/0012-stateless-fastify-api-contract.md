@@ -4,6 +4,8 @@
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 
+> **Amended by ADR-0017/0018:** `/api/health` now also reports `dataset.source`/manifest version and runs `SELECT 1` (`503` when DuckDB is unreachable); the AST is parsed once at the edge with schema limits, roster/overlap checks and bounded `issues`; `sqlPreview` is omitted unless `EXPOSE_SQL_PREVIEW=1`.
+
 ## Context
 
 The web UI, shared links, scripts, and the eval suite all need the same query capabilities. The API must be easy to self-host behind any proxy, horizontally scalable without shared session storage, and strict about malformed input, since request bodies flow into SQL compilation.

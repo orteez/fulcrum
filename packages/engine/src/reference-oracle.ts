@@ -31,7 +31,7 @@ function matchesFilter(
 ): boolean {
   switch (node.type) {
     case 'group':
-      if (node.children.length === 0) return true;
+      if (node.children.length === 0) return node.op === 'AND';
       return node.op === 'AND'
         ? node.children.every((c) => matchesFilter(c, record))
         : node.children.some((c) => matchesFilter(c, record));

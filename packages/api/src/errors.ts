@@ -1,4 +1,6 @@
 import { ZodError } from 'zod';
+import { summarizeZodIssues } from '@fulcrum/core';
+import { QueryGovernanceError } from '@fulcrum/engine';
 
 /**
  * Typed HTTP error taxonomy (ADR-0015). Routes throw these (or let unexpected
@@ -31,6 +33,7 @@ export interface HttpErrorPayload {
   body: { error: string; issues?: unknown };
   /** True for faults that must be logged at error level and never detailed to the client. */
   isServerFault: boolean;
+  headers?: Record<string, string>;
 }
 
 const GENERIC_SERVER_MESSAGE = 'Internal Server Error';
@@ -49,10 +52,26 @@ export function classifyError(err: unknown): HttpErrorPayload {
       isServerFault: err.statusCode >= 500,
     };
   }
+  if (err instanceof QueryGovernanceError) {
+    // Typed engine failures (ADR-0018): deadline -> 504, saturated queue -> 503 + Retry-After,
+    // DuckDB parser/depth rejection of client-shaped input -> 400. Never a 500 for these.
+    if (err.kind === 'timeout') {
+      return { statusCode: 504, body: { error: 'Query timed out' }, isServerFault: false };
+    }
+    if (err.kind === 'overloaded') {
+      return {
+        statusCode: 503,
+        body: { error: 'Server is busy; retry shortly' },
+        isServerFault: false,
+        headers: { 'retry-after': String(err.retryAfterSec ?? 1) },
+      };
+    }
+    return { statusCode: 400, body: { error: 'Query rejected as invalid' }, isServerFault: false };
+  }
   if (err instanceof ZodError) {
     return {
       statusCode: 400,
-      body: { error: 'Invalid request payload', issues: err.issues },
+      body: { error: 'Invalid request payload', issues: summarizeZodIssues(err) },
       isServerFault: false,
     };
   }

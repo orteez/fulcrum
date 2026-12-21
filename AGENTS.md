@@ -48,6 +48,24 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 10. **Self-bootstrapping monorepo scripts**
     - Keep `pnpm dev` compiling workspace library dependencies (`@fulcrum/core`, `@fulcrum/engine`) before launching apps so fresh clones start cleanly.
 
+11. **Atomic, manifest-gated dataset writes**
+    - Never write Parquet directly to its final path. Write into a `.seed-<pid>-*` temp dir inside the data dir, `fsync`, rename into place, and write `MANIFEST.json` (sizes + sha256 + schema/generator versions) LAST.
+    - Gate readiness on `hasParquetDataset` (valid manifest + matching sizes), never on `existsSync`. Seed only an empty directory (dot-entries ignored) under the `.seed.lock` exclusive lock; never overwrite a non-empty directory without `FORCE_RESEED=1`. Register `SIGTERM`/`SIGINT` handlers BEFORE any long boot work and thread an `AbortSignal` through it.
+
+12. **Bound every untrusted dimension**
+    - Schema limits live in `AST_LIMITS` (`query-ast.ts`): filter depth <= 8, <= 100 nodes, <= 30 ids per list. Limit checks must be iterative and run before Zod recurses; never add recursive validation of untrusted JSON.
+    - Parse an AST exactly once (API edge). The engine receives a validated AST; it must not re-parse. Reject unknown roster ids and contradictory wowy lists with `400` at the edge.
+    - Return Zod failures only via `summarizeZodIssues` (<= 10 `{path,message}`); never serialize `ZodError.issues`, `unionErrors` or raw LLM errors.
+    - Run DuckDB work through `QueryGovernor.run` (deadline via `conn.interrupt()`, bounded concurrency + queue, timeout `504`, overload `503` + `Retry-After`); keep per-statement `runQueryAll` connections. Classify DuckDB parser/depth errors once, in `governor.ts`.
+    - Cache keys use normalized, resolved inputs (sorted/de-duplicated id sets, resolved ribbon `gameId`) and caches are bounded by entries AND bytes.
+
+13. **Key limiters on the matched route, never the raw URL**
+    - Rate limit via `req.routeOptions.url` (post-normalization) in a hook registered AFTER `@fastify/cors`; exempt only the exact `/api/health` route; count unmatched requests. Never test `req.raw.url` / `req.url` prefixes for security decisions (`/%61pi/query` and absolute-form request lines defeat them).
+    - Trust `X-Forwarded-For` only through the normalized `TRUST_PROXY` option; keep limiter maps size-bounded.
+
+14. **Logical identities in SQL compilers**
+    - An empty `AND` is `TRUE`; an empty `OR` is `FALSE`. Keep the compiler and the reference oracle in agreement and assert the identity with an independent domain test.
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**
@@ -66,3 +84,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - When fixing a systemic bug class, add permanent cases and assertions to `packages/eval/src/run-eval.ts` so future regressions fail `pnpm check`.
 6. **Web testing without a DOM**
    - Keep `apps/web` logic in hook-free modules (`src/lib/request-guard.ts`, `url-sync.ts`, `wowy-toggle.ts`) and test it in node; render presentational components with `react-dom/server` `renderToStaticMarkup` and validate SVG output with `@xmldom/xmldom`. Build fixtures via `apps/web/src/test/fixtures.ts` (real `@fulcrum/core` transforms), and add new async/abort flows to `createRequestGuard` rather than ad-hoc refs.
+
+7. **Prove crash and abuse fixes with real reproductions**
+   - Test seed integrity with real child processes (`SIGTERM`/`SIGKILL` mid-seed via `packages/engine/src/__tests__/fixtures/seed-child.ts`) and with `scripts/docker-smoke.sh` (hardened container, SIGTERM during seed).
+   - For limiter/limit fixes, assert the original bypass spellings (`//api/x`, `/%61pi/x`, absolute-form), 100k-deep bodies, 11.5KB nested invalid bodies (response < 4KB, <= 10 issues) and 300 junk `gameId`s (one cache entry) in tests and in the `Integrity & Governance Audit` eval gate.

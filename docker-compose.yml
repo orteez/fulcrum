@@ -1,3 +1,7 @@
+# Hardened single-service deployment (ADR-0017 / ADR-0018).
+#
+# Variables are passed with ${VAR:-} ONLY where the code normalizes blanks to "unset"
+# (`.trim() || undefined`); everything else has an explicit default here.
 services:
   fulcrum:
     build:
@@ -5,17 +9,56 @@ services:
       dockerfile: Dockerfile
     image: fulcrum:local
     ports:
-      - "3001:3001"
+      # Loopback by default: put a TLS-terminating reverse proxy in front for public exposure.
+      # Override with BIND_ADDR=0.0.0.0 (and set TRUST_PROXY / CORS_ORIGINS accordingly).
+      - "${BIND_ADDR:-127.0.0.1}:${HOST_PORT:-3001}:3001"
     environment:
       - PORT=3001
       - HOST=0.0.0.0
       - DATA_DIR=/app/data
       - STATIC_DIR=/app/apps/web/dist
-      # Optional OpenAI-compatible LLM semantic compiler (never computes stats)
-      # Falls back automatically to deterministic NL->AST compiler when unset
+      # Optional OpenAI-compatible LLM semantic compiler (never computes stats).
+      # Falls back automatically to the deterministic NL->AST compiler when unset.
+      # LLM_BASE_URL must be https:// (http:// only for localhost).
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
       - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      # Edge hardening (ADR-0015/0018)
+      - RATE_LIMIT_PER_MIN=${RATE_LIMIT_PER_MIN:-600}   # per client IP; the code default is 0 (disabled)
+      - NL_RATE_LIMIT_PER_MIN=${NL_RATE_LIMIT_PER_MIN:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+      - LOG_LEVEL=${LOG_LEVEL:-}
+      - BODY_LIMIT_BYTES=${BODY_LIMIT_BYTES:-}
+      - TRUST_PROXY=${TRUST_PROXY:-}                     # e.g. 1 (one proxy hop) or 10.0.0.0/8; empty = never trust X-Forwarded-For
+      - EXPOSE_SQL_PREVIEW=${EXPOSE_SQL_PREVIEW:-}
+      # Query governance (ADR-0018)
+      - QUERY_CACHE_SIZE=${QUERY_CACHE_SIZE:-}
+      - QUERY_CACHE_MAX_BYTES=${QUERY_CACHE_MAX_BYTES:-}
+      - QUERY_TIMEOUT_MS=${QUERY_TIMEOUT_MS:-}
+      - MAX_CONCURRENT_QUERIES=${MAX_CONCURRENT_QUERIES:-}
+      - MAX_QUEUED_QUERIES=${MAX_QUEUED_QUERIES:-}
+      - DUCKDB_MEMORY_LIMIT=${DUCKDB_MEMORY_LIMIT:-}
+      - DUCKDB_THREADS=${DUCKDB_THREADS:-}
+      # Dataset lifecycle (ADR-0017). AUTO_SEED: empty = seed only an EMPTY data dir; 0 = never seed.
+      # FORCE_RESEED=1 wipes dataset files and regenerates (one boot only; unset it afterwards).
+      - AUTO_SEED=${AUTO_SEED:-}
+      - FORCE_RESEED=${FORCE_RESEED:-}
     volumes:
-      - ./data:/app/data
+      # NAMED volume (not ./data): it inherits node:node ownership from the image. If you must
+      # bind-mount a host directory instead, `chown -R 1000:1000 ./data` first (the container runs as
+      # uid 1000), otherwise the seed fails with EACCES on a root-owned directory.
+      - fulcrum-data:/app/data
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      # DuckDB spill files and the seed lock/temp live here or in the data volume; nothing else is writable.
+      - /tmp:rw,nosuid,size=512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    pids_limit: 256
+
+volumes:
+  fulcrum-data:
