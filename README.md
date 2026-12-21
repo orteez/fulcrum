@@ -1,1 +1,47 @@
-# fulcrum
+# Fulcrum
+
+Cloud-agnostic, self-hostable, sport-agnostic advanced sports analytics platform (**NBA first**).
+
+## Architecture
+
+Monorepo built with **pnpm**, strict **TypeScript**, **DuckDB + Parquet**, **Fastify**, **React 19 + Vite + D3**, and **Vanilla CSS**.
+
+| Package / App | Responsibility |
+| --- | --- |
+| `@fulcrum/core` | Universal sport-agnostic `Stint` / `SportEvent` Zod schemas, `SportPlugin` interface + `NBAPlugin`, URL-serializable `QueryAST` (v1), safe custom metric expression parser (no `eval()`), chart data transforms, and dual NL → AST semantic compiler. |
+| `@fulcrum/engine` | DuckDB + Parquet OLAP engine (`@duckdb/node-api`), deterministic synthetic NBA dataset generator (with causal teammate chemistry effects), safe AST → SQL compiler (`list_has_all`, `list_has_any`), and independent brute-force TypeScript reference oracle. |
+| `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query` (`POST` & URL-encoded `GET ?ast=...`), plus optional static SPA hosting for single-container self-hosting. |
+| `@fulcrum/web` | Responsive Desktop **Workbench Mode** & Mobile **Card Mode** UI featuring the NL → Filter Chip bar, expandable Power-User AST Workbench, **WOWY Delta Court** (diverging heatmap + directional shift vectors + centroid shift), **Luck-Adjusted Split Card** (95% CI halos + shooting-luck ghosts), and 1-click SVG / 2× PNG Broadcast Card export. |
+| `@fulcrum/eval` | Automated self-evaluation suite producing quantitative measurables (`eval-report.json`) for OLAP latency, oracle accuracy, NL compiler accuracy, URL codec parity, and API health. |
+
+## Self-Hosting with Docker (Cloud-Agnostic)
+
+```bash
+docker compose up --build
+```
+
+Open `http://localhost:3001`. On first boot with an empty `./data` volume, Fulcrum automatically generates compressed ZSTD Parquet files (`teams.parquet`, `players.parquet`, `stints.parquet`, `events.parquet`).
+
+### Optional LLM Semantic Compiler
+
+By default, Fulcrum runs its fast deterministic NL → AST compiler with zero external dependencies. To enable an OpenAI-compatible LLM adapter (which strictly compiles NL into Zod-validated `QueryAST` JSON and never computes stats), pass:
+
+```bash
+LLM_API_KEY=... LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini docker compose up --build
+```
+
+## Local Development & Verification
+
+```bash
+pnpm install
+pnpm seed        # Generate ./data/*.parquet
+pnpm check       # Run typecheck, lint, test, build, and eval gates
+pnpm dev         # Run API (:3001) + Vite dev server (:5173)
+```
+
+### Evaluation Gates (`pnpm eval`)
+
+- **OLAP Latency**: 50 diverse WOWY + context queries — gate: `p95 < 100ms`
+- **Oracle Accuracy Audit**: 12 complex queries comparing DuckDB SQL vs brute-force TypeScript oracle — gate: `100%` exact parity
+- **NL → AST Compiler & URL Codec**: 26 golden queries — gate: `>= 95%` exact match, `100%` Zod valid & lossless codec round-trip
+- **API End-to-End Audit**: Fastify route tests — gate: `100%` pass & `< 100ms`

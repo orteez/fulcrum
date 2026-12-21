@@ -1,0 +1,11 @@
+node_modules/
+dist/
+data/*.parquet
+data/*.duckdb*
+eval-report.json
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+coverage/

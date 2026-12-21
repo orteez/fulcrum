@@ -1,0 +1,244 @@
+import {
+  buildCohortMetrics,
+  type CohortMetrics,
+  type FilterNode,
+  type QueryAST,
+  type RawTeamTotals,
+  type SportEvent,
+  type Stint,
+} from '@fulcrum/core';
+
+function hasAll(haystack: readonly string[], needles: readonly string[]): boolean {
+  return needles.every((n) => haystack.includes(n));
+}
+
+function hasAny(haystack: readonly string[], needles: readonly string[]): boolean {
+  return needles.some((n) => haystack.includes(n));
+}
+
+function matchesFilter(
+  node: FilterNode,
+  record: {
+    teamIds: readonly string[];
+    oppIds: readonly string[];
+    contextFlags: readonly string[];
+    scoreDiff: number;
+    period: number;
+    durationSec: number;
+    possessions: number;
+    gameDate: string;
+  },
+): boolean {
+  switch (node.type) {
+    case 'group':
+      if (node.children.length === 0) return true;
+      return node.op === 'AND'
+        ? node.children.every((c) => matchesFilter(c, record))
+        : node.children.some((c) => matchesFilter(c, record));
+    case 'not':
+      return !matchesFilter(node.child, record);
+    case 'lineup': {
+      const target = node.side === 'opponent' ? record.oppIds : record.teamIds;
+      if (node.op === 'has_all') return hasAll(target, node.playerIds);
+      if (node.op === 'has_any') return hasAny(target, node.playerIds);
+      return !hasAny(target, node.playerIds);
+    }
+    case 'context':
+      return node.value
+        ? record.contextFlags.includes(node.flag)
+        : !record.contextFlags.includes(node.flag);
+    case 'range': {
+      const val =
+        node.field === 'score_diff'
+          ? record.scoreDiff
+          : node.field === 'period'
+            ? record.period
+            : node.field === 'duration_sec'
+              ? record.durationSec
+              : record.possessions;
+      if (node.min !== undefined && val < node.min) return false;
+      if (node.max !== undefined && val > node.max) return false;
+      return true;
+    }
+    case 'date_range':
+      if (node.start && record.gameDate < node.start) return false;
+      if (node.end && record.gameDate > node.end) return false;
+      return true;
+  }
+}
+
+function accumulate(acc: RawTeamTotals, s: Stint): void {
+  acc.possessions += s.possessions;
+  acc.durationSec += s.duration_sec;
+  acc.points += s.points;
+  acc.expectedPoints += s.expected_points;
+  acc.fga += s.fga;
+  acc.fgm += s.fgm;
+  acc.fg3a += s.fg3a;
+  acc.fg3m += s.fg3m;
+  acc.fta += s.fta;
+  acc.ftm += s.ftm;
+  acc.tov += s.tov;
+  acc.oreb += s.oreb;
+}
+
+function emptyTotals(): RawTeamTotals {
+  return {
+    possessions: 0,
+    durationSec: 0,
+    points: 0,
+    expectedPoints: 0,
+    fga: 0,
+    fgm: 0,
+    fg3a: 0,
+    fg3m: 0,
+    fta: 0,
+    ftm: 0,
+    tov: 0,
+    oreb: 0,
+  };
+}
+
+export interface OracleResult {
+  cohortA: CohortMetrics;
+  cohortB: CohortMetrics;
+  zoneCountsA: Record<string, number>;
+  zoneCountsB: Record<string, number>;
+}
+
+/**
+ * Independent brute-force TypeScript reference oracle operating directly on raw
+ * Stint and SportEvent arrays. Used by unit tests and `pnpm eval` to mathematically
+ * prove DuckDB SQL compiler correctness with zero shared SQL code.
+ */
+export function evaluateQueryWithOracle(
+  ast: QueryAST,
+  subjectTeamId: string,
+  stints: readonly Stint[],
+  events: readonly SportEvent[],
+): OracleResult {
+  const subject = ast.subjectPlayerId;
+  const withIds = ast.wowy.withIds.filter((id) => id !== subject);
+  const withoutIds = ast.wowy.withoutIds.filter((id) => id !== subject);
+
+  const inCohortA = (ids: readonly string[]) => {
+    if (!ids.includes(subject)) return false;
+    if (withIds.length > 0 && !hasAll(ids, withIds)) return false;
+    if (withoutIds.length > 0 && hasAny(ids, withoutIds)) return false;
+    return true;
+  };
+
+  const inCohortB = (ids: readonly string[], teamId: string) => {
+    if (withIds.length > 0 && withoutIds.length > 0) {
+      return ids.includes(subject) && !(hasAll(ids, withIds) && !hasAny(ids, withoutIds));
+    }
+    if (withIds.length > 0) {
+      return ids.includes(subject) && !hasAll(ids, withIds);
+    }
+    if (withoutIds.length > 0) {
+      return ids.includes(subject) && hasAny(ids, withoutIds);
+    }
+    return teamId === subjectTeamId && !ids.includes(subject);
+  };
+
+  const offA = emptyTotals();
+  const offB = emptyTotals();
+  const defA = emptyTotals();
+  const defB = emptyTotals();
+
+  for (const s of stints) {
+    // Offensive perspective
+    const offOk =
+      !ast.filter ||
+      matchesFilter(ast.filter, {
+        teamIds: s.offense_ids,
+        oppIds: s.defense_ids,
+        contextFlags: s.context_flags,
+        scoreDiff: s.score_diff,
+        period: s.period,
+        durationSec: s.duration_sec,
+        possessions: s.possessions,
+        gameDate: s.game_date,
+      });
+    if (offOk) {
+      if (inCohortA(s.offense_ids)) accumulate(offA, s);
+      if (inCohortB(s.offense_ids, s.offense_team_id)) accumulate(offB, s);
+    }
+
+    // Defensive perspective (inverted score_diff & swapped team/opponent)
+    const defOk =
+      !ast.filter ||
+      matchesFilter(ast.filter, {
+        teamIds: s.defense_ids,
+        oppIds: s.offense_ids,
+        contextFlags: s.context_flags,
+        scoreDiff: -s.score_diff,
+        period: s.period,
+        durationSec: s.duration_sec,
+        possessions: s.possessions,
+        gameDate: s.game_date,
+      });
+    if (defOk) {
+      if (inCohortA(s.defense_ids)) accumulate(defA, s);
+      if (inCohortB(s.defense_ids, s.defense_team_id)) accumulate(defB, s);
+    }
+  }
+
+  const zoneCountsA: Record<string, number> = {};
+  const zoneCountsB: Record<string, number> = {};
+  let totalA = 0;
+  let totalB = 0;
+  let rimA = 0;
+  let rimB = 0;
+
+  for (const e of events) {
+    if (e.event_type !== 'shot_2' && e.event_type !== 'shot_3') continue;
+    const ok =
+      !ast.filter ||
+      matchesFilter(ast.filter, {
+        teamIds: e.offense_ids,
+        oppIds: e.defense_ids,
+        contextFlags: e.context_flags,
+        scoreDiff: e.score_diff,
+        period: e.period,
+        durationSec: 0,
+        possessions: 0,
+        gameDate: e.game_date,
+      });
+    if (!ok) continue;
+
+    if (e.actor_id === subject && inCohortA(e.offense_ids)) {
+      zoneCountsA[e.shot_zone] = (zoneCountsA[e.shot_zone] ?? 0) + 1;
+      totalA++;
+      if (e.shot_zone === 'rim') rimA++;
+    }
+    const matchBEvent =
+      withIds.length > 0 || withoutIds.length > 0
+        ? e.actor_id === subject && inCohortB(e.offense_ids, e.team_id)
+        : e.team_id === subjectTeamId && !e.offense_ids.includes(subject);
+    if (matchBEvent) {
+      zoneCountsB[e.shot_zone] = (zoneCountsB[e.shot_zone] ?? 0) + 1;
+      totalB++;
+      if (e.shot_zone === 'rim') rimB++;
+    }
+  }
+
+  return {
+    cohortA: buildCohortMetrics({
+      label: 'A',
+      off: offA,
+      def: defA,
+      subjectRimAttempts: rimA,
+      subjectTotalAttempts: totalA,
+    }),
+    cohortB: buildCohortMetrics({
+      label: 'B',
+      off: offB,
+      def: defB,
+      subjectRimAttempts: rimB,
+      subjectTotalAttempts: totalB,
+    }),
+    zoneCountsA,
+    zoneCountsB,
+  };
+}

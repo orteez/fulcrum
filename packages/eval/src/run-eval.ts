@@ -1,0 +1,333 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  compileNaturalLanguageToAst,
+  decodeAstFromUrlParam,
+  encodeAstToUrlParam,
+  GOLDEN_NL_CASES,
+  NBAPlugin,
+  QueryASTSchema,
+  type QueryAST,
+} from '@fulcrum/core';
+import {
+  evaluateQueryWithOracle,
+  FulcrumQueryRunner,
+  generateNbaDataset,
+  writeDatasetToParquet,
+} from '@fulcrum/engine';
+import { createServer, NBA_PRESET_QUERIES } from '@fulcrum/api';
+
+function percentile(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
+  return sorted[idx] ?? 0;
+}
+
+function approxEq(a: number, b: number, tol = 1e-4): boolean {
+  return Math.abs(a - b) <= tol;
+}
+
+interface GateResult {
+  name: string;
+  passed: boolean;
+  metric: string;
+  threshold: string;
+  details?: Record<string, unknown>;
+}
+
+async function runEval() {
+  const repoRoot = path.resolve(process.cwd(), '../..');
+  const dataDir = process.env['DATA_DIR']
+    ? path.resolve(process.env['DATA_DIR'])
+    : path.join(repoRoot, 'data');
+
+  if (!fs.existsSync(path.join(dataDir, 'stints.parquet'))) {
+    console.info(`Generating Parquet dataset in ${dataDir}...`);
+    await writeDatasetToParquet(dataDir);
+  }
+
+  const gates: GateResult[] = [];
+  const runner = await FulcrumQueryRunner.create(dataDir);
+
+  try {
+    /* ---------------------------------------------------------------------- */
+    /* Gate 1: OLAP Latency Benchmark (50 diverse WOWY + context queries)     */
+    /* ---------------------------------------------------------------------- */
+    const benchmarkAsts: QueryAST[] = [];
+    const basePairs: Array<[string, string[], string[]]> = [
+      ['nikola_jokic', ['jamal_murray'], ['aaron_gordon']],
+      ['nikola_jokic', ['jamal_murray'], []],
+      ['nikola_jokic', [], ['jamal_murray']],
+      ['nikola_jokic', [], []],
+      ['stephen_curry', ['draymond_green'], []],
+      ['stephen_curry', [], ['draymond_green']],
+      ['jayson_tatum', ['derrick_white', 'jrue_holiday'], []],
+      ['jayson_tatum', [], ['jaylen_brown']],
+      ['shai_gilgeous_alexander', ['chet_holmgren'], []],
+      ['shai_gilgeous_alexander', ['jalen_williams'], ['luguentz_dort']],
+    ];
+    const filterVariants: Array<QueryAST['filter']> = [
+      undefined,
+      { type: 'context', flag: 'garbage_time', value: false },
+      { type: 'context', flag: 'clutch', value: true },
+      { type: 'context', flag: 'playoffs', value: true },
+      {
+        type: 'group',
+        op: 'AND',
+        children: [
+          { type: 'context', flag: 'garbage_time', value: false },
+          { type: 'range', field: 'score_diff', min: -8, max: 8 },
+        ],
+      },
+    ];
+
+    for (const [subj, withIds, withoutIds] of basePairs) {
+      for (const filter of filterVariants) {
+        benchmarkAsts.push(
+          QueryASTSchema.parse({
+            version: 1,
+            sport: 'nba',
+            subjectPlayerId: subj,
+            wowy: { withIds, withoutIds },
+            filter,
+            minPossessions: 100,
+            customMetrics: [],
+          }),
+        );
+      }
+    }
+
+    // Warmup 1 query so DuckDB planner caches are warm
+    await runner.executeQuery(benchmarkAsts[0]!);
+
+    const latencies: number[] = [];
+    for (const ast of benchmarkAsts) {
+      const res = await runner.executeQuery(ast);
+      latencies.push(res.queryTimeMs);
+    }
+    latencies.sort((a, b) => a - b);
+    const minMs = latencies[0] ?? 0;
+    const p50Ms = percentile(latencies, 50);
+    const p95Ms = percentile(latencies, 95);
+    const p99Ms = percentile(latencies, 99);
+    const maxMs = latencies[latencies.length - 1] ?? 0;
+
+    gates.push({
+      name: 'OLAP Latency (50 WOWY queries)',
+      passed: p95Ms < 100,
+      metric: `p95=${p95Ms.toFixed(2)}ms (p50=${p50Ms.toFixed(2)}ms, max=${maxMs.toFixed(2)}ms)`,
+      threshold: 'p95 < 100ms',
+      details: { queries: benchmarkAsts.length, minMs, p50Ms, p95Ms, p99Ms, maxMs },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 2: SQL vs Brute-Force Reference Oracle Accuracy (12 queries)      */
+    /* ---------------------------------------------------------------------- */
+    const oracleData = generateNbaDataset({ games: 168, seed: 20260421 });
+    const oracleCases: Array<{ id: string; teamId: string; ast: QueryAST }> = [
+      ...benchmarkAsts.slice(0, 8).map((ast, i) => ({
+        id: `oracle_${i + 1}`,
+        teamId: runner.players.find((p) => p.id === ast.subjectPlayerId)?.teamId ?? 'den',
+        ast,
+      })),
+      {
+        id: 'oracle_or_group',
+        teamId: 'den',
+        ast: QueryASTSchema.parse({
+          version: 1,
+          sport: 'nba',
+          subjectPlayerId: 'nikola_jokic',
+          wowy: { withIds: ['jamal_murray'], withoutIds: [] },
+          filter: {
+            type: 'group',
+            op: 'OR',
+            children: [
+              { type: 'context', flag: 'clutch', value: true },
+              { type: 'context', flag: 'b2b', value: true },
+            ],
+          },
+          minPossessions: 50,
+          customMetrics: [],
+        }),
+      },
+      {
+        id: 'oracle_not_playoffs',
+        teamId: 'bos',
+        ast: QueryASTSchema.parse({
+          version: 1,
+          sport: 'nba',
+          subjectPlayerId: 'jayson_tatum',
+          wowy: { withIds: ['derrick_white'], withoutIds: ['al_horford'] },
+          filter: { type: 'not', child: { type: 'context', flag: 'playoffs', value: true } },
+          minPossessions: 50,
+          customMetrics: [],
+        }),
+      },
+      {
+        id: 'oracle_date_range',
+        teamId: 'gsw',
+        ast: QueryASTSchema.parse({
+          version: 1,
+          sport: 'nba',
+          subjectPlayerId: 'stephen_curry',
+          wowy: { withIds: [], withoutIds: ['draymond_green'] },
+          filter: { type: 'date_range', start: '2026-01-01', end: '2026-04-01' },
+          minPossessions: 50,
+          customMetrics: [],
+        }),
+      },
+      {
+        id: 'oracle_opp_lineup',
+        teamId: 'okc',
+        ast: QueryASTSchema.parse({
+          version: 1,
+          sport: 'nba',
+          subjectPlayerId: 'shai_gilgeous_alexander',
+          wowy: { withIds: ['chet_holmgren'], withoutIds: [] },
+          filter: { type: 'lineup', side: 'opponent', op: 'has_any', playerIds: ['nikola_jokic'] },
+          minPossessions: 10,
+          customMetrics: [],
+        }),
+      },
+    ];
+
+    let oracleMatches = 0;
+    const oracleMismatches: string[] = [];
+    for (const c of oracleCases) {
+      const actual = await runner.executeQuery(c.ast);
+      const expected = evaluateQueryWithOracle(c.ast, c.teamId, oracleData.stints, oracleData.events);
+      const ok =
+        actual.cohortA.possessions === expected.cohortA.possessions &&
+        actual.cohortB.possessions === expected.cohortB.possessions &&
+        approxEq(actual.cohortA.offRtg, expected.cohortA.offRtg) &&
+        approxEq(actual.cohortA.defRtg, expected.cohortA.defRtg) &&
+        approxEq(actual.cohortB.offRtg, expected.cohortB.offRtg) &&
+        approxEq(actual.cohortB.defRtg, expected.cohortB.defRtg) &&
+        approxEq(actual.cohortA.xOffRtg, expected.cohortA.xOffRtg) &&
+        approxEq(actual.cohortA.tsPct, expected.cohortA.tsPct);
+      if (ok) oracleMatches++;
+      else oracleMismatches.push(c.id);
+    }
+
+    const oraclePct = (oracleMatches / oracleCases.length) * 100;
+    gates.push({
+      name: 'Oracle Accuracy Audit',
+      passed: oracleMatches === oracleCases.length,
+      metric: `${oracleMatches}/${oracleCases.length} (${oraclePct.toFixed(1)}%) exact parity`,
+      threshold: '100% match (tol 1e-4)',
+      details: { total: oracleCases.length, matched: oracleMatches, mismatches: oracleMismatches },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 3: NL → AST Compiler & URL Codec Round-Trip (26 golden cases)     */
+    /* ---------------------------------------------------------------------- */
+    let nlExact = 0;
+    let urlRoundTrip = 0;
+    let schemaValid = 0;
+    const nlFailures: string[] = [];
+
+    for (const tc of GOLDEN_NL_CASES) {
+      const compiled = compileNaturalLanguageToAst(tc.query, runner.players, NBAPlugin);
+      if (QueryASTSchema.safeParse(compiled.ast).success) schemaValid++;
+      const decoded = decodeAstFromUrlParam(encodeAstToUrlParam(compiled.ast));
+      if (JSON.stringify(decoded) === JSON.stringify(compiled.ast)) urlRoundTrip++;
+
+      const ok =
+        compiled.ast.subjectPlayerId === tc.expected.subjectPlayerId &&
+        JSON.stringify(compiled.ast.wowy.withIds) === JSON.stringify(tc.expected.withIds) &&
+        JSON.stringify(compiled.ast.wowy.withoutIds) === JSON.stringify(tc.expected.withoutIds) &&
+        compiled.ast.minPossessions === tc.expected.minPossessions &&
+        JSON.stringify(compiled.ast.filter) === JSON.stringify(tc.expected.filter);
+      if (ok) nlExact++;
+      else nlFailures.push(tc.id);
+    }
+
+    const nlAccuracy = (nlExact / GOLDEN_NL_CASES.length) * 100;
+    gates.push({
+      name: 'NL → AST Compiler & Codec',
+      passed: nlAccuracy >= 95 && schemaValid === GOLDEN_NL_CASES.length && urlRoundTrip === GOLDEN_NL_CASES.length,
+      metric: `${nlExact}/${GOLDEN_NL_CASES.length} (${nlAccuracy.toFixed(1)}%) exact, ${urlRoundTrip}/${GOLDEN_NL_CASES.length} codec`,
+      threshold: '>= 95% exact, 100% valid/codec',
+      details: { total: GOLDEN_NL_CASES.length, nlExact, schemaValid, urlRoundTrip, failures: nlFailures },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 4: API End-to-End Audit (Fastify inject)                          */
+    /* ---------------------------------------------------------------------- */
+    const { app } = await createServer({ dataDir, autoSeed: false });
+    try {
+      const checks: Array<{ name: string; ok: boolean; latencyMs: number }> = [];
+
+      const timedInject = async (name: string, opts: { method: 'GET' | 'POST'; url: string; payload?: unknown }, assertFn: (status: number, body: unknown) => boolean) => {
+        const t0 = performance.now();
+        const res = await app.inject({
+          method: opts.method,
+          url: opts.url,
+          payload: opts.payload as Record<string, unknown> | undefined,
+        });
+        const latencyMs = Number((performance.now() - t0).toFixed(2));
+        checks.push({ name, ok: assertFn(res.statusCode, res.json()), latencyMs });
+      };
+
+      await timedInject('GET /api/health', { method: 'GET', url: '/api/health' }, (s, b) => s === 200 && (b as { status: string }).status === 'ok');
+      await timedInject('GET /api/meta', { method: 'GET', url: '/api/meta' }, (s, b) => s === 200 && (b as { players: unknown[] }).players.length === 24);
+      await timedInject(
+        'POST /api/nl-to-ast',
+        { method: 'POST', url: '/api/nl-to-ast', payload: { query: 'Curry w/o Draymond clutch' } },
+        (s, b) => s === 200 && (b as { ast: QueryAST }).ast.subjectPlayerId === 'stephen_curry',
+      );
+      const preset = NBA_PRESET_QUERIES[0]!;
+      await timedInject(
+        'POST /api/query',
+        { method: 'POST', url: '/api/query', payload: preset.ast },
+        (s, b) => s === 200 && (b as { cohortA: { possessions: number } }).cohortA.possessions > 0,
+      );
+      await timedInject(
+        'GET /api/query?ast=',
+        { method: 'GET', url: `/api/query?ast=${encodeURIComponent(encodeAstToUrlParam(preset.ast))}` },
+        (s, b) => s === 200 && (b as { deltaCourt: { zones: unknown[] } }).deltaCourt.zones.length === 7,
+      );
+
+      const apiPassed = checks.filter((c) => c.ok).length;
+      const maxApiMs = Math.max(...checks.map((c) => c.latencyMs));
+      gates.push({
+        name: 'API End-to-End Audit',
+        passed: apiPassed === checks.length && maxApiMs < 100,
+        metric: `${apiPassed}/${checks.length} passed, max=${maxApiMs.toFixed(2)}ms`,
+        threshold: '100% pass & < 100ms',
+        details: { checks },
+      });
+    } finally {
+      await app.close();
+    }
+
+    const report = {
+      timestamp: new Date().toISOString(),
+      dataset: runner.stats,
+      allPassed: gates.every((g) => g.passed),
+      gates,
+    };
+
+    const reportPath = path.join(repoRoot, 'eval-report.json');
+    fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+
+    console.info('\n=== FULCRUM SELF-EVALUATION SCORECARD ===');
+    console.info(`Dataset: ${runner.stats.stints.toLocaleString()} stints | ${runner.stats.events.toLocaleString()} events | ${runner.stats.dateMin}..${runner.stats.dateMax}\n`);
+    for (const g of gates) {
+      const badge = g.passed ? 'PASS' : 'FAIL';
+      console.info(`[${badge}] ${g.name.padEnd(32)} ${g.metric}  (gate: ${g.threshold})`);
+    }
+    console.info(`\nReport written to ${reportPath}\n`);
+
+    if (!report.allPassed) {
+      process.exitCode = 1;
+    }
+  } finally {
+    runner.close();
+  }
+}
+
+runEval().catch((err) => {
+  console.error('Eval failed:', err);
+  process.exit(1);
+});

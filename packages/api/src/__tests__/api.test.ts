@@ -1,0 +1,91 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { encodeAstToUrlParam } from '@fulcrum/core';
+import { createServer } from '../app.js';
+import { NBA_PRESET_QUERIES } from '../presets.js';
+
+describe('@fulcrum/api', () => {
+  const tmpDir = path.join(os.tmpdir(), `fulcrum-api-test-${Date.now()}`);
+  let app: Awaited<ReturnType<typeof createServer>>['app'];
+
+  beforeAll(async () => {
+    const ctx = await createServer({ dataDir: tmpDir, autoSeed: true });
+    app = ctx.app;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('GET /api/health returns ok with dataset metrics', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/health' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.status).toBe('ok');
+    expect(body.engine).toBe('duckdb-parquet');
+    expect(body.dataset.stints).toBeGreaterThan(1000);
+  });
+
+  it('GET /api/meta returns NBA plugin, roster, and presets', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/meta' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.sport.id).toBe('nba');
+    expect(body.players.length).toBe(24);
+    expect(body.presets.length).toBe(NBA_PRESET_QUERIES.length);
+  });
+
+  it('POST /api/nl-to-ast compiles natural language into strict QueryAST', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/nl-to-ast',
+      payload: { query: 'Jokic with Murray without Gordon non-garbage' },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.ast.subjectPlayerId).toBe('nikola_jokic');
+    expect(body.ast.wowy.withIds).toEqual(['jamal_murray']);
+    expect(body.ast.wowy.withoutIds).toEqual(['aaron_gordon']);
+    expect(body.mode).toBe('deterministic');
+  });
+
+  it('POST /api/query and GET /api/query?ast= return matching analytics', async () => {
+    const preset = NBA_PRESET_QUERIES[0]!;
+    const postRes = await app.inject({
+      method: 'POST',
+      url: '/api/query',
+      payload: preset.ast,
+    });
+    expect(postRes.statusCode).toBe(200);
+    const postBody = postRes.json();
+    expect(postBody.cohortA.possessions).toBeGreaterThan(0);
+    expect(postBody.deltaCourt.zones.length).toBe(7);
+
+    const encoded = encodeAstToUrlParam(preset.ast);
+    const getRes = await app.inject({
+      method: 'GET',
+      url: `/api/query?ast=${encodeURIComponent(encoded)}`,
+    });
+    expect(getRes.statusCode).toBe(200);
+    const getBody = getRes.json();
+    expect(getBody.cohortA.netRtg).toBeCloseTo(postBody.cohortA.netRtg, 5);
+  });
+
+  it('rejects malformed AST payloads with HTTP 400', async () => {
+    const badPost = await app.inject({
+      method: 'POST',
+      url: '/api/query',
+      payload: { subjectPlayerId: "'; DROP TABLE stints; --" },
+    });
+    expect(badPost.statusCode).toBe(400);
+
+    const badGet = await app.inject({
+      method: 'GET',
+      url: '/api/query?ast=not-valid',
+    });
+    expect(badGet.statusCode).toBe(400);
+  });
+});

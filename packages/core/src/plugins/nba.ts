@@ -1,0 +1,380 @@
+import type { ContextFlagDef, MetricDef, ShotZoneDef, SportPlugin } from './sport-plugin.js';
+
+const RIM_X = 0;
+const RIM_Y = 4.75;
+const THREE_R = 23.75;
+const CORNER_X = 22.0;
+const PAINT_HALF_W = 8.0;
+const PAINT_L = 19.0;
+const RESTRICTED_R = 4.0;
+
+/** Y coordinate where the 23.75 ft arc meets the x = ±22 ft corner line */
+const CORNER_BREAK_Y = RIM_Y + Math.sqrt(THREE_R * THREE_R - CORNER_X * CORNER_X); // ~13.736 ft
+
+function fmt(n: number): string {
+  return n.toFixed(2);
+}
+
+/**
+ * Computes NBA half-court zone SVG paths in exact court coordinates
+ * (x: -25..25 ft, y: 0..47 ft with baseline at y = 0).
+ * Renderers can mirror Y via `svgY = 47 - y` so the hoop sits naturally at the bottom.
+ */
+function buildNbaZonePaths(): Record<string, string> {
+  const cby = CORNER_BREAK_Y;
+  const r = THREE_R;
+
+  // Inner restricted-area circle approximated cleanly with two arcs
+  const rimPath = [
+    `M ${fmt(-RESTRICTED_R)} ${fmt(0)}`,
+    `L ${fmt(-RESTRICTED_R)} ${fmt(RIM_Y)}`,
+    `A ${fmt(RESTRICTED_R)} ${fmt(RESTRICTED_R)} 0 1 1 ${fmt(RESTRICTED_R)} ${fmt(RIM_Y)}`,
+    `L ${fmt(RESTRICTED_R)} ${fmt(0)}`,
+    'Z',
+  ].join(' ');
+
+  // Non-RA paint (x in [-8, 8], y in [0, 19] excluding RA)
+  const paintPath = [
+    `M ${fmt(-PAINT_HALF_W)} 0`,
+    `L ${fmt(-PAINT_HALF_W)} ${fmt(PAINT_L)}`,
+    `L ${fmt(PAINT_HALF_W)} ${fmt(PAINT_L)}`,
+    `L ${fmt(PAINT_HALF_W)} 0`,
+    `L ${fmt(RESTRICTED_R)} 0`,
+    `L ${fmt(RESTRICTED_R)} ${fmt(RIM_Y)}`,
+    `A ${fmt(RESTRICTED_R)} ${fmt(RESTRICTED_R)} 0 1 0 ${fmt(-RESTRICTED_R)} ${fmt(RIM_Y)}`,
+    `L ${fmt(-RESTRICTED_R)} 0`,
+    'Z',
+  ].join(' ');
+
+  // Left mid-range (x <= 0, outside paint, inside 3pt arc)
+  const midLeftPath = [
+    `M ${fmt(-CORNER_X)} 0`,
+    `L ${fmt(-CORNER_X)} ${fmt(cby)}`,
+    `A ${fmt(r)} ${fmt(r)} 0 0 0 0 ${fmt(RIM_Y + r)}`,
+    `L 0 ${fmt(PAINT_L)}`,
+    `L ${fmt(-PAINT_HALF_W)} ${fmt(PAINT_L)}`,
+    `L ${fmt(-PAINT_HALF_W)} 0`,
+    'Z',
+  ].join(' ');
+
+  // Right mid-range (x >= 0, outside paint, inside 3pt arc)
+  const midRightPath = [
+    `M ${fmt(CORNER_X)} 0`,
+    `L ${fmt(CORNER_X)} ${fmt(cby)}`,
+    `A ${fmt(r)} ${fmt(r)} 0 0 1 0 ${fmt(RIM_Y + r)}`,
+    `L 0 ${fmt(PAINT_L)}`,
+    `L ${fmt(PAINT_HALF_W)} ${fmt(PAINT_L)}`,
+    `L ${fmt(PAINT_HALF_W)} 0`,
+    'Z',
+  ].join(' ');
+
+  // Corner 3 Left
+  const corner3LeftPath = [
+    `M -25 0`,
+    `L -25 ${fmt(cby)}`,
+    `L ${fmt(-CORNER_X)} ${fmt(cby)}`,
+    `L ${fmt(-CORNER_X)} 0`,
+    'Z',
+  ].join(' ');
+
+  // Corner 3 Right
+  const corner3RightPath = [
+    `M ${fmt(CORNER_X)} 0`,
+    `L ${fmt(CORNER_X)} ${fmt(cby)}`,
+    `L 25 ${fmt(cby)}`,
+    `L 25 0`,
+    'Z',
+  ].join(' ');
+
+  // Above-the-break 3 (y > cornerBreakY or outside arc up to y=39 for clean visual framing)
+  const atb3Path = [
+    `M -25 ${fmt(cby)}`,
+    `L -25 40`,
+    `L 25 40`,
+    `L 25 ${fmt(cby)}`,
+    `L ${fmt(CORNER_X)} ${fmt(cby)}`,
+    `A ${fmt(r)} ${fmt(r)} 0 0 1 ${fmt(-CORNER_X)} ${fmt(cby)}`,
+    'Z',
+  ].join(' ');
+
+  return {
+    rim: rimPath,
+    paint: paintPath,
+    mid_left: midLeftPath,
+    mid_right: midRightPath,
+    corner_3_left: corner3LeftPath,
+    corner_3_right: corner3RightPath,
+    atb_3: atb3Path,
+  };
+}
+
+const ZONE_PATHS = buildNbaZonePaths();
+
+export const NBA_ZONES: readonly ShotZoneDef[] = [
+  {
+    id: 'rim',
+    label: 'Restricted Area',
+    shortLabel: 'Rim',
+    cx: 0,
+    cy: 4.5,
+    isThree: false,
+    path: ZONE_PATHS['rim'] ?? '',
+  },
+  {
+    id: 'paint',
+    label: 'In The Paint (Non-RA)',
+    shortLabel: 'Paint',
+    cx: 0,
+    cy: 13.5,
+    isThree: false,
+    path: ZONE_PATHS['paint'] ?? '',
+  },
+  {
+    id: 'mid_left',
+    label: 'Mid-Range Left',
+    shortLabel: 'Mid-L',
+    cx: -13.5,
+    cy: 13.0,
+    isThree: false,
+    path: ZONE_PATHS['mid_left'] ?? '',
+  },
+  {
+    id: 'mid_right',
+    label: 'Mid-Range Right',
+    shortLabel: 'Mid-R',
+    cx: 13.5,
+    cy: 13.0,
+    isThree: false,
+    path: ZONE_PATHS['mid_right'] ?? '',
+  },
+  {
+    id: 'corner_3_left',
+    label: 'Left Corner 3',
+    shortLabel: 'C3-L',
+    cx: -23.5,
+    cy: 6.8,
+    isThree: true,
+    path: ZONE_PATHS['corner_3_left'] ?? '',
+  },
+  {
+    id: 'corner_3_right',
+    label: 'Right Corner 3',
+    shortLabel: 'C3-R',
+    cx: 23.5,
+    cy: 6.8,
+    isThree: true,
+    path: ZONE_PATHS['corner_3_right'] ?? '',
+  },
+  {
+    id: 'atb_3',
+    label: 'Above-the-Break 3',
+    shortLabel: 'ATB 3',
+    cx: 0,
+    cy: 30.8,
+    isThree: true,
+    path: ZONE_PATHS['atb_3'] ?? '',
+  },
+] as const;
+
+export const NBA_CONTEXT_FLAGS: readonly ContextFlagDef[] = [
+  {
+    id: 'garbage_time',
+    label: 'Garbage Time',
+    shortLabel: 'Garbage',
+    description: 'Low-leverage minutes with large late-game score margin',
+    defaultQuickValue: false,
+    quickLabelWhenFalse: 'No Garbage',
+  },
+  {
+    id: 'clutch',
+    label: 'Clutch (≤5m, ±5)',
+    shortLabel: 'Clutch',
+    description: 'Final 5 minutes of Q4 or OT with score within 5 points',
+    defaultQuickValue: true,
+  },
+  {
+    id: 'playoffs',
+    label: 'Playoffs',
+    shortLabel: 'Playoffs',
+    description: 'Postseason games (Rounds 1–4)',
+    defaultQuickValue: true,
+  },
+  {
+    id: 'b2b',
+    label: 'Back-to-Back',
+    shortLabel: 'B2B',
+    description: 'Second night of a back-to-back game set',
+    defaultQuickValue: true,
+  },
+  {
+    id: 'rest_adv',
+    label: 'Rest Advantage',
+    shortLabel: 'Rest Adv',
+    description: 'Team has strictly more days of rest than opponent',
+    defaultQuickValue: true,
+  },
+  {
+    id: 'vs_top10_def',
+    label: 'vs Top-10 Defense',
+    shortLabel: 'Top-10 Def',
+    description: 'Opponent ranks top-10 in season defensive rating',
+    defaultQuickValue: true,
+  },
+  {
+    id: 'vs_top10_off',
+    label: 'vs Top-10 Offense',
+    shortLabel: 'Top-10 Off',
+    description: 'Opponent ranks top-10 in season offensive rating',
+    defaultQuickValue: true,
+  },
+] as const;
+
+export const NBA_METRICS: readonly MetricDef[] = [
+  {
+    id: 'netRtg',
+    label: 'Net Rating',
+    shortLabel: 'NetRtg',
+    description: 'Point differential per 100 possessions (actual vs xPts ghost)',
+    format: 'signed',
+    higherIsBetter: true,
+    hasExpectedGhost: true,
+    defaultMin: -25,
+    defaultMax: 25,
+  },
+  {
+    id: 'offRtg',
+    label: 'Offensive Rating',
+    shortLabel: 'OffRtg',
+    description: 'Points scored per 100 possessions (actual vs expected)',
+    format: 'rating',
+    higherIsBetter: true,
+    hasExpectedGhost: true,
+    defaultMin: 95,
+    defaultMax: 135,
+  },
+  {
+    id: 'defRtg',
+    label: 'Defensive Rating',
+    shortLabel: 'DefRtg',
+    description: 'Points allowed per 100 possessions (lower is better)',
+    format: 'rating',
+    higherIsBetter: false,
+    hasExpectedGhost: true,
+    defaultMin: 95,
+    defaultMax: 135,
+  },
+  {
+    id: 'tsPct',
+    label: 'True Shooting %',
+    shortLabel: 'TS%',
+    description: 'Scoring efficiency including 3s and free throws',
+    format: 'percent',
+    higherIsBetter: true,
+    hasExpectedGhost: true,
+    defaultMin: 0.45,
+    defaultMax: 0.72,
+  },
+  {
+    id: 'efgPct',
+    label: 'Effective FG %',
+    shortLabel: 'eFG%',
+    description: 'Field-goal efficiency weighted for 3-pointers',
+    format: 'percent',
+    higherIsBetter: true,
+    hasExpectedGhost: true,
+    defaultMin: 0.40,
+    defaultMax: 0.68,
+  },
+  {
+    id: 'pace',
+    label: 'Pace',
+    shortLabel: 'Pace',
+    description: 'Possessions per 48 minutes',
+    format: 'pace',
+    higherIsBetter: true,
+    hasExpectedGhost: false,
+    defaultMin: 88,
+    defaultMax: 112,
+  },
+  {
+    id: 'threeFreq',
+    label: '3PT Attempt Rate',
+    shortLabel: '3PAr',
+    description: 'Share of field-goal attempts taken beyond the arc',
+    format: 'percent',
+    higherIsBetter: true,
+    hasExpectedGhost: false,
+    defaultMin: 0.15,
+    defaultMax: 0.65,
+  },
+  {
+    id: 'rimFreq',
+    label: 'Rim Frequency',
+    shortLabel: 'Rim%',
+    description: 'Share of player shots taken inside the restricted area',
+    format: 'percent',
+    higherIsBetter: true,
+    hasExpectedGhost: false,
+    defaultMin: 0.05,
+    defaultMax: 0.60,
+  },
+] as const;
+
+export function classifyNbaShotZone(x: number, y: number): string {
+  const dx = x - RIM_X;
+  const dy = y - RIM_Y;
+  const dist = Math.hypot(dx, dy);
+
+  if (y <= RIM_Y && Math.abs(x) <= RESTRICTED_R) {
+    return 'rim';
+  }
+  if (dist <= RESTRICTED_R) {
+    return 'rim';
+  }
+  if (Math.abs(x) >= CORNER_X && y <= CORNER_BREAK_Y) {
+    return x < 0 ? 'corner_3_left' : 'corner_3_right';
+  }
+  if (dist >= THREE_R || y > CORNER_BREAK_Y + THREE_R) {
+    return 'atb_3';
+  }
+  if (Math.abs(x) <= PAINT_HALF_W && y <= PAINT_L) {
+    return 'paint';
+  }
+  return x < 0 ? 'mid_left' : 'mid_right';
+}
+
+const zoneMap = new Map(NBA_ZONES.map((z) => [z.id, z]));
+const contextMap = new Map(NBA_CONTEXT_FLAGS.map((c) => [c.id, c]));
+
+export const NBAPlugin: SportPlugin = {
+  id: 'nba',
+  name: 'National Basketball Association',
+  shortName: 'NBA',
+  teamSize: 5,
+  periodLabel: 'Q',
+  periodDurationSec: 720,
+  surface: {
+    kind: 'half_court',
+    width: 50,
+    length: 47,
+    unit: 'ft',
+    targetX: RIM_X,
+    targetY: RIM_Y,
+    threePtRadius: THREE_R,
+    cornerThreeX: CORNER_X,
+    paintHalfWidth: PAINT_HALF_W,
+    paintLength: PAINT_L,
+    restrictedRadius: RESTRICTED_R,
+    rimRadius: 0.75,
+    backboardY: 4.0,
+    freeThrowCircleRadius: 6.0,
+  },
+  zones: NBA_ZONES,
+  contextFlags: NBA_CONTEXT_FLAGS,
+  metrics: NBA_METRICS,
+  classifyZone: classifyNbaShotZone,
+  getZoneById: (id) => zoneMap.get(id),
+  getContextFlagById: (id) => contextMap.get(id),
+};
+
+export const NBA_CORNER_BREAK_Y = CORNER_BREAK_Y;

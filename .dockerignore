@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+**/dist
+.git
+.gitignore
+data
+eval-report.json
+*.log
+.env
+.env.*
+coverage
+README.md

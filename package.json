@@ -1,0 +1,30 @@
+{
+  "name": "fulcrum",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.0.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @fulcrum/api --filter @fulcrum/web --parallel dev",
+    "build": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/api build && pnpm --filter @fulcrum/web build && pnpm --filter @fulcrum/eval build",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "typecheck": "pnpm -r typecheck",
+    "seed": "pnpm --filter @fulcrum/engine seed",
+    "eval": "pnpm --filter @fulcrum/eval eval",
+    "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test && pnpm eval",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "eslint": "^9.19.0",
+    "prettier": "^3.4.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.21.0",
+    "vitest": "^3.0.4"
+  }
+}

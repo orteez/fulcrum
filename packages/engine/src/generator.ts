@@ -1,0 +1,613 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DuckDBInstance } from '@duckdb/node-api';
+import { NBAPlugin, type SportEvent, type Stint } from '@fulcrum/core';
+import { NBA_PLAYERS, NBA_TEAMS, PLAYER_MAP, type PlayerSimProfile } from './roster-data.js';
+
+/** Deterministic Mulberry32 PRNG */
+function createRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state += 0x6d2b79f5;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function sampleWeightedZone(weights: Record<string, number>, rng: () => number): string {
+  const entries = Object.entries(weights);
+  const total = entries.reduce((sum, [, w]) => sum + Math.max(0, w), 0);
+  let r = rng() * total;
+  for (const [zone, w] of entries) {
+    r -= Math.max(0, w);
+    if (r <= 0) return zone;
+  }
+  return 'atb_3';
+}
+
+function sampleCoordsForZone(zoneId: string, rng: () => number): { x: number; y: number } {
+  const rimY = 4.75;
+  switch (zoneId) {
+    case 'rim': {
+      const r = 0.5 + rng() * 3.1;
+      const theta = -Math.PI * 0.45 + rng() * Math.PI * 1.9;
+      return {
+        x: clamp(r * Math.cos(theta), -3.8, 3.8),
+        y: clamp(rimY + r * Math.sin(theta) * 0.8, 1.5, 8.2),
+      };
+    }
+    case 'paint': {
+      const x = (rng() * 2 - 1) * 7.2;
+      const y = 8.6 + rng() * 9.8;
+      return { x, y };
+    }
+    case 'mid_left': {
+      const r = 10.5 + rng() * 11.2;
+      const angle = Math.PI * 0.56 + rng() * Math.PI * 0.42;
+      const x = clamp(r * Math.cos(angle), -21.2, -8.3);
+      const y = clamp(rimY + r * Math.sin(angle), 2.5, 24.5);
+      return { x, y };
+    }
+    case 'mid_right': {
+      const r = 10.5 + rng() * 11.2;
+      const angle = Math.PI * 0.02 + rng() * Math.PI * 0.42;
+      const x = clamp(r * Math.cos(angle), 8.3, 21.2);
+      const y = clamp(rimY + r * Math.sin(angle), 2.5, 24.5);
+      return { x, y };
+    }
+    case 'corner_3_left':
+      return { x: -24.3 + rng() * 2.1, y: 1.5 + rng() * 11.5 };
+    case 'corner_3_right':
+      return { x: 22.2 + rng() * 2.1, y: 1.5 + rng() * 11.5 };
+    default: {
+      const r = 24.2 + rng() * 4.5;
+      const angle = Math.PI * 0.16 + rng() * Math.PI * 0.68;
+      return {
+        x: clamp(r * Math.cos(angle), -23.5, 23.5),
+        y: clamp(rimY + r * Math.sin(angle), 15.0, 35.5),
+      };
+    }
+  }
+}
+
+/**
+ * Generates authentic lineup chemistry modifiers so WOWY Delta Court & Split Cards
+ * exhibit realistic basketball interactions:
+ * - Jokic + Murray: higher efficiency, more rim/paint harmony; without Gordon -> more mid-range/ATB3
+ * - Curry without Draymond: shot diet shifts away from rim & corner 3s toward harder ATB 3s
+ * - Tatum + White + Holiday: elite defensive rating suppression
+ * - SGA + Chet: higher rim frequency & strong rim protection
+ */
+function applyTeammateShotDietModifiers(
+  actor: PlayerSimProfile,
+  teammates: Set<string>,
+  baseWeights: Record<string, number>,
+  baseXfg: Record<string, number>,
+): { weights: Record<string, number>; xfg: Record<string, number>; offDelta: number; defDelta: number } {
+  const weights = { ...baseWeights };
+  const xfg = { ...baseXfg };
+  let offDelta = 0;
+  let defDelta = 0;
+
+  if (actor.id === 'nikola_jokic') {
+    if (teammates.has('jamal_murray')) {
+      weights['rim'] = (weights['rim'] ?? 0) + 0.08;
+      weights['paint'] = (weights['paint'] ?? 0) + 0.05;
+      weights['atb_3'] = Math.max(0.05, (weights['atb_3'] ?? 0) - 0.07);
+      weights['mid_left'] = Math.max(0.03, (weights['mid_left'] ?? 0) - 0.03);
+      weights['mid_right'] = Math.max(0.03, (weights['mid_right'] ?? 0) - 0.03);
+      xfg['rim'] = (xfg['rim'] ?? 0.7) + 0.03;
+      xfg['atb_3'] = (xfg['atb_3'] ?? 0.37) + 0.025;
+      offDelta += 4.2;
+    } else {
+      weights['mid_left'] = (weights['mid_left'] ?? 0) + 0.06;
+      weights['mid_right'] = (weights['mid_right'] ?? 0) + 0.05;
+      weights['atb_3'] = (weights['atb_3'] ?? 0) + 0.06;
+      offDelta -= 2.2;
+    }
+    if (teammates.has('aaron_gordon')) {
+      defDelta -= 1.8;
+      offDelta += 1.5;
+    } else {
+      // Without AG's dunker-spot gravity, Jokic takes fewer easy rim seals & more perimeter looks
+      weights['rim'] = Math.max(0.10, (weights['rim'] ?? 0) - 0.06);
+      weights['atb_3'] = (weights['atb_3'] ?? 0) + 0.07;
+      defDelta += 1.6;
+    }
+  }
+
+  if (actor.id === 'stephen_curry') {
+    if (teammates.has('draymond_green')) {
+      weights['rim'] = (weights['rim'] ?? 0) + 0.08;
+      weights['corner_3_left'] = (weights['corner_3_left'] ?? 0) + 0.05;
+      weights['corner_3_right'] = (weights['corner_3_right'] ?? 0) + 0.05;
+      weights['atb_3'] = Math.max(0.18, (weights['atb_3'] ?? 0) - 0.14);
+      xfg['atb_3'] = (xfg['atb_3'] ?? 0.4) + 0.03;
+      xfg['rim'] = (xfg['rim'] ?? 0.64) + 0.03;
+      offDelta += 4.6;
+      defDelta -= 3.0;
+    } else {
+      weights['atb_3'] = (weights['atb_3'] ?? 0) + 0.14;
+      weights['mid_right'] = (weights['mid_right'] ?? 0) + 0.04;
+      weights['rim'] = Math.max(0.08, (weights['rim'] ?? 0) - 0.08);
+      xfg['atb_3'] = (xfg['atb_3'] ?? 0.4) - 0.025;
+      offDelta -= 2.4;
+      defDelta += 2.2;
+    }
+  }
+
+  if (actor.id === 'jayson_tatum') {
+    if (teammates.has('derrick_white') && teammates.has('jrue_holiday')) {
+      weights['corner_3_left'] = (weights['corner_3_left'] ?? 0) + 0.05;
+      weights['corner_3_right'] = (weights['corner_3_right'] ?? 0) + 0.05;
+      weights['rim'] = (weights['rim'] ?? 0) + 0.05;
+      weights['mid_left'] = Math.max(0.04, (weights['mid_left'] ?? 0) - 0.07);
+      weights['mid_right'] = Math.max(0.04, (weights['mid_right'] ?? 0) - 0.06);
+      offDelta += 2.8;
+      defDelta -= 4.2;
+    }
+    if (!teammates.has('jaylen_brown')) {
+      weights['atb_3'] = (weights['atb_3'] ?? 0) + 0.08;
+      weights['rim'] = Math.max(0.12, (weights['rim'] ?? 0) - 0.05);
+      offDelta -= 1.2;
+    }
+  }
+
+  if (actor.id === 'shai_gilgeous_alexander') {
+    if (teammates.has('chet_holmgren')) {
+      weights['rim'] = (weights['rim'] ?? 0) + 0.09;
+      weights['paint'] = (weights['paint'] ?? 0) + 0.04;
+      weights['mid_left'] = Math.max(0.05, (weights['mid_left'] ?? 0) - 0.06);
+      weights['mid_right'] = Math.max(0.05, (weights['mid_right'] ?? 0) - 0.05);
+      xfg['rim'] = (xfg['rim'] ?? 0.69) + 0.03;
+      offDelta += 3.1;
+      defDelta -= 3.8;
+    } else {
+      weights['mid_left'] = (weights['mid_left'] ?? 0) + 0.06;
+      weights['mid_right'] = (weights['mid_right'] ?? 0) + 0.06;
+      weights['rim'] = Math.max(0.18, (weights['rim'] ?? 0) - 0.07);
+    }
+  }
+
+  return { weights, xfg, offDelta, defDelta };
+}
+
+function pickLineup(teamPlayers: readonly PlayerSimProfile[], rng: () => number, isClutchOrPlayoffs: boolean): string[] {
+  // Bias starters heavier in clutch/playoffs, rotate bench realistic minutes otherwise
+  const scored = teamPlayers.map((p) => {
+    const base = p.isStarter ? (isClutchOrPlayoffs ? 0.86 : 0.72) : isClutchOrPlayoffs ? 0.34 : 0.48;
+    return { id: p.id, score: base + rng() * 0.62 };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 5).map((s) => s.id);
+}
+
+function formatGameDate(gameIdx: number, totalGames: number): string {
+  const startMs = Date.UTC(2025, 9, 22); // 2025-10-22
+  const endMs = Date.UTC(2026, 5, 10); // 2026-06-10
+  const frac = gameIdx / Math.max(1, totalGames - 1);
+  const d = new Date(startMs + frac * (endMs - startMs));
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export interface GeneratedDataset {
+  stints: Stint[];
+  events: SportEvent[];
+}
+
+export interface GenerateOptions {
+  games?: number;
+  seed?: number;
+}
+
+/**
+ * Generates a realistic, seeded synthetic NBA season + playoffs dataset
+ * suitable for sub-100ms DuckDB WOWY queries, Delta Courts, and Luck Halos.
+ */
+export function generateNbaDataset(options: GenerateOptions = {}): GeneratedDataset {
+  const totalGames = options.games ?? 168;
+  const rng = createRng(options.seed ?? 20260421);
+
+  const rosterByTeam = new Map<string, PlayerSimProfile[]>();
+  for (const team of NBA_TEAMS) {
+    rosterByTeam.set(
+      team.id,
+      NBA_PLAYERS.filter((p) => p.teamId === team.id),
+    );
+  }
+
+  const teamBaseDefTier = new Map<string, { top10Def: boolean; top10Off: boolean }>([
+    ['den', { top10Def: false, top10Off: true }],
+    ['bos', { top10Def: true, top10Off: true }],
+    ['gsw', { top10Def: false, top10Off: true }],
+    ['okc', { top10Def: true, top10Off: true }],
+  ]);
+
+  const stints: Stint[] = [];
+  const events: SportEvent[] = [];
+
+  let stintCounter = 0;
+  let eventCounter = 0;
+
+  for (let g = 0; g < totalGames; g++) {
+    const gameId = `nba_2526_${String(g + 1).padStart(4, '0')}`;
+    const gameDate = formatGameDate(g, totalGames);
+    const isPlayoffs = g >= Math.floor(totalGames * 0.78);
+
+    const homeTeam = NBA_TEAMS[g % NBA_TEAMS.length]!;
+    const awayOffset = 1 + (Math.floor(g / NBA_TEAMS.length) % (NBA_TEAMS.length - 1));
+    const awayTeam = NBA_TEAMS[(g + awayOffset) % NBA_TEAMS.length]!;
+
+    const homeRoster = rosterByTeam.get(homeTeam.id)!;
+    const awayRoster = rosterByTeam.get(awayTeam.id)!;
+
+    const homeB2b = !isPlayoffs && rng() < 0.16;
+    const awayB2b = !isPlayoffs && rng() < 0.16;
+    const homeRestAdv = !isPlayoffs && !homeB2b && awayB2b;
+    const awayRestAdv = !isPlayoffs && !awayB2b && homeB2b;
+
+    const homeTier = teamBaseDefTier.get(homeTeam.id)!;
+    const awayTier = teamBaseDefTier.get(awayTeam.id)!;
+
+    let homeScore = 0;
+    let awayScore = 0;
+
+    // 4 quarters × ~9 two-lineup stint pairs (~72 stints/game -> ~12,100 stints across 168 games)
+    for (let period = 1; period <= 4; period++) {
+      const segments = 9;
+      for (let seg = 0; seg < segments; seg++) {
+        const startSec = seg * 80;
+        const durationSec = 70 + Math.floor(rng() * 25);
+        const absDiff = Math.abs(homeScore - awayScore);
+        const isClutch = period === 4 && startSec >= 420 && absDiff <= 5;
+        const isGarbage = period === 4 && startSec >= 300 && absDiff >= 18;
+
+        const homeLineup = pickLineup(homeRoster, rng, isClutch || isPlayoffs);
+        const awayLineup = pickLineup(awayRoster, rng, isClutch || isPlayoffs);
+
+        const sides: Array<{
+          offTeamId: string;
+          defTeamId: string;
+          offIds: string[];
+          defIds: string[];
+          isHome: boolean;
+          scoreDiff: number;
+          b2b: boolean;
+          restAdv: boolean;
+          vsTop10Def: boolean;
+          vsTop10Off: boolean;
+        }> = [
+          {
+            offTeamId: homeTeam.id,
+            defTeamId: awayTeam.id,
+            offIds: homeLineup,
+            defIds: awayLineup,
+            isHome: true,
+            scoreDiff: homeScore - awayScore,
+            b2b: homeB2b,
+            restAdv: homeRestAdv,
+            vsTop10Def: awayTier.top10Def,
+            vsTop10Off: awayTier.top10Off,
+          },
+          {
+            offTeamId: awayTeam.id,
+            defTeamId: homeTeam.id,
+            offIds: awayLineup,
+            defIds: homeLineup,
+            isHome: false,
+            scoreDiff: awayScore - homeScore,
+            b2b: awayB2b,
+            restAdv: awayRestAdv,
+            vsTop10Def: homeTier.top10Def,
+            vsTop10Off: homeTier.top10Off,
+          },
+        ];
+
+        for (const side of sides) {
+          stintCounter++;
+          const stintId = `st_${String(stintCounter).padStart(6, '0')}`;
+
+          const contextFlags: string[] = [];
+          if (isPlayoffs) contextFlags.push('playoffs');
+          if (isClutch) contextFlags.push('clutch');
+          if (isGarbage) contextFlags.push('garbage_time');
+          if (side.b2b) contextFlags.push('b2b');
+          if (side.restAdv) contextFlags.push('rest_adv');
+          if (side.vsTop10Def) contextFlags.push('vs_top10_def');
+          if (side.vsTop10Off) contextFlags.push('vs_top10_off');
+
+          const offSet = new Set(side.offIds);
+          const offProfiles = side.offIds
+            .map((id) => PLAYER_MAP.get(id))
+            .filter((p): p is PlayerSimProfile => p !== undefined);
+          const defProfiles = side.defIds
+            .map((id) => PLAYER_MAP.get(id))
+            .filter((p): p is PlayerSimProfile => p !== undefined);
+
+          // Lineup pace calibrated near 96-103 poss/48m
+          const paceBase = isPlayoffs ? 95.5 : isClutch ? 94.0 : 99.5;
+          const paceNoise = (rng() - 0.5) * 8;
+          const possFloat = (durationSec / 2880) * (paceBase + paceNoise);
+          const possessions = Math.max(1, Math.round(possFloat));
+
+          // Team-level defensive suppression from defenders on court
+          const defRatingShift = defProfiles.reduce((acc, p) => acc + p.defImpact * 0.42, 0);
+          const offRatingShift = offProfiles.reduce((acc, p) => acc + p.offImpact * 0.35, 0);
+          const ctxPenalty = (side.b2b ? -1.4 : 0) + (side.restAdv ? 1.2 : 0) + (side.vsTop10Def ? -2.1 : 0);
+
+          let stintPts = 0;
+          let stintExpPts = 0;
+          let fga = 0;
+          let fgm = 0;
+          let fg3a = 0;
+          let fg3m = 0;
+          let fta = 0;
+          let ftm = 0;
+          let tov = 0;
+          let oreb = 0;
+
+          const totalUsage = offProfiles.reduce((acc, p) => acc + p.usage, 0);
+
+          for (let p = 0; p < possessions; p++) {
+            const roll = rng();
+            if (roll < 0.125) {
+              tov++;
+              stintExpPts += 0.08;
+              continue;
+            }
+            // Pick shooter weighted by usage
+            let ur = rng() * totalUsage;
+            let shooter = offProfiles[0]!;
+            for (const cand of offProfiles) {
+              ur -= cand.usage;
+              if (ur <= 0) {
+                shooter = cand;
+                break;
+              }
+            }
+
+            const mod = applyTeammateShotDietModifiers(
+              shooter,
+              offSet,
+              shooter.zoneWeights,
+              shooter.zoneXfg,
+            );
+
+            // Free-throw trip (~11% of non-TOV possessions)
+            if (rng() < 0.115) {
+              fta += 2;
+              const ftPct = 0.78 + (shooter.offImpact > 4 ? 0.06 : 0);
+              const makes = (rng() < ftPct ? 1 : 0) + (rng() < ftPct ? 1 : 0);
+              ftm += makes;
+              stintPts += makes;
+              stintExpPts += 2 * ftPct;
+              continue;
+            }
+
+            const zoneId = sampleWeightedZone(mod.weights, rng);
+            const zoneDef = NBAPlugin.getZoneById(zoneId);
+            const isThree = zoneDef?.isThree ?? false;
+            const coords = sampleCoordsForZone(zoneId, rng);
+
+            const baseZoneXfg = mod.xfg[zoneId] ?? (isThree ? 0.36 : 0.48);
+            const envAdj = (offRatingShift + defRatingShift + ctxPenalty + mod.offDelta) * 0.0022;
+            const expectedFgProb = clamp(baseZoneXfg + envAdj, 0.22, 0.80);
+            const actualFgProb = clamp(expectedFgProb + shooter.luckBias + (isClutch ? -0.02 : 0), 0.18, 0.84);
+
+            const made = rng() < actualFgProb;
+            const pts = made ? (isThree ? 3 : 2) : 0;
+            const expPts = expectedFgProb * (isThree ? 3 : 2);
+
+            fga++;
+            if (made) fgm++;
+            if (isThree) {
+              fg3a++;
+              if (made) fg3m++;
+            }
+            if (!made && rng() < 0.24) {
+              oreb++;
+            }
+
+            stintPts += pts;
+            stintExpPts += expPts;
+
+            eventCounter++;
+            events.push({
+              event_id: `ev_${String(eventCounter).padStart(7, '0')}`,
+              stint_id: stintId,
+              sport: 'nba',
+              game_id: gameId,
+              game_date: gameDate,
+              season: '2025-26',
+              period,
+              team_id: side.offTeamId,
+              opponent_team_id: side.defTeamId,
+              actor_id: shooter.id,
+              event_type: isThree ? 'shot_3' : 'shot_2',
+              x: Number(coords.x.toFixed(2)),
+              y: Number(coords.y.toFixed(2)),
+              value: pts,
+              expected_value: Number(expPts.toFixed(4)),
+              shot_zone: zoneId,
+              offense_ids: side.offIds,
+              defense_ids: side.defIds,
+              score_diff: side.scoreDiff,
+              context_flags: contextFlags,
+            });
+          }
+
+          if (side.isHome) homeScore += stintPts;
+          else awayScore += stintPts;
+
+          stints.push({
+            stint_id: stintId,
+            sport: 'nba',
+            game_id: gameId,
+            game_date: gameDate,
+            season: '2025-26',
+            period,
+            start_sec: startSec,
+            duration_sec: durationSec,
+            offense_team_id: side.offTeamId,
+            defense_team_id: side.defTeamId,
+            offense_ids: side.offIds,
+            defense_ids: side.defIds,
+            possessions,
+            points: stintPts,
+            expected_points: Number(stintExpPts.toFixed(4)),
+            fga,
+            fgm,
+            fg3a,
+            fg3m,
+            fta,
+            ftm,
+            tov,
+            oreb,
+            score_diff: side.scoreDiff,
+            context_flags: contextFlags,
+          });
+        }
+      }
+    }
+  }
+
+  return { stints, events };
+}
+
+function sqlEscape(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function sqlStringArray(arr: readonly string[]): string {
+  return `[${arr.map((v) => `'${sqlEscape(v)}'`).join(', ')}]`;
+}
+
+export interface WriteParquetResult {
+  dataDir: string;
+  stintsCount: number;
+  eventsCount: number;
+  playersCount: number;
+  teamsCount: number;
+  files: Record<string, number>;
+}
+
+/**
+ * Generates synthetic NBA data and persists it as native Parquet files via DuckDB.
+ */
+export async function writeDatasetToParquet(
+  dataDir: string,
+  options: GenerateOptions = {},
+): Promise<WriteParquetResult> {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const { stints, events } = generateNbaDataset(options);
+
+  const instance = await DuckDBInstance.create(':memory:');
+  const conn = await instance.connect();
+
+  try {
+    await conn.run(`
+      CREATE TABLE teams (
+        id VARCHAR, sport VARCHAR, abbr VARCHAR, name VARCHAR, city VARCHAR,
+        primaryColor VARCHAR, secondaryColor VARCHAR
+      );
+      CREATE TABLE players (
+        id VARCHAR, sport VARCHAR, name VARCHAR, shortName VARCHAR, teamId VARCHAR,
+        position VARCHAR, jersey INTEGER, aliases VARCHAR[], archetype VARCHAR
+      );
+      CREATE TABLE stints (
+        stint_id VARCHAR, sport VARCHAR, game_id VARCHAR, game_date VARCHAR, season VARCHAR,
+        period INTEGER, start_sec DOUBLE, duration_sec DOUBLE,
+        offense_team_id VARCHAR, defense_team_id VARCHAR,
+        offense_ids VARCHAR[], defense_ids VARCHAR[],
+        possessions DOUBLE, points DOUBLE, expected_points DOUBLE,
+        fga INTEGER, fgm INTEGER, fg3a INTEGER, fg3m INTEGER,
+        fta INTEGER, ftm INTEGER, tov INTEGER, oreb INTEGER,
+        score_diff INTEGER, context_flags VARCHAR[]
+      );
+      CREATE TABLE events (
+        event_id VARCHAR, stint_id VARCHAR, sport VARCHAR, game_id VARCHAR, game_date VARCHAR,
+        season VARCHAR, period INTEGER, team_id VARCHAR, opponent_team_id VARCHAR,
+        actor_id VARCHAR, event_type VARCHAR,
+        x DOUBLE, y DOUBLE, value DOUBLE, expected_value DOUBLE,
+        shot_zone VARCHAR, offense_ids VARCHAR[], defense_ids VARCHAR[],
+        score_diff INTEGER, context_flags VARCHAR[]
+      );
+    `);
+
+    const teamValues = NBA_TEAMS.map(
+      (t) =>
+        `('${sqlEscape(t.id)}','${sqlEscape(t.sport)}','${sqlEscape(t.abbr)}','${sqlEscape(t.name)}','${sqlEscape(t.city)}','${sqlEscape(t.primaryColor)}','${sqlEscape(t.secondaryColor)}')`,
+    ).join(',');
+    await conn.run(`INSERT INTO teams VALUES ${teamValues}`);
+
+    const playerValues = NBA_PLAYERS.map(
+      (p) =>
+        `('${sqlEscape(p.id)}','${sqlEscape(p.sport)}','${sqlEscape(p.name)}','${sqlEscape(p.shortName)}','${sqlEscape(p.teamId)}','${sqlEscape(p.position)}',${p.jersey},${sqlStringArray(p.aliases)},'${sqlEscape(p.archetype)}')`,
+    ).join(',');
+    await conn.run(`INSERT INTO players VALUES ${playerValues}`);
+
+    const BATCH = 500;
+    for (let i = 0; i < stints.length; i += BATCH) {
+      const slice = stints.slice(i, i + BATCH);
+      const rows = slice
+        .map(
+          (s) =>
+            `('${s.stint_id}','${s.sport}','${s.game_id}','${s.game_date}','${s.season}',${s.period},${s.start_sec},${s.duration_sec},'${s.offense_team_id}','${s.defense_team_id}',${sqlStringArray(s.offense_ids)},${sqlStringArray(s.defense_ids)},${s.possessions},${s.points},${s.expected_points},${s.fga},${s.fgm},${s.fg3a},${s.fg3m},${s.fta},${s.ftm},${s.tov},${s.oreb},${s.score_diff},${sqlStringArray(s.context_flags)})`,
+        )
+        .join(',');
+      await conn.run(`INSERT INTO stints VALUES ${rows}`);
+    }
+
+    for (let i = 0; i < events.length; i += BATCH) {
+      const slice = events.slice(i, i + BATCH);
+      const rows = slice
+        .map(
+          (e) =>
+            `('${e.event_id}','${e.stint_id}','${e.sport}','${e.game_id}','${e.game_date}','${e.season}',${e.period},'${e.team_id}','${e.opponent_team_id}','${e.actor_id}','${e.event_type}',${e.x},${e.y},${e.value},${e.expected_value},'${e.shot_zone}',${sqlStringArray(e.offense_ids)},${sqlStringArray(e.defense_ids)},${e.score_diff},${sqlStringArray(e.context_flags)})`,
+        )
+        .join(',');
+      await conn.run(`INSERT INTO events VALUES ${rows}`);
+    }
+
+    const targets: Array<[string, string]> = [
+      ['teams', path.join(dataDir, 'teams.parquet')],
+      ['players', path.join(dataDir, 'players.parquet')],
+      ['stints', path.join(dataDir, 'stints.parquet')],
+      ['events', path.join(dataDir, 'events.parquet')],
+    ];
+
+    const files: Record<string, number> = {};
+    for (const [table, filePath] of targets) {
+      const escaped = sqlEscape(filePath);
+      await conn.run(`COPY ${table} TO '${escaped}' (FORMAT PARQUET, COMPRESSION ZSTD)`);
+      files[path.basename(filePath)] = fs.statSync(filePath).size;
+    }
+
+    return {
+      dataDir,
+      stintsCount: stints.length,
+      eventsCount: events.length,
+      playersCount: NBA_PLAYERS.length,
+      teamsCount: NBA_TEAMS.length,
+      files,
+    };
+  } finally {
+    conn.closeSync();
+    instance.closeSync();
+  }
+}
+
+export function hasParquetDataset(dataDir: string): boolean {
+  return ['teams.parquet', 'players.parquet', 'stints.parquet', 'events.parquet'].every((f) =>
+    fs.existsSync(path.join(dataDir, f)),
+  );
+}
