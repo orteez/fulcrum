@@ -102,6 +102,9 @@ importers:
 
   packages/eval:
     dependencies:
+      '@duckdb/node-api':
+        specifier: ^2.0.1-r.2
+        version: 2.0.1-r.2
       '@fulcrum/api':
         specifier: workspace:*
         version: link:../api
