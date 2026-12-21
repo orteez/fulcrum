@@ -124,6 +124,10 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Decide how an A-B delta is shown only through `deltaView` (`apps/web/src/lib/delta-display.ts`): a cohort with no possessions or shot attempts is `n/a` (no number, tone, glyph or interval), a non-`distinguishable` delta is muted, and the headline, hero KPIs, rows, export, fingerprint and chemistry read the same result. Wording of interval bands comes from `seMethod` in the data (`bandWording`), never a hard-coded "assumed-variance".
     - Mute with a dashed outline, hatch, or text label (`noise-muted`, `zoneLook`, `edgeView`), never opacity; `design-tokens.test.ts` scans components for `opacity`/`fill-opacity`.
 
+31. **Sport differences are plugin declarations (ADR-0025)**
+    - Zones, shot event types, scoring unit, shot-diet groups, balance covariates, score-state flags, sigmas and NL period phrasings come from the `SportPlugin`; no such literal in generic core, `engine/src/runner/` or `sql-compiler.ts`. The reference oracle keeps its own literals.
+    - Keep basketball generator rows and payloads unchanged when adding a sport, and run oracle parity plus random-AST tests for every sport.
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**
