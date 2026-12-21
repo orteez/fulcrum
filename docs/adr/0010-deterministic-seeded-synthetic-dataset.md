@@ -35,3 +35,12 @@ Generate the dataset in `packages/engine/src/generator.ts` from a fixed roster (
 - `pnpm eval` scorecard reports a fixed dataset size (`12,096 stints | 26,735 events | 2025-10-22..2026-06-10`); a change in these numbers signals a generator change.
 - `engine.test.ts` generates with an explicit `seed: 20260421` and asserts domain invariants (e.g., Denver defensive stints vs BOS/OKC carry `vs_top10_def`, vs GSW do not).
 - The `pnpm eval` "Oracle Accuracy Audit" gate runs against the generated Parquet files.
+
+## Amendment (2026-12-21): content golden, and how to regenerate it intentionally
+
+A mutation review showed that changing `XPTS_FOLDS` from 12 to 3 in `packages/engine/src/generator.ts` rewrote every `expected_value` yet passed every test and gate: manifest checksums only prove a file matches its own manifest, and oracle parity only proves SQL equals the reference over whatever was generated. The dataset is now pinned by content.
+
+- `datasetContentDigest` (`packages/engine/src/content-digest.ts`) is a sha256 over a canonical serialization of all stints and events (rows sorted by primary key, keys sorted, integers verbatim, every other number rounded to 1e-9 so harmless last-bit libm differences do not flip it, while `expected_value` / `expected_points` and any RNG-order change do).
+- `GOLDEN_DATASET_DIGEST` (for `generateNbaDataset({ games: 168, seed: 20260421 })`) is asserted by `packages/engine/src/__tests__/dataset-golden.test.ts` and by the `pnpm eval` "Dataset Content Golden" gate, which also verifies that the evaluated data directory's `MANIFEST.json` was written by this build's `GENERATOR_VERSION`. `pnpm eval` seeds its own temp directory unless `DATA_DIR` is set, so a stale local `./data` cannot change an eval result.
+- **Regenerating the golden on purpose** (new generator feature, RNG call order, `XPTS_FOLDS`, roster edit): (1) bump `GENERATOR_VERSION` in `packages/engine/src/dataset.ts`; (2) run `pnpm vitest run packages/engine/src/__tests__/dataset-golden.test.ts`, whose failure message prints the new digest; (3) update `GOLDEN_DATASET_DIGEST` and `GOLDEN_DATASET_GENERATOR_VERSION` together in `content-digest.ts`; (4) update the dataset-size numbers above if they moved; (5) say why in the commit. The test also fails if the version was bumped without the golden (or the reverse).
+- Mutation check: `XPTS_FOLDS = 3` changes the digest (`bcfc59f5...` vs `2d6519ca...`) and fails both the test and the eval gate.

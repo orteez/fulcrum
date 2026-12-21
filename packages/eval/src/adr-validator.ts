@@ -29,6 +29,12 @@ const STATUS_RE = /^- \*\*Status:\*\*\s*(.+)$/m;
 const DATE_RE = /^- \*\*Date:\*\*\s*(\d{4}-\d{2}-\d{2})\s*$/m;
 const INDEX_LINK_RE = /\[(\d{4})\]\(\.\/([^)]+\.md)\)/g;
 
+/**
+ * Contributor-facing docs whose concrete `packages/...` / `apps/...` mentions are verified like ADR mentions
+ * (repo-root relative; a file that does not exist is skipped, so the validator also works on fixture trees).
+ */
+export const GUIDE_DOCS = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', '.github/copilot-instructions.md'] as const;
+
 const BACKTICK_RE = /`([^`\n]+)`/g;
 /** A path mention is only checked when it is a concrete `packages/...` / `apps/...` path. */
 const REPO_PATH_RE = /^(?:packages|apps)\/[A-Za-z0-9_.@/-]+$/;
@@ -75,7 +81,8 @@ export function extractPathReferences(markdown: string): PathReference[] {
  * - Sequential 4-digit IDs (`0001..000N`) with no gaps or duplicates
  * - Required metadata (`Status`, `Date`) and required sections
  * - 100% bidirectional parity with `docs/adr/INDEX.md`
- * - Every concrete backticked `packages/...` / `apps/...` path mentioned in an ADR or the index exists
+ * - Every concrete backticked `packages/...` / `apps/...` path mentioned in an ADR, the index, AGENTS.md, README.md,
+ *   CLAUDE.md, GEMINI.md or the Copilot instructions exists
  *   (globs/placeholders and lines that say a file was removed/deleted are skipped)
  */
 export function validateAdrs(repoRoot: string): AdrValidationResult {
@@ -191,6 +198,18 @@ export function validateAdrs(repoRoot: string): AdrValidationResult {
         errors.push(
           `${filename}:${ref.line}: references missing path \`${ref.path}\` (fix the path, or say it was removed on that line)`,
         );
+      }
+    }
+  }
+
+  // The same check for AGENTS.md / README.md / GEMINI.md / Copilot instructions: agents follow these paths literally.
+  for (const rel of GUIDE_DOCS) {
+    const full = path.join(repoRoot, rel);
+    if (!fs.existsSync(full)) continue;
+    for (const ref of extractPathReferences(fs.readFileSync(full, 'utf8'))) {
+      checkedPaths.add(ref.path);
+      if (!fs.existsSync(path.join(repoRoot, ref.path))) {
+        errors.push(`${rel}:${ref.line}: references missing path \`${ref.path}\` (fix the path, or say it was removed on that line)`);
       }
     }
   }

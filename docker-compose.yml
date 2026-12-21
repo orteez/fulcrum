@@ -45,6 +45,7 @@ services:
       - MAX_QUEUE_WAIT_MS=${MAX_QUEUE_WAIT_MS:-}
       - DUCKDB_MEMORY_LIMIT=${DUCKDB_MEMORY_LIMIT:-}
       - DUCKDB_THREADS=${DUCKDB_THREADS:-}
+      - DUCKDB_TEMP_DIR=${DUCKDB_TEMP_DIR:-}             # spill dir (must be writable); empty = os.tmpdir(), i.e. the /tmp tmpfs below
       # Dataset lifecycle (ADR-0017). AUTO_SEED: empty = seed only an EMPTY data dir; 0 = never seed.
       # FORCE_RESEED=1 wipes dataset files and regenerates (one boot only; unset it afterwards).
       - AUTO_SEED=${AUTO_SEED:-}

@@ -5,6 +5,9 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 ## Workflow & Verification
 
 - Run `pnpm check` (`build`, `typecheck`, `lint`, `test`, `eval` + `adr:check`) before committing or pushing.
+- Build order is `core` -> `engine` -> `api` -> `web` -> `eval` (`pnpm build`). Only `pnpm dev`, the Docker image and the emitted `dist/` need it: `pnpm test` (vitest alias of `@fulcrum/*` to package `src/`), `pnpm typecheck` (per-package `tsconfig.test.json`: `src` AND tests, `paths` to sibling `src`) and `pnpm eval` (`tsx --tsconfig tsconfig.test.json`) run from source, so a fresh clone needs no build and a stale `dist/` can never make them test old code. Child processes spawned by tests (e.g. `seed-child.ts`) get `TSX_TSCONFIG_PATH` for the same reason.
+- Test files are type-checked (`tsconfig.test.json`) but never emitted: `tsconfig.json` excludes `src/**/__tests__/**` so test helpers are not shipped in `dist/` or the Docker image. Add new test files under `src/__tests__/` (or `*.test.ts`).
+- `pnpm eval` is hermetic: it seeds its own temp data dir (set `DATA_DIR` only to audit a specific directory, whose manifest must carry this build's `GENERATOR_VERSION`).
 - Use `pnpm dev` for local development; it builds `@fulcrum/core` and `@fulcrum/engine` before starting the API and Vite dev server.
 - Track significant architectural changes in `docs/adr/` following `docs/adr/0000-template.md` and register them in `docs/adr/INDEX.md` (`pnpm adr:check` enforces sequential IDs, required sections, and bidirectional index parity).
 
@@ -72,7 +75,9 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Gate visual emphasis (Delta Court vectors, zone colours, fingerprint extreme tiers) on a significance test or a sample floor, not on a fixed magnitude cutoff.
 
 16. **No data is not zero**
-    - A cohort with zero attempts/possessions yields `null` (PPS, DefRtg, NetRtg, deltas), rendered as neutral/dashed or "n/a" — never `0` and never an invented fallback such as `defPoss = d.possessions || offPoss`.
+    - A cohort with zero attempts/possessions has no value. Read the flag FIRST (`CohortMetrics.cohortEmpty` / `CohortMetrics.noData.{offense,defense,shots,zoneShots}`, `DeltaInference.noData`, `deltaCourt.zones[].noData`) and never render the number: render neutral/dashed or "n/a" (rule 26, `deltaView`). Never invent a fallback such as `defPoss = d.possessions || offPoss`.
+    - Only some fields are truly `null` when there is no data: zone `withPps` / `withoutPps` / `ppsDelta` / `ppsDeltaShrunk` / `with(out)XPps` / `with(out)Efg` / `with(out)XEfg` / `luckDelta*`, per-metric `halos[x].expected` and `.luckDelta` (pace, `3PAr`, `Rim%`), `DeltaInference.df`, and the ribbon segment `defRtg` / `netRtg`. Everything else keeps its `number` type and carries a placeholder `0` (`CohortMetrics` rates and ratings, `deltaHalos[x].delta`, `z`, `se`).
+    - The interval of an empty cohort is a placeholder too (e.g. a constant-sigma `+/-309` on a cohort NetRtg, `+/-438` on a delta NetRtg, `ciLow`/`ciHigh` symmetric around `0`): it states the prior, not a measurement. It is never shown, never counted as "within noise", and never fed to a chart; the types stay `number` (nulling them would be a breaking API change), so the `noData` flag is the contract.
     - Edges/zones with too little data are flagged (`lowSample`) and kept, not silently dropped.
 
 17. **One population per metric, labelled in data**
@@ -116,7 +121,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Never trust a hop count or `X-Forwarded-For` blindly: reject bare `TRUST_PROXY=true`, key limiters on `rateLimitKey` (IPv6 `/64`), and never log or echo caller-controlled free text (`sport`, query strings).
 
 25. **Empty or concentrated cohorts are never inferred on, and luck is out of sample (ADR-0019 Amendment A)**
-    - A delta whose cohort has no data (`CohortMetrics.noData` / `DeltaInference.noData`) is never `distinguishable`, never in the BH family, and warns; non-finite `z` means `p = 1`; the fingerprint never ranks an empty cohort (`emptyA` / `emptyB`). Placeholder `0`s keep their `number` type, so read the flags before treating them as values.
+    - A delta whose cohort has no data (`CohortMetrics.noData` / `DeltaInference.noData`) is never `distinguishable`, never in the BH family, and warns; non-finite `z` means `p = 1`; the fingerprint never ranks an empty cohort (`emptyA` / `emptyB`). Placeholder `0`s (and placeholder intervals) keep their `number` type, so read the flags before treating them as values (rule 16 lists which fields are truly `null`).
     - Clustered delta SEs need `MIN_CLUSTER_GAMES` games in EACH cohort (else constant sigma), use Student `t` with `G - 1` df, and nothing is flagged below `MIN_GAMES_TO_FLAG` games. Cluster pace per paired offense/defense window, never per stint side.
     - Expected points / luck come only from information out of sample for the shot (cross-fitted, no fitted intercept, no generator truth); the generator's true talent may appear only in tests and `pnpm eval` to prove its absence. Statistical gates need a deterministic simulation with a known truth and a legacy-bug control that the simulation must still catch.
 
@@ -140,6 +145,9 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 
 5. **Promote bug classes into `pnpm eval`**
    - When fixing a systemic bug class, add permanent cases and assertions to `packages/eval/src/run-eval.ts` so future regressions fail `pnpm check`.
+   - Every eval latency gate goes through `measureLatencyP95` (`packages/eval/src/latency.ts`): discarded warm-up, p95 over repeated samples, one bounded retry. Never gate on one sample's `max`. Functional tests (vitest) must not assert tight wall-clock bounds; use generous sanity bounds (seconds), because the real latency gate is `pnpm eval`, run serially. Prove a new latency gate still fails by slowing `runQueryAll` on a throwaway copy.
+   - The NL gate requires EVERY golden case exact (`NL_EXPECTED_FAILURES` in `run-eval.ts` is the only exception list, empty by default and a reviewed change).
+   - Mutation-check new gates on a throwaway copy outside the repo (e.g. `/tmp`): the constant, fold count, multiplicity correction or golden you protect must flip the gate to FAIL. Never mutate the working tree.
 6. **Web testing without a DOM**
    - Keep `apps/web` logic in hook-free modules (`src/lib/query-session.ts`, `session-controller.ts`, `request-guard.ts`, `url-sync.ts`, `wowy-toggle.ts`) and test it in node; render presentational components with `react-dom/server` `renderToStaticMarkup` and validate SVG output with `@xmldom/xmldom`. Build fixtures via `apps/web/src/test/fixtures.ts` (real `@fulcrum/core` transforms), and add new async/abort flows to `createRequestGuard` rather than ad-hoc refs.
 
@@ -148,11 +156,14 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - For limiter/limit fixes, assert the original bypass spellings (`//api/x`, `/%61pi/x`, absolute-form), 100k-deep bodies, 11.5KB nested invalid bodies (response < 4KB, <= 10 issues) and 300 junk `gameId`s (one cache entry) in tests and in the `Integrity & Governance Audit` eval gate.
 
 8. **The oracle compares raw totals**
+   - `oracle-independence.test.ts` enforces by import graph that `reference-oracle.ts` and `oracle-helpers.ts` import no SQL compiler, runner module, DuckDB, cohort SQL builder or runtime value from the metric layer (only types from `@fulcrum/core`).
    - `evaluateQueryWithOracle` must stay independent of `buildCohortMetrics`: parity is asserted on `RawTeamTotals` (all 12 fields x cohort x side) against `QueryResult.rawTotals`, and the metric layer is cross-checked by a separate textbook reimplementation in tests (`oracle-helpers.ts`).
    - Keep the seeded random-AST property test (`generateRandomAsts`) and its eval gate green when adding filter fields or cohort semantics.
 
 9. **Prove statistical claims by simulation**
-   - New intervals, tests or gates need a deterministic simulation (`packages/core/src/stats/simulations.ts`): null false-alarm rate (random split of one cohort), power, and coverage (>= 93% for 95% intervals), asserted in unit tests and in `pnpm eval`.
+   - New intervals, tests or gates need a deterministic simulation (`packages/core/src/nba/simulations.ts`): null false-alarm rate (random split of one cohort), power (a seeded KNOWN shift must be flagged at a minimum rate: `simulateKnownShiftDetection`; a null-only gate passes a never-flag or Bonferroni regression), and coverage (>= 93% for 95% intervals), asserted in unit tests and in `pnpm eval`.
+   - Rating-SE constants (`RATING_SIGMA`, `X_RATING_SIGMA`, `X_NET_RATING_SIGMA`, `PACE_SIGMA_PER_SQRT_POSS`) are measured, not free: tests assert their LITERAL values and `simulateXRatingSeCalibration` checks them against generator stints (unit test + eval gate). Re-measure before changing one.
+   - The synthetic dataset is pinned by a canonical content digest (`datasetContentDigest`, `GOLDEN_DATASET_DIGEST` in `packages/engine/src/content-digest.ts`; ADR-0010). A generator change must bump `GENERATOR_VERSION` and update the golden in the same commit.
 
 10. **Contrast is a regression test, not a review comment**
    - `apps/web/src/lib/design-tokens.test.ts` must keep text tokens at least 4.5:1, graphical tokens and the low-sample hatch at least 3:1, cohort/delta pairs CVD-distinct (via `lib/contrast.ts`), CSS `:root` parity with `TOKENS`, and no raw hex literals in components. When adding or changing a colour, extend that test instead of eyeballing it.

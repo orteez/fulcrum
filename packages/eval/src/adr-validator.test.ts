@@ -128,6 +128,23 @@ describe('validateAdrs path check', () => {
   });
 });
 
+describe('validateAdrs guide-doc path check (AGENTS.md, README.md, GEMINI.md, Copilot instructions)', () => {
+  it.each(['AGENTS.md', 'README.md', 'GEMINI.md', 'CLAUDE.md', '.github/copilot-instructions.md'])('flags a dead path in %s with file and line', (rel) => {
+    const root = makeRepo('ok', ['packages/api/src/app.ts']);
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), 'intro\nSee `packages/api/src/app.ts` and `packages/core/src/stats/simulations.ts`.\n');
+    const res = validateAdrs(root);
+    expect(res.passed).toBe(false);
+    expect(res.errors).toEqual([expect.stringMatching(new RegExp(`^${rel.replace(/[./]/g, '\\$&')}:2: references missing path \`packages/core/src/stats/simulations\\.ts\``))]);
+  });
+
+  it('accepts live paths and skips removed-line history in guide docs', () => {
+    const root = makeRepo('ok', ['packages/api/src/app.ts']);
+    fs.writeFileSync(path.join(root, 'AGENTS.md'), 'See `packages/api/src/app.ts`.\nThe `packages/x/old.ts` file was removed.\n');
+    expect(validateAdrs(root).passed).toBe(true);
+  });
+});
+
 describe('validateAdrs on this repository', () => {
   it('every concrete path mentioned in docs/adr exists', () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');

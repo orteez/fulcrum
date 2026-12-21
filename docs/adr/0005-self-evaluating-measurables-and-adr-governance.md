@@ -30,3 +30,16 @@ Enforce Architecture Decision Records (`docs/adr/`) with an automated validator 
 
 - `pnpm adr:check` exits `0` with `100%` ADR index coverage and zero formatting violations.
 - `pnpm check` runs `build && typecheck && lint && test && eval` and must exit `0` before commit/push.
+
+## Amendment (2026-12-21): gate hardening from a mutation-testing review
+
+An independent review mutated the code and found gates that stayed green. The harness now guarantees:
+
+- **ADR path check also covers guide docs.** The concrete `packages/...` / `apps/...` path scan runs over `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md` and `.github/copilot-instructions.md` as well as ADRs (it found `AGENTS.md` citing a simulations file in the wrong directory).
+- **NL gate is exact.** Every golden case must parse exactly (`nlExact === total`); the only exception list is `NL_EXPECTED_FAILURES` in `run-eval.ts` (empty by default; a listed case that starts passing also fails, so the list cannot go stale). The former `>= 95%` ratio let one wrong golden parse pass.
+- **Power, not only false alarms.** "Null Simulation & Coverage" includes a seeded known-shift scenario (`simulateKnownShiftDetection`): BH must flag a real +8/-5 point make-probability shift at offRtg >= 50% and mean(off, net, eFG%) >= 60%. Bonferroni in place of BH measures 41% / 53% and fails; a never-flag regression fails too.
+- **Calibrated constants.** "Expected-Rating SE Calibration" checks `X_RATING_SIGMA` against the pooled SD of generator expected points (within 3%) and `X_NET_RATING_SIGMA` against the empirical SD of expected-net-rating differences between disjoint cohorts (ratio in (0.95, 1.05)); tests also pin the literal values (46/65/18, 112/158).
+- **Dataset content golden** (ADR-0010 amendment).
+- **Latency gates are statistics, not samples.** All latency gates use `measureLatencyP95` (`packages/eval/src/latency.ts`): warm-up discarded, p95 over repeated samples, one bounded retry. Functional vitest tests carry only generous sanity bounds. An artificially slowed `runQueryAll` (+100 ms) still fails the OLAP, API and chemistry/ribbons gates.
+- **Hermetic eval.** `pnpm eval` seeds a temp data dir unless `DATA_DIR` is set.
+- **Oracle independence is enforced** by an import-graph test (`packages/engine/src/__tests__/oracle-independence.test.ts`).
