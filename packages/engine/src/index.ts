@@ -8,3 +8,4 @@ export * from './result-cache.js';
 export * from './dataset.js';
 export * from './bootstrap.js';
 export * from './governor.js';
+export * from './errors.js';

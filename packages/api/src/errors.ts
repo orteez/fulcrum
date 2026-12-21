@@ -1,6 +1,6 @@
 import { ZodError } from 'zod';
 import { summarizeZodIssues } from '@fulcrum/core';
-import { QueryGovernanceError } from '@fulcrum/engine';
+import { QueryGovernanceError, UnknownEntityError } from '@fulcrum/engine';
 
 /**
  * Typed HTTP error taxonomy (ADR-0015). Routes throw these (or let unexpected
@@ -41,6 +41,8 @@ const GENERIC_SERVER_MESSAGE = 'Internal Server Error';
 /**
  * Maps any thrown value to an HTTP response shape:
  * - `ApiError` subclasses and Zod validation errors -> their 4xx status and message
+ * - `UnknownEntityError` (engine) -> 400 for an unknown player (client input); a dangling team is a
+ *   dataset fault and falls through to the generic 500
  * - Fastify-originated client errors (413 body too large, malformed JSON, 415, ...) -> their 4xx status
  * - everything else (engine/DuckDB/IO failures) -> 500 with a generic message
  */
@@ -67,6 +69,10 @@ export function classifyError(err: unknown): HttpErrorPayload {
       };
     }
     return { statusCode: 400, body: { error: 'Query rejected as invalid' }, isServerFault: false };
+  }
+  if (err instanceof UnknownEntityError && err.kind === 'player') {
+    // The message embeds the id; ids are schema-bounded (<= 64 chars, [a-z0-9_-]) before reaching the engine.
+    return { statusCode: 400, body: { error: err.message }, isServerFault: false };
   }
   if (err instanceof ZodError) {
     return {

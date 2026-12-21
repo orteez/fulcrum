@@ -98,6 +98,11 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - In `apps/web/src/App.tsx`, change the query only through `commitAst` (backed by `lib/ast-history.ts`), so NL submits, presets, chip edits, graph clicks, and URL loads are all undoable, regenerate the NL text via `astToNlText`, and show a toast describing automatic rewrites.
     - Keep `ast`, `tab`, and `game` in the URL via `lib/url-sync.ts`; a malformed `ast` param must show a notice and fall back to the default query.
 
+22. **Module boundaries: runner modules & sport-agnostic core (ADR-0022)**
+    - Keep `FulcrumQueryRunner` to lifecycle, cache and governor; put endpoint logic in `packages/engine/src/runner/{query,chemistry,ribbons}.ts`, SQL generation in `cohort-sql.ts` (`CohortSqlBuilder`), and resolve plugin/subject/team only via `resolveContext`. Throw `UnknownEntityError` (never a bare `Error`) for unknown ids; `classifyError` is its only HTTP mapping.
+    - Use `ratingPer100` / `paceFromTotals` and `regulationDurationSec(plugin)` instead of re-deriving ratings or `2880`/`720`.
+    - Put every NBA-specific name (flag phrasings, golden cases, zones, `rimFreq`-style metric vars) in `packages/core/src/nba/` or the `SportPlugin`; generic core reads it from the plugin (`sport-boundary.test.ts` enforces this).
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**

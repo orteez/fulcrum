@@ -8,6 +8,7 @@ import {
   computeDeltaInference,
   metricScopes,
   NBAPlugin,
+  regulationDurationSec,
   QueryASTSchema,
   type MetaResponse,
   type PlayerMeta,
@@ -91,6 +92,7 @@ export function makeQueryResult(opts: { onOff?: boolean; label?: string; name?: 
   const defB = totals(0.7, 115.9, 114.6);
   const cohortA = buildCohortMetrics({
     label: opts.label ?? (opts.onOff ? 'Jokic ON' : 'w/ Murray, w/o Gordon'),
+    regulationSec: regulationDurationSec(NBAPlugin),
     off: offA,
     def: defA,
     subjectRimAttempts: 120,
@@ -98,6 +100,7 @@ export function makeQueryResult(opts: { onOff?: boolean; label?: string; name?: 
   });
   const cohortB = buildCohortMetrics({
     label: opts.onOff ? 'Jokic OFF' : 'Everything else',
+    regulationSec: regulationDurationSec(NBAPlugin),
     off: offB,
     def: defB,
     subjectRimAttempts: 80,

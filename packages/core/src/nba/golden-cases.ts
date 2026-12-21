@@ -1,6 +1,6 @@
 import type { FilterNode } from '../ast/query-ast.js';
 import type { PlayerMeta } from '../schema/player.js';
-import type { NlNeedsReason, NlParseState } from './compiler.js';
+import type { NlNeedsReason, NlParseState } from '../nl/compiler.js';
 
 export interface GoldenNlCase {
   id: string;
@@ -15,9 +15,10 @@ export interface GoldenNlCase {
 }
 
 /**
- * 26 golden natural-language evaluation cases verifying semantic compiler accuracy.
+ * 26 golden natural-language evaluation cases verifying semantic compiler accuracy against the NBA
+ * plugin and the default synthetic roster. They live in the NBA module, not the generic compiler.
  */
-export const GOLDEN_NL_CASES: readonly GoldenNlCase[] = [
+export const NBA_GOLDEN_NL_CASES: readonly GoldenNlCase[] = [
   {
     id: 'jokic_with_murray',
     query: 'Jokic with Murray',
@@ -465,3 +466,6 @@ export const NL_TRANSPARENCY_CASES: readonly NlTransparencyCase[] = [
     expected: { state: 'check_parse', hasAst: true, warningIncludes: 'No with/without cue', withIds: ['jamal_murray'] },
   },
 ];
+
+/** @deprecated Sport-specific; use `NBA_GOLDEN_NL_CASES`. Kept so apps/web tests keep compiling during migration. */
+export const GOLDEN_NL_CASES = NBA_GOLDEN_NL_CASES;

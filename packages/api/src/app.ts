@@ -11,6 +11,7 @@ import {
   compileNaturalLanguageToAst,
   compileNaturalLanguageWithLlm,
   decodeAstFromUrlParam,
+  DEFAULT_SPORT_ID,
   exceedsJsonDepth,
   findAstContradiction,
   getSportPlugin,
@@ -19,8 +20,8 @@ import {
   type MetaResponse,
   type QueryAST,
 } from '@fulcrum/core';
-import { ensureDataset, FulcrumQueryRunner, LruCache } from '@fulcrum/engine';
-import { NBA_PRESET_QUERIES } from './presets.js';
+import { ensureDataset, FulcrumQueryRunner, LruCache, UnknownEntityError } from '@fulcrum/engine';
+import { presetsForSport } from './presets.js';
 import {
   DEFAULT_BODY_LIMIT_BYTES,
   parseCorsOrigins,
@@ -41,7 +42,7 @@ const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 const NlRequestSchema = z.object({
   query: z.string().min(1).max(300),
-  sport: z.string().default('nba'),
+  sport: z.string().default(DEFAULT_SPORT_ID),
 });
 
 export interface CreateServerOptions {
@@ -183,11 +184,13 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
   const assertQueryable = (ast: QueryAST): QueryAST => {
     resolvePlugin(ast.sport);
     if (!knownPlayerIds.has(ast.subjectPlayerId)) {
-      throw new BadRequestError(`Unknown subjectPlayerId "${ast.subjectPlayerId}"`);
+      throw new UnknownEntityError('player', ast.subjectPlayerId, `Unknown subjectPlayerId "${ast.subjectPlayerId}"`);
     }
     const referenced = [...ast.wowy.withIds, ...ast.wowy.withoutIds, ...collectFilterPlayerIds(ast.filter)];
     const unknown = referenced.find((id) => !knownPlayerIds.has(id));
-    if (unknown !== undefined) throw new BadRequestError(`Unknown player id "${unknown.slice(0, 64)}"`);
+    if (unknown !== undefined) {
+      throw new UnknownEntityError('player', unknown.slice(0, 64), `Unknown player id "${unknown.slice(0, 64)}"`);
+    }
     const contradiction = findAstContradiction(ast);
     if (contradiction) throw new BadRequestError(contradiction);
     return ast;
@@ -252,7 +255,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
 
   app.get('/api/meta', async (req) => {
     const query = req.query as { sport?: string };
-    const plugin = resolvePlugin(query.sport ?? 'nba');
+    const plugin = resolvePlugin(query.sport ?? DEFAULT_SPORT_ID);
     const response: MetaResponse = {
       sport: {
         id: plugin.id,
@@ -267,7 +270,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
       },
       teams: runner.teams,
       players: runner.players,
-      presets: [...NBA_PRESET_QUERIES],
+      presets: [...presetsForSport(plugin.id)],
       dataset: runner.stats,
     };
     return response;
@@ -316,7 +319,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
 
   app.get(NL_ROUTE, async (req) => {
     const q = req.query as { q?: string; sport?: string };
-    const parsed = NlRequestSchema.safeParse({ query: q.q, sport: q.sport ?? 'nba' });
+    const parsed = NlRequestSchema.safeParse({ query: q.q, sport: q.sport ?? DEFAULT_SPORT_ID });
     if (!parsed.success) {
       throw new BadRequestError('Missing or invalid "q" query parameter', summarizeZodIssues(parsed.error));
     }

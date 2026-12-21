@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
 /**
- * Safe whitelisted metric identifiers exposed to custom metric expressions.
+ * Sport-agnostic metric identifiers exposed to custom metric expressions. Sport-specific variables
+ * (NBA `rimFreq`) come from `SportPlugin.customMetricVars` and are passed as `extraVars`.
  */
-export const CUSTOM_METRIC_VARS = [
+export const GENERIC_METRIC_VARS = [
   'offRtg',
   'defRtg',
   'netRtg',
@@ -13,22 +14,42 @@ export const CUSTOM_METRIC_VARS = [
   'pace',
   'tsPct',
   'efgPct',
-  'rimFreq',
   'threeFreq',
   'possessions',
   'luckOffDelta',
   'luckNetDelta',
 ] as const;
 
-export type CustomMetricVar = (typeof CUSTOM_METRIC_VARS)[number];
+export type GenericMetricVar = (typeof GENERIC_METRIC_VARS)[number];
 
-export const CustomMetricVarSet: ReadonlySet<string> = new Set(CUSTOM_METRIC_VARS);
+/** Variable name -> value for one cohort; the key set IS the expression whitelist. */
+export type MetricVarValues = Record<string, number>;
+
+/** Illustrative values used only to dry-run an expression in `validateCustomMetricExpression`. */
+const DUMMY_GENERIC_VALUES: Record<GenericMetricVar, number> = {
+  offRtg: 115,
+  defRtg: 112,
+  netRtg: 3,
+  xOffRtg: 114,
+  xDefRtg: 112,
+  xNetRtg: 2,
+  pace: 99,
+  tsPct: 0.58,
+  efgPct: 0.54,
+  threeFreq: 0.35,
+  possessions: 500,
+  luckOffDelta: 1,
+  luckNetDelta: 1,
+};
 
 /**
  * Resource limits for untrusted ASTs (ADR-0018). The filter tree is walked ITERATIVELY
  * (see `checkFilterTreeLimits`) before Zod recurses, so a hostile 100k-deep body is rejected
  * without ever growing the JS stack.
  */
+/** Sport assumed when a request omits `sport` (the only built-in sport module). */
+export const DEFAULT_SPORT_ID = 'nba';
+
 export const AST_LIMITS = {
   /** Max filter nesting depth; the root filter node is depth 1. */
   maxFilterDepth: 8,
@@ -174,7 +195,7 @@ export type CustomMetricDef = z.infer<typeof CustomMetricDefSchema>;
 
 export const QueryASTSchema = z.object({
   version: z.literal(1).default(1),
-  sport: z.string().min(1).default('nba'),
+  sport: z.string().min(1).default(DEFAULT_SPORT_ID),
   subjectPlayerId: PlayerIdSchema,
   wowy: z
     .object({
@@ -304,7 +325,7 @@ type Token =
   | { kind: 'lparen' }
   | { kind: 'rparen' };
 
-function tokenizeExpression(expr: string): Token[] {
+function tokenizeExpression(expr: string, allowedVars: ReadonlySet<string>): Token[] {
   const tokens: Token[] = [];
   let i = 0;
   while (i < expr.length) {
@@ -355,10 +376,8 @@ function tokenizeExpression(expr: string): Token[] {
         name += c;
         i++;
       }
-      if (!CustomMetricVarSet.has(name)) {
-        throw new Error(
-          `Unknown metric variable "${name}". Allowed: ${CUSTOM_METRIC_VARS.join(', ')}`,
-        );
+      if (!allowedVars.has(name)) {
+        throw new Error(`Unknown metric variable "${name}". Allowed: ${[...allowedVars].join(', ')}`);
       }
       tokens.push({ kind: 'ident', name });
       continue;
@@ -373,7 +392,7 @@ class ExpressionParser {
 
   constructor(
     private readonly tokens: Token[],
-    private readonly vars: Record<CustomMetricVar, number>,
+    private readonly vars: MetricVarValues,
   ) {}
 
   parse(): number {
@@ -453,8 +472,7 @@ class ExpressionParser {
       return t.value;
     }
     if (t.kind === 'ident') {
-      const key = t.name as CustomMetricVar;
-      return this.vars[key];
+      return this.vars[t.name] as number;
     }
     if (t.kind === 'lparen') {
       const val = this.parseAddSub();
@@ -468,33 +486,21 @@ class ExpressionParser {
   }
 }
 
-export function evaluateCustomMetricExpression(
-  expr: string,
-  vars: Record<CustomMetricVar, number>,
-): number {
-  const tokens = tokenizeExpression(expr);
+/** Evaluates `expr` against `vars`; only the keys of `vars` are legal identifiers. */
+export function evaluateCustomMetricExpression(expr: string, vars: MetricVarValues): number {
+  const tokens = tokenizeExpression(expr, new Set(Object.keys(vars)));
   return new ExpressionParser(tokens, vars).parse();
 }
 
-export function validateCustomMetricExpression(expr: string): { valid: boolean; error?: string } {
-  const dummyVars: Record<CustomMetricVar, number> = {
-    offRtg: 115,
-    defRtg: 112,
-    netRtg: 3,
-    xOffRtg: 114,
-    xDefRtg: 112,
-    xNetRtg: 2,
-    pace: 99,
-    tsPct: 0.58,
-    efgPct: 0.54,
-    rimFreq: 0.3,
-    threeFreq: 0.35,
-    possessions: 500,
-    luckOffDelta: 1,
-    luckNetDelta: 1,
-  };
+/** Dry-runs `expr` with the generic whitelist plus the sport's `extraVars`. */
+export function validateCustomMetricExpression(
+  expr: string,
+  extraVars: readonly string[] = [],
+): { valid: boolean; error?: string } {
+  const dummyVars: MetricVarValues = { ...DUMMY_GENERIC_VALUES };
+  for (const name of extraVars) dummyVars[name] = 0.5;
   try {
-    const tokens = tokenizeExpression(expr);
+    const tokens = tokenizeExpression(expr, new Set(Object.keys(dummyVars)));
     const val = new ExpressionParser(tokens, dummyVars).parse();
     if (!Number.isFinite(val)) return { valid: false, error: 'Result is not finite' };
     return { valid: true };

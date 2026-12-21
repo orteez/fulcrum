@@ -71,12 +71,6 @@ export function wilsonInterval(p: number, n: number, z = Z_95): { low: number; h
   return { low: clamp01(centre - half), high: clamp01(centre + half) };
 }
 
-/** SE of the difference of two independent proportions (unpooled). */
-export function twoProportionSE(pA: number, nA: number, pB: number, nB: number): number {
-  if (nA <= 0 || nB <= 0) return Number.POSITIVE_INFINITY;
-  return Math.sqrt((pA * (1 - pA)) / nA + (pB * (1 - pB)) / nB);
-}
-
 /**
  * Sufficient statistics for the linearised variance of a ratio estimator R = sum(y)/sum(x)
  * over `n` independent clusters (stints). Carrying raw sums of squares keeps the SQL side to
@@ -104,11 +98,6 @@ export function addRatioSums(a: RatioSums, b: RatioSums): RatioSums {
     sumXY: a.sumXY + b.sumXY,
     sumXX: a.sumXX + b.sumXX,
   };
-}
-
-/** Estimate R = sumY/sumX, or null when the denominator is empty. */
-export function ratioOf(s: RatioSums): number | null {
-  return s.sumX > 0 ? s.sumY / s.sumX : null;
 }
 
 /**

@@ -119,3 +119,12 @@ export const NBA_PRESET_QUERIES: readonly PresetQuery[] = [
     },
   },
 ];
+
+/** Example questions per sport module; a sport without curated presets simply has none. */
+const PRESETS_BY_SPORT: Readonly<Record<string, readonly PresetQuery[]>> = {
+  nba: NBA_PRESET_QUERIES,
+};
+
+export function presetsForSport(sportId: string): readonly PresetQuery[] {
+  return PRESETS_BY_SPORT[sportId] ?? [];
+}

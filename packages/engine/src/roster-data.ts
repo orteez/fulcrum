@@ -497,19 +497,4 @@ export const NBA_PLAYERS: readonly PlayerSimProfile[] = [
   },
 ] as const;
 
-export const TEAM_MAP = new Map<string, TeamMeta>(NBA_TEAMS.map((t) => [t.id, t]));
 export const PLAYER_MAP = new Map<string, PlayerSimProfile>(NBA_PLAYERS.map((p) => [p.id, p]));
-
-export function toPlayerMetaList(): PlayerMeta[] {
-  return NBA_PLAYERS.map(({ id, sport, name, shortName, teamId, position, jersey, aliases, archetype }) => ({
-    id,
-    sport,
-    name,
-    shortName,
-    teamId,
-    position,
-    jersey,
-    aliases: [...aliases],
-    archetype,
-  }));
-}

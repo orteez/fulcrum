@@ -1,4 +1,4 @@
-import type { ContextFlagDef, MetricDef, ShotZoneDef, SportPlugin } from './sport-plugin.js';
+import type { ContextFlagDef, MetricDef, NlContextRule, ShotZoneDef, SportPlugin } from '../plugins/sport-plugin.js';
 
 const RIM_X = 0;
 const RIM_Y = 4.75;
@@ -343,6 +343,20 @@ export function classifyNbaShotZone(x: number, y: number): string {
   return x < 0 ? 'mid_left' : 'mid_right';
 }
 
+/** NBA phrasings of the context flags; order within a flag is negated-first (first hit wins). */
+export const NBA_NL_CONTEXT_RULES: readonly NlContextRule[] = [
+  { flag: 'garbage_time', value: false, label: 'no_garbage', pattern: /\b(?:non[- ]?garbage|no garbage(?: time)?|exclud\w* garbage(?: time)?|without garbage(?: time)?)\b/ },
+  { flag: 'garbage_time', value: true, label: 'garbage_time', pattern: /\bgarbage(?: time)?\b/ },
+  { flag: 'clutch', value: false, label: 'no_clutch', pattern: /\b(?:non[- ]?clutch|no clutch|exclud\w* clutch)\b/ },
+  { flag: 'clutch', value: true, label: 'clutch', pattern: /\bclutch\b/ },
+  { flag: 'playoffs', value: false, label: 'regular_season', pattern: /\b(?:regular season|reg season|non[- ]?playoffs?|no playoffs?)\b/ },
+  { flag: 'playoffs', value: true, label: 'playoffs', pattern: /\b(?:playoffs?|postseason|post[- ]?season)\b/ },
+  { flag: 'b2b', value: true, label: 'b2b', pattern: /\b(?:b2b|back[- ]to[- ]back|no rest|0 days rest)\b/ },
+  { flag: 'rest_adv', value: true, label: 'rest_adv', pattern: /\b(?:rest advantage|rest adv|rested|more rest)\b/ },
+  { flag: 'vs_top10_def', value: true, label: 'vs_top10_def', pattern: /\b(?:vs\.?|against)?\s*(?:top[- ]?10|elite)\s*(?:def|defense|defenses)\b/ },
+  { flag: 'vs_top10_off', value: true, label: 'vs_top10_off', pattern: /\b(?:vs\.?|against)?\s*(?:top[- ]?10|elite)\s*(?:off|offense|offenses)\b/ },
+];
+
 const zoneMap = new Map(NBA_ZONES.map((z) => [z.id, z]));
 const contextMap = new Map(NBA_CONTEXT_FLAGS.map((c) => [c.id, c]));
 
@@ -377,6 +391,9 @@ export const NBAPlugin: SportPlugin = {
   classifyZone: classifyNbaShotZone,
   getZoneById: (id) => zoneMap.get(id),
   getContextFlagById: (id) => contextMap.get(id),
+  customMetricVars: ['rimFreq'],
+  nlContextRules: NBA_NL_CONTEXT_RULES,
+  nlExampleQuery: 'Jokic with Murray',
 };
 
 export const NBA_CORNER_BREAK_Y = CORNER_BREAK_Y;

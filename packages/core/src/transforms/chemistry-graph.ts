@@ -1,5 +1,6 @@
 import type { QueryAST } from '../ast/query-ast.js';
 import type { PlayerMeta, TeamMeta } from '../schema/player.js';
+import { ratingPer100 } from '../stats/rates.js';
 import { RATING_SIGMA } from './split-card.js';
 
 /** Pairs sharing fewer possessions (either side) than this are marked `lowSample`, never dropped. */
@@ -103,7 +104,7 @@ export function computeChemistryGraphData(params: {
     footnote,
   } = params;
 
-  const rating = (pts: number, poss: number) => (poss > 0 ? (pts / poss) * 100 : null);
+  const rating = (pts: number, poss: number) => (poss > 0 ? ratingPer100(pts, poss) : null);
   const net = (offPts: number, offPoss: number, defPts: number, defPoss: number) => {
     const o = rating(offPts, offPoss);
     const d = rating(defPts, defPoss);
