@@ -1,18 +1,20 @@
 import type { QueryResult } from '@fulcrum/core';
 import {
   COURT_HEIGHT,
+  NOISE_OUTLINE_DASH,
   COURT_LINE_STROKE,
   COURT_LINE_WIDTH,
   courtLineShapes,
   formatZoneValue,
   kebab,
   zoneColorScale,
-  zoneFillColor,
   zoneLabelAnchor,
+  zoneLook,
 } from '../lib/court-shared';
+import { bandWording, cohortHasData, deltaView, emptyCohortLabels, intervalMethodsLabel, type DeltaView } from '../lib/delta-display';
 import { FONT_STACK_DISPLAY, FONT_STACK_MONO, FONT_STACK_SANS, TOKENS } from '../lib/design-tokens';
 import { buildHeadline } from '../lib/headline';
-import { directionGlyph, deltaTone, type DeltaTone } from '../lib/metric-valence';
+import { directionGlyph, type DeltaTone } from '../lib/metric-valence';
 import {
   pickLabelledZones,
   zoneHasData,
@@ -62,9 +64,12 @@ interface ExportRow {
   note: string;
   a: string;
   b: string;
+  /** Printed A - B text ("n/a" when a cohort is empty). */
   delta: string;
-  tone: DeltaTone;
-  glyph: string;
+  /** The same muted / n/a decision the on-screen card uses (`lib/delta-display.ts`). */
+  view: DeltaView;
+  /** Second line under the delta: "±4.2 within noise" / "no data". */
+  deltaNote: string;
   expected: string;
   luck: string;
 }
@@ -78,7 +83,7 @@ interface ExportRow {
  * system font stack. Output therefore looks the same on any machine instead of falling back unpredictably.
  */
 export function buildBroadcastCardSvg(result: QueryResult): string {
-  const { subject, team, cohortA, cohortB, deltas, deltaCourt, dateRange, footnote, gamesCount } = result;
+  const { subject, team, cohortA, cohortB, deltaCourt, dateRange, footnote, gamesCount } = result;
   const labelA = cohortA.label;
   const labelB = cohortB.label;
   const headline = buildHeadline(result);
@@ -91,8 +96,12 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
 
   const zoneSvg = deltaCourt.zones
     .map((z) => {
-      const fill = zoneFillColor(z, mode, scale);
-      const base = `<path d="${z.path}" fill="${fill}" fill-opacity="0.84" stroke="rgba(217,211,199,0.4)" stroke-width="0.18"/>`;
+      // Same per-zone decision as the on-screen court: muted wash + dotted outline for within-noise zones.
+      const look = zoneLook(z, mode, scale);
+      const outline = look.withinNoise
+        ? `stroke="${TOKENS.chalk}" stroke-width="0.2" stroke-dasharray="${NOISE_OUTLINE_DASH}"`
+        : 'stroke="rgba(217,211,199,0.4)" stroke-width="0.18"';
+      const base = `<path data-zone="${escXml(z.zoneId)}"${look.withinNoise ? ' data-within-noise="true"' : ''} d="${z.path}" fill="${look.fill}" ${outline}/>`;
       const hatch =
         z.lowSample && zoneHasData(z)
           ? `\n<path d="${z.path}" fill="url(#bc-hatch)"/>`
@@ -125,91 +134,67 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
   const lucky = (actual: number, expected: number) => fmtSigned(actual - expected);
   const luckyPp = (actual: number, expected: number) => `${actual - expected >= 0 ? '+' : ''}${((actual - expected) * 100).toFixed(1)} pp`;
 
+  const fmtA = (id: string, text: string) => (cohortHasData(result, 'a', id) ? text : 'n/a');
+  const fmtB = (id: string, text: string) => (cohortHasData(result, 'b', id) ? text : 'n/a');
+  const makeRow = (
+    id: string,
+    label: string,
+    note: string,
+    kind: 'signed' | 'num' | 'pct',
+    a: number,
+    b: number,
+    extra: { expected: string; luck: string },
+  ): ExportRow => {
+    const view = deltaView(result, id);
+    const fmt = (v: number) => (kind === 'signed' ? fmtSigned(v) : kind === 'num' ? v.toFixed(1) : fmtPct(v));
+    const half = view.interval ? view.interval.halfWidth : null;
+    const halfText = half === null ? '' : kind === 'pct' ? `±${(half * 100).toFixed(1)}` : `±${half.toFixed(1)}`;
+    const deltaNote =
+      view.state === 'no_data'
+        ? `no data in ${truncate(emptyCohortLabels(result, id).join(' and '), 22)}`
+        : view.state === 'within_noise'
+          ? `${halfText} within noise`
+          : halfText;
+    return {
+      id,
+      label,
+      note,
+      a: fmtA(id, fmt(a)),
+      b: fmtB(id, fmt(b)),
+      delta: view.delta === null ? 'n/a' : kind === 'pct' ? fmtPpDelta(view.delta) : fmtSigned(view.delta),
+      view,
+      deltaNote,
+      expected: cohortHasData(result, 'a', id) ? extra.expected : 'n/a',
+      luck: cohortHasData(result, 'a', id) ? extra.luck : 'n/a',
+    };
+  };
+
   const rows: ExportRow[] = [
-    {
-      id: 'netRtg',
-      label: 'NetRtg',
-      note: 'A − B pts/100',
-      a: fmtSigned(cohortA.netRtg),
-      b: fmtSigned(cohortB.netRtg),
-      delta: fmtSigned(deltas.netRtg),
-      tone: deltaTone('netRtg', deltas.netRtg),
-      glyph: directionGlyph(deltas.netRtg),
+    makeRow('netRtg', 'NetRtg', 'A − B pts/100', 'signed', cohortA.netRtg, cohortB.netRtg, {
       expected: fmtSigned(cohortA.xNetRtg),
       luck: fmtSigned(cohortA.luckNetDelta),
-    },
-    {
-      id: 'offRtg',
-      label: 'OffRtg',
-      note: 'pts/100',
-      a: cohortA.offRtg.toFixed(1),
-      b: cohortB.offRtg.toFixed(1),
-      delta: fmtSigned(deltas.offRtg),
-      tone: deltaTone('offRtg', deltas.offRtg),
-      glyph: directionGlyph(deltas.offRtg),
+    }),
+    makeRow('offRtg', 'OffRtg', 'pts/100', 'num', cohortA.offRtg, cohortB.offRtg, {
       expected: cohortA.xOffRtg.toFixed(1),
       luck: fmtSigned(cohortA.luckOffDelta),
-    },
-    {
-      id: 'defRtg',
-      label: 'DefRtg',
-      note: 'lower = better',
-      a: cohortA.defRtg.toFixed(1),
-      b: cohortB.defRtg.toFixed(1),
-      delta: fmtSigned(deltas.defRtg),
-      tone: deltaTone('defRtg', deltas.defRtg),
-      glyph: directionGlyph(deltas.defRtg),
+    }),
+    makeRow('defRtg', 'DefRtg', 'lower = better', 'num', cohortA.defRtg, cohortB.defRtg, {
       expected: cohortA.xDefRtg.toFixed(1),
       luck: lucky(cohortA.defRtg, cohortA.xDefRtg),
-    },
-    {
-      id: 'tsPct',
-      label: 'TS%',
-      note: 'shooting',
-      a: fmtPct(cohortA.tsPct),
-      b: fmtPct(cohortB.tsPct),
-      delta: fmtPpDelta(deltas.tsPct),
-      tone: deltaTone('tsPct', deltas.tsPct),
-      glyph: directionGlyph(deltas.tsPct),
+    }),
+    makeRow('tsPct', 'TS%', 'shooting', 'pct', cohortA.tsPct, cohortB.tsPct, {
       expected: fmtPct(cohortA.xTsPct),
       luck: luckyPp(cohortA.tsPct, cohortA.xTsPct),
-    },
-    {
-      id: 'efgPct',
-      label: 'eFG%',
-      note: 'shooting',
-      a: fmtPct(cohortA.efgPct),
-      b: fmtPct(cohortB.efgPct),
-      delta: fmtPpDelta(deltas.efgPct),
-      tone: deltaTone('efgPct', deltas.efgPct),
-      glyph: directionGlyph(deltas.efgPct),
+    }),
+    makeRow('efgPct', 'eFG%', 'shooting', 'pct', cohortA.efgPct, cohortB.efgPct, {
       expected: fmtPct(cohortA.xEfgPct),
       luck: luckyPp(cohortA.efgPct, cohortA.xEfgPct),
-    },
-    {
-      id: 'pace',
-      label: 'Pace',
-      note: 'poss/48m (style)',
-      a: cohortA.pace.toFixed(1),
-      b: cohortB.pace.toFixed(1),
-      delta: fmtSigned(deltas.pace),
-      tone: deltaTone('pace', deltas.pace),
-      glyph: directionGlyph(deltas.pace),
+    }),
+    makeRow('pace', 'Pace', 'poss/48m (style)', 'num', cohortA.pace, cohortB.pace, { expected: '—', luck: '—' }),
+    makeRow('rimFreq', 'Rim%', isOnOff ? 'team' : 'subject', 'pct', cohortA.rimFreq, cohortB.rimFreq, {
       expected: '—',
       luck: '—',
-    },
-    {
-      id: 'rimFreq',
-      label: 'Rim%',
-      note: isOnOff ? 'team' : 'subject',
-      a: fmtPct(cohortA.rimFreq),
-      b: fmtPct(cohortB.rimFreq),
-      delta: fmtPpDelta(deltas.rimFreq),
-      tone: deltaTone('rimFreq', deltas.rimFreq),
-      glyph: directionGlyph(deltas.rimFreq),
-      expected: '—',
-      luck: '—',
-    },
+    }),
   ];
 
   // Table geometry
@@ -223,22 +208,34 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
         <text x="${COL.note}" y="${y}" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(r.note)}</text>
         <text x="${COL.a}" y="${y}" text-anchor="end" fill="${TOKENS.cohortA}" font-family="${FONT_STACK_MONO}" font-size="19">${escXml(r.a)}</text>
         <text x="${COL.b}" y="${y}" text-anchor="end" fill="${TOKENS.cohortB}" font-family="${FONT_STACK_MONO}" font-size="19">${escXml(r.b)}</text>
-        <text x="${COL.delta}" y="${y}" text-anchor="end" fill="${TONE_COLOR[r.tone]}" font-family="${FONT_STACK_MONO}" font-size="19" font-weight="700">${escXml(`${r.glyph} ${r.delta}`)}</text>
+        ${r.view.muted ? `<rect data-role="noise-outline" x="${COL.delta - 108}" y="${y - 22}" width="114" height="27" rx="4" fill="none" stroke="${TOKENS.zero}" stroke-width="1.2" stroke-dasharray="4 3"/>` : ''}
+        <text x="${COL.delta}" y="${y}" text-anchor="end" fill="${r.view.muted ? TOKENS.textSecondary : TONE_COLOR[r.view.tone]}" font-family="${FONT_STACK_MONO}" font-size="19" font-weight="700">${escXml(`${r.view.glyph} ${r.delta}`)}</text>
+        <text x="${COL.delta}" y="${y + 13}" text-anchor="end" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="11">${escXml(r.deltaNote)}</text>
         <text x="${COL.exp}" y="${y}" text-anchor="end" fill="${TOKENS.ghost}" font-family="${FONT_STACK_MONO}" font-size="14">${escXml(r.expected)}</text>
         <text x="${COL.luck}" y="${y}" text-anchor="end" fill="${TOKENS.ghost}" font-family="${FONT_STACK_MONO}" font-size="14">${escXml(r.luck)}</text>
       `;
     })
     .join('\n');
 
-  // Uncertainty line from the NetRtg assumed-variance 95% bands, when present in the result.
+  // Uncertainty line: wording comes from the interval method carried in the data (ADR-0019), z from
+  // the BH-adjusted delta inference of the same metric the verdict reads.
   const hA = cohortA.halos['netRtg'];
   const hB = cohortB.halos['netRtg'];
+  const netView = deltaView(result, 'netRtg');
   const interval =
-    hA && hB
-      ? `NetRtg 95% band (assumed variance): ${labelA} ${fmtSigned(hA.ciLow)} to ${fmtSigned(hA.ciHigh)}; ${labelB} ${fmtSigned(hB.ciLow)} to ${fmtSigned(hB.ciHigh)}`
+    hA && hB && netView.state !== 'no_data'
+      ? `NetRtg 95% band (${intervalMethodsLabel(result, ['netRtg'])}): ${labelA} ${fmtSigned(hA.ciLow)} to ${fmtSigned(hA.ciHigh)}; ${labelB} ${fmtSigned(hB.ciLow)} to ${fmtSigned(hB.ciHigh)}`
       : '';
-  const z = (deltas as unknown as Record<string, unknown>)['netRtgZ'];
-  const zText = typeof z === 'number' && Number.isFinite(z) ? `  •  z = ${z.toFixed(2)}` : '';
+  const zText = netView.interval ? `  •  z = ${netView.interval.z.toFixed(2)}, BH p = ${netView.interval.pAdj.toFixed(3)}` : '';
+  const verdictText =
+    headline.noise === 'within_noise'
+      ? 'Verdict: within noise (the A − B NetRtg interval includes 0, Benjamini-Hochberg adjusted).'
+      : headline.noise === 'beyond_noise'
+        ? 'Verdict: beyond noise (the A − B NetRtg interval excludes 0, Benjamini-Hochberg adjusted).'
+        : headline.noise === 'low_sample'
+          ? 'Verdict: low sample, treat differences as noise.'
+          : 'Verdict: no data for one group.';
+  const bandsNote = bandWording(result, rows.map((r) => r.id));
 
   const relTag = (c: typeof cohortA) => `${c.possessions.toLocaleString()} poss, ${c.reliability} reliability`;
 
@@ -294,6 +291,8 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
   <path d="M96 796 L108 784 M100 796 L112 784" stroke="${TOKENS.hatchDark}" stroke-width="2"/>
   <path d="M98 796 L110 784 M102 796 L114 784" stroke="${TOKENS.hatchLight}" stroke-width="1"/>
   <text x="124" y="795" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">Hatched zone = fewer than 12 shots in a group (low sample)</text>
+  <rect x="540" y="784" width="16" height="12" fill="${TOKENS.zero}" stroke="${TOKENS.chalk}" stroke-width="1.2" stroke-dasharray="1.5 1.5"/>
+  <text x="564" y="795" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">Grey + dotted = within noise</text>
 
   <!-- Split table: headers use the real group labels -->
   <text x="${COL.metric}" y="252" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_MONO}" font-size="13">METRIC</text>
@@ -308,8 +307,8 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
   <text x="${COL.b}" y="288" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">${escXml(relTag(cohortB))}</text>
   ${rowsSvg}
   <text x="860" y="740" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(interval)}${escXml(zText)}</text>
-  <text x="860" y="762" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(headline.noise === 'within_noise' ? 'Verdict: within noise (the two NetRtg bands overlap).' : headline.noise === 'beyond_noise' ? 'Verdict: beyond noise (the two NetRtg bands do not overlap).' : headline.noise === 'low_sample' ? 'Verdict: low sample, treat differences as noise.' : 'Verdict: no data for one group.')}</text>
-  <text x="860" y="784" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">Colour of Δ: teal better, red worse. Pace and shot-mix rows are style, shown in white.</text>
+  <text x="860" y="762" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(verdictText)}</text>
+  <text x="860" y="784" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(`Δ ± = ${bandsNote}. Teal better, red worse, only when distinguishable; dashed box = within noise or n/a. Pace and shot mix are style.`)}</text>
 
   <!-- Footnote -->
   <line x1="76" y1="826" x2="1524" y2="826" stroke="rgba(255,255,255,0.14)"/>

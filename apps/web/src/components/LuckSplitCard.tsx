@@ -1,6 +1,14 @@
 import React from 'react';
 import type { ConfidenceHalo, QueryResult } from '@fulcrum/core';
-import { deltaTone, directionGlyph, valenceOf } from '../lib/metric-valence';
+import {
+  bandWording,
+  cohortHasData,
+  deltaView,
+  emptyCohortLabels,
+  seMethodLabel,
+  type DeltaView,
+} from '../lib/delta-display';
+import { valenceOf } from '../lib/metric-valence';
 import { resultSampleNotices } from '../lib/sample-notice';
 import { SampleNotices } from './SampleNotices';
 
@@ -53,10 +61,19 @@ interface LaneProps {
   halo: ConfidenceHalo;
   row: HaloRowConfig;
   cohort: 'a' | 'b';
+  /** The cohort has nothing behind this metric: no band, no point, just "n/a" (never an invented 0). */
+  empty: boolean;
 }
 
 /** One cohort lane: uniform-scale HTML track (no SVG stretching), CI band with clip arrowheads, ghost diamond. */
-const HaloLane: React.FC<LaneProps> = ({ halo, row, cohort }) => {
+const HaloLane: React.FC<LaneProps> = ({ halo, row, cohort, empty }) => {
+  if (empty) {
+    return (
+      <div className={`halo-lane lane-${cohort} lane-empty`}>
+        <span className="halo-nodata">n/a</span>
+      </div>
+    );
+  }
   const actual = position(halo.actual, row.min, row.max);
   const lo = position(halo.ciLow, row.min, row.max);
   const hi = position(halo.ciHigh, row.min, row.max);
@@ -94,6 +111,39 @@ const HaloLane: React.FC<LaneProps> = ({ halo, row, cohort }) => {
           {actual.clipped === 'low' ? '◀' : '▶'}
         </span>
       )}
+    </div>
+  );
+};
+
+interface HeroKpiProps {
+  result: QueryResult;
+  id: 'netRtg' | 'offRtg' | 'defRtg';
+  label: string;
+  side: string;
+  pair: [string, string];
+}
+
+/** One hero tile; muted (dashed outline + "within noise") or "n/a" under the shared delta decision. */
+const HeroKpi: React.FC<HeroKpiProps> = ({ result, id, label, side, pair }) => {
+  const view = deltaView(result, id);
+  const di = view.interval;
+  const [pa, pb] = pair;
+  return (
+    <div className="kpi-tile">
+      <div className="kpi-label">
+        <span>{label}</span>
+        <span className="kpi-luck">{side}</span>
+      </div>
+      <div className={`kpi-delta ${view.tone}${view.muted ? ' noise-muted' : ''}`}>
+        <span className="dir" aria-hidden="true">{view.glyph}</span>
+        {view.delta === null ? 'n/a' : fmtMetric(view.delta, 'signed')}
+      </div>
+      <div className="kpi-sub">
+        {cohortHasData(result, 'a', id) ? pa : 'n/a'} vs {cohortHasData(result, 'b', id) ? pb : 'n/a'}
+        {di && <> · ±{di.halfWidth.toFixed(1)}</>}
+        {view.state === 'within_noise' && <> · within noise</>}
+        {view.state === 'no_data' && <> · no data in {emptyCohortLabels(result, id).join(' and ')}</>}
+      </div>
     </div>
   );
 };
@@ -195,13 +245,11 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
     },
   ];
 
-  const kpi = (id: string, delta: number) => {
-    const tone = deltaTone(id, delta);
-    return { tone, glyph: directionGlyph(delta) };
-  };
-  const netKpi = kpi('netRtg', deltas.netRtg);
-  const offKpi = kpi('offRtg', deltas.offRtg);
-  const defKpi = kpi('defRtg', deltas.defRtg);
+  const bandMetricIds = rows.map((r) => r.id);
+  const bands = bandWording(result, bandMetricIds);
+  const views = new Map<string, DeltaView>(rows.map((r) => [r.id, deltaView(result, r.id)]));
+  const valueOr = (side: 'a' | 'b', id: string, text: string): string =>
+    cohortHasData(result, side, id) ? text : 'n/a';
 
   return (
     <section className="panel" aria-labelledby="split-card-title">
@@ -211,7 +259,7 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
             Luck-Adjusted Split Card
           </h2>
           <p className="panel-subtitle">
-            {labelA} vs {labelB}: assumed-variance 95% bands and shooting-luck ghosts (actual vs expected points)
+            {labelA} vs {labelB}: {bands} and shooting-luck ghosts (actual vs expected points)
           </p>
         </div>
       </div>
@@ -241,58 +289,40 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
         </div>
       </div>
 
-      {/* Hero KPI Row */}
+      {/* Hero KPI Row: same muted / n/a decision as the rows and the broadcast export */}
       <div className="hero-kpis">
-        <div className="kpi-tile">
-          <div className="kpi-label">
-            <span>NetRtg Δ ({labelA} − {labelB})</span>
-            <span className="kpi-luck">xΔ {fmtMetric(deltas.xNetRtg, 'signed')}</span>
-          </div>
-          <div className={`kpi-delta ${netKpi.tone}`}>
-            <span className="dir" aria-hidden="true">{netKpi.glyph}</span>
-            {fmtMetric(deltas.netRtg, 'signed')}
-          </div>
-          <div className="kpi-sub">
-            {fmtMetric(cohortA.netRtg, 'signed')} vs {fmtMetric(cohortB.netRtg, 'signed')}
-          </div>
-        </div>
-        <div className="kpi-tile">
-          <div className="kpi-label">
-            <span>OffRtg Δ</span>
-            <span className="kpi-luck">luck {fmtMetric(cohortA.luckOffDelta, 'signed')}</span>
-          </div>
-          <div className={`kpi-delta ${offKpi.tone}`}>
-            <span className="dir" aria-hidden="true">{offKpi.glyph}</span>
-            {fmtMetric(deltas.offRtg, 'signed')}
-          </div>
-          <div className="kpi-sub">
-            {cohortA.offRtg.toFixed(1)} vs {cohortB.offRtg.toFixed(1)}
-          </div>
-        </div>
-        <div className="kpi-tile">
-          <div className="kpi-label">
-            <span>DefRtg Δ</span>
-            <span className="kpi-luck">xA {cohortA.xDefRtg.toFixed(1)}</span>
-          </div>
-          <div className={`kpi-delta ${defKpi.tone}`}>
-            <span className="dir" aria-hidden="true">{defKpi.glyph}</span>
-            {fmtMetric(deltas.defRtg, 'signed')}
-          </div>
-          <div className="kpi-sub">
-            {cohortA.defRtg.toFixed(1)} vs {cohortB.defRtg.toFixed(1)}
-          </div>
-        </div>
+        <HeroKpi
+          result={result}
+          id="netRtg"
+          label={`NetRtg Δ (${labelA} − ${labelB})`}
+          side={`xΔ ${fmtMetric(deltas.xNetRtg, 'signed')}`}
+          pair={[fmtMetric(cohortA.netRtg, 'signed'), fmtMetric(cohortB.netRtg, 'signed')]}
+        />
+        <HeroKpi
+          result={result}
+          id="offRtg"
+          label="OffRtg Δ"
+          side={`luck ${fmtMetric(cohortA.luckOffDelta, 'signed')}`}
+          pair={[cohortA.offRtg.toFixed(1), cohortB.offRtg.toFixed(1)]}
+        />
+        <HeroKpi
+          result={result}
+          id="defRtg"
+          label="DefRtg Δ"
+          side={`xA ${cohortA.xDefRtg.toFixed(1)}`}
+          pair={[cohortA.defRtg.toFixed(1), cohortB.defRtg.toFixed(1)]}
+        />
       </div>
 
       {/* Halo Legend */}
       <div className="halo-legend">
         <span className="halo-legend-item">
           <span className="legend-swatch a" aria-hidden="true" />
-          {labelA} + assumed-variance 95% band
+          {labelA} + {bands}
         </span>
         <span className="halo-legend-item">
           <span className="legend-swatch b" aria-hidden="true" />
-          {labelB} + assumed-variance 95% band
+          {labelB} + {bands}
         </span>
         <span className="halo-legend-item">
           <span className="legend-ghost" aria-hidden="true" />
@@ -302,17 +332,20 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
           <span aria-hidden="true">◀ ▶</span>
           Band runs past the axis
         </span>
+        <span className="halo-legend-item">
+          <span className="legend-noise" aria-hidden="true">±</span>
+          Dashed outline + &ldquo;within noise&rdquo; = interval includes zero (muted, not hidden)
+        </span>
       </div>
 
       {/* Luck & Noise Halo Rows */}
       <div className="halo-list">
         {rows.map((r) => {
-          const tone = deltaTone(r.id, r.delta);
+          const view = views.get(r.id)!;
           const neutral = valenceOf(r.id) === 'neutral';
-          // ADR-0019: deltas inside the noise (BH-adjusted) are muted, never hidden.
-          const di = deltaHalos[r.id as keyof typeof deltaHalos];
-          const noisy = di ? !di.distinguishable : false;
-          const ciHalf = di ? 1.96 * di.se : 0;
+          const emptyA = !cohortHasData(result, 'a', r.id);
+          const emptyB = !cohortHasData(result, 'b', r.id);
+          const di = view.interval;
           return (
             <div key={r.id} className="halo-row">
               <div>
@@ -323,10 +356,10 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
               <div
                 className="halo-track"
                 role="img"
-                aria-label={`${r.label}: ${labelA} ${fmtMetric(r.haloA.actual, r.format)} (band ${fmtMetric(r.haloA.ciLow, r.format)} to ${fmtMetric(r.haloA.ciHigh, r.format)}), ${labelB} ${fmtMetric(r.haloB.actual, r.format)} (band ${fmtMetric(r.haloB.ciLow, r.format)} to ${fmtMetric(r.haloB.ciHigh, r.format)}); axis ${fmtTick(r.min, r.format)} to ${fmtTick(r.max, r.format)}`}
+                aria-label={`${r.label}: ${labelA} ${valueOr('a', r.id, `${fmtMetric(r.haloA.actual, r.format)} (band ${fmtMetric(r.haloA.ciLow, r.format)} to ${fmtMetric(r.haloA.ciHigh, r.format)})`)}, ${labelB} ${valueOr('b', r.id, `${fmtMetric(r.haloB.actual, r.format)} (band ${fmtMetric(r.haloB.ciLow, r.format)} to ${fmtMetric(r.haloB.ciHigh, r.format)})`)}; axis ${fmtTick(r.min, r.format)} to ${fmtTick(r.max, r.format)}`}
               >
-                <HaloLane halo={r.haloA} row={r} cohort="a" />
-                <HaloLane halo={r.haloB} row={r} cohort="b" />
+                <HaloLane halo={r.haloA} row={r} cohort="a" empty={emptyA} />
+                <HaloLane halo={r.haloB} row={r} cohort="b" empty={emptyB} />
                 {r.id === 'netRtg' && <span className="halo-zero-line" aria-hidden="true" />}
                 <div className="halo-axis" aria-hidden="true">
                   <span>{fmtTick(r.min, r.format)}</span>
@@ -337,22 +370,25 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
 
               <div className="halo-values">
                 <span
-                  className={`val-delta tone-${noisy ? 'neutral' : tone}`}
-                  style={noisy ? { opacity: 0.75 } : undefined}
+                  className={`val-delta tone-${view.tone}${view.muted ? ' noise-muted' : ''}`}
                   title={di ? `z=${di.z.toFixed(2)}, BH-adjusted p=${di.pAdj.toFixed(3)}, SE=${di.se.toFixed(3)}` : undefined}
                 >
-                  <span className="dir" aria-hidden="true">{directionGlyph(r.delta)}</span>
-                  {fmtDelta(r.delta, r.format)}
+                  <span className="dir" aria-hidden="true">{view.glyph}</span>
+                  {view.delta === null ? 'n/a' : fmtDelta(view.delta, r.format)}
+                  {view.state === 'no_data' && (
+                    <small className="tabular"> no data in {emptyCohortLabels(result, r.id).join(' and ')}</small>
+                  )}
                   {di && (
                     <small className="tabular">
                       {' '}
-                      ±{r.format === 'percent' ? (ciHalf * 100).toFixed(1) : ciHalf.toFixed(1)}
-                      {noisy ? ' within noise' : ''}
+                      ±{r.format === 'percent' ? (di.halfWidth * 100).toFixed(1) : di.halfWidth.toFixed(1)}
+                      {view.state === 'within_noise' ? ' within noise' : ''}
                     </small>
                   )}
                 </span>
                 <span className="val-pair">
-                  {fmtMetric(r.haloA.actual, r.format)} / {fmtMetric(r.haloB.actual, r.format)}
+                  {valueOr('a', r.id, fmtMetric(r.haloA.actual, r.format))} /{' '}
+                  {valueOr('b', r.id, fmtMetric(r.haloB.actual, r.format))}
                   {neutral ? ' (style)' : ''}
                 </span>
               </div>
@@ -385,6 +421,50 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
           );
         })}
       </div>
+
+      {/* Visible (not hover-only) statistics behind every muted / emphasised delta */}
+      <details className="interval-details">
+        <summary>Interval details (z, adjusted p, SE)</summary>
+        <table className="zone-table">
+          <caption className="sr-only">
+            Standard error, z, Benjamini-Hochberg adjusted p and interval method for each {labelA} minus {labelB} delta
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Metric</th>
+              <th scope="col">Δ ± 95%</th>
+              <th scope="col">z</th>
+              <th scope="col">BH p</th>
+              <th scope="col">SE</th>
+              <th scope="col">Interval</th>
+              <th scope="col">Population</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const view = views.get(r.id)!;
+              const di = view.interval;
+              const pct = r.format === 'percent';
+              return (
+                <tr key={r.id}>
+                  <th scope="row">{r.label}</th>
+                  <td>
+                    {view.delta === null
+                      ? 'n/a'
+                      : `${fmtDelta(view.delta, r.format)}${di ? ` ± ${pct ? (di.halfWidth * 100).toFixed(1) : di.halfWidth.toFixed(1)}` : ''}${view.state === 'within_noise' ? ' (within noise)' : ''}`}
+                  </td>
+                  <td>{di ? di.z.toFixed(2) : 'n/a'}</td>
+                  <td>{di ? di.pAdj.toFixed(3) : 'n/a'}</td>
+                  <td>{di ? di.se.toFixed(pct ? 4 : 2) : 'n/a'}</td>
+                  <td>{di ? seMethodLabel(di.seMethod) : 'n/a'}</td>
+                  <td>{result.metricScopes[r.id as keyof typeof result.metricScopes] ?? 'n/a'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {result.inference?.note && <p className="interval-note">{result.inference.note}</p>}
+      </details>
 
       {warnings.length > 0 && (
         <ul className="warning-banner" role="status" style={{ margin: 0, paddingLeft: 18 }}>

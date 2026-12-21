@@ -1,18 +1,14 @@
 import type { QueryResult } from '@fulcrum/core';
+import { emptyCohortLabels, netRtgVerdict, type NoiseVerdict } from './delta-display';
 import { formatPp, formatSignedNumber, topChangedZone } from './zone-shift';
 
-export type NoiseVerdict = 'within_noise' | 'beyond_noise' | 'low_sample' | 'no_data';
+export type { NoiseVerdict };
 
 export interface Headline {
   /** One plain-language sentence summarising the finding, derived from result data only. */
   text: string;
   noise: NoiseVerdict;
   topZoneId: string | null;
-}
-
-function intervalsOverlap(a: { ciLow: number; ciHigh: number } | undefined, b: { ciLow: number; ciHigh: number } | undefined): boolean | null {
-  if (!a || !b) return null;
-  return a.ciLow <= b.ciHigh && b.ciLow <= a.ciHigh;
 }
 
 /**
@@ -23,10 +19,10 @@ function intervalsOverlap(a: { ciLow: number; ciHigh: number } | undefined, b: {
 export function buildHeadline(result: QueryResult): Headline {
   const { cohortA, cohortB, deltas, deltaCourt } = result;
 
-  if (cohortA.possessions <= 0 || cohortB.possessions <= 0) {
-    const empty = cohortA.possessions <= 0 ? cohortA.label : cohortB.label;
+  const emptyLabels = emptyCohortLabels(result, 'netRtg');
+  if (emptyLabels.length > 0) {
     return {
-      text: `No possessions match "${empty}" with these filters, so there is nothing to compare. Loosen a filter or pick another teammate.`,
+      text: `No possessions match "${emptyLabels[0]}" with these filters, so there is nothing to compare. Loosen a filter or pick another teammate.`,
       noise: 'no_data',
       topZoneId: null,
     };
@@ -35,20 +31,14 @@ export function buildHeadline(result: QueryResult): Headline {
   const top = topChangedZone(deltaCourt.zones);
   const shotPart = top ? `${top.shortLabel} share ${formatPp(top.freqDelta)}, ` : '';
 
-  const lowSample = cohortA.reliability === 'noisy' || cohortB.reliability === 'noisy' || result.lowSampleWarning;
-  const overlap = intervalsOverlap(cohortA.halos['netRtg'], cohortB.halos['netRtg']);
-  let noise: NoiseVerdict;
-  let verdict: string;
-  if (lowSample) {
-    noise = 'low_sample';
-    verdict = 'low sample, treat as noise';
-  } else if (overlap === false) {
-    noise = 'beyond_noise';
-    verdict = 'beyond noise';
-  } else {
-    noise = 'within_noise';
-    verdict = 'within noise';
-  }
+  // Same BH-adjusted decision as the card (deltaHalos.netRtg.distinguishable) + result.reliability.
+  const noise = netRtgVerdict(result);
+  const verdict =
+    noise === 'low_sample'
+      ? 'low sample, treat as noise'
+      : noise === 'beyond_noise'
+        ? 'beyond noise'
+        : 'within noise';
 
   return {
     text: `${cohortA.label} vs ${cohortB.label}: ${shotPart}NetRtg ${formatSignedNumber(deltas.netRtg, 1)} (${verdict})`,

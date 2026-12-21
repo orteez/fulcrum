@@ -6,7 +6,10 @@ import {
   MALFORMED_URL_NOTICE,
   createInitialSessionState,
   planHydration,
+  selectActiveResultStale,
   selectActiveTabQuery,
+  selectBusy,
+  selectExportableResult,
   selectCanRedo,
   selectCanUndo,
   selectCohortLabels,
@@ -19,6 +22,7 @@ import {
   type SessionState,
 } from './query-session';
 import type { NlApiResponse } from '../api/client';
+import { resultMatchesAst } from './result-freshness';
 
 const withMurray = makeAst();
 const withoutMurray = makeAst({ wowy: { withIds: [], withoutIds: ['jamal_murray'] } });
@@ -177,7 +181,7 @@ describe('NL compile flow', () => {
     let s = hydrated();
     expect(s.welcome).toBe(true);
     s = sessionReducer(s, { type: 'nl/started', query: 'denver w/o murray' });
-    expect(s).toMatchObject({ loading: true, error: null, nlText: 'denver w/o murray', welcome: false });
+    expect(s).toMatchObject({ nlPending: true, loading: false, error: null, nlText: 'denver w/o murray', welcome: false });
     const ambiguous = nlResult({ ast: null, state: 'needs_input', needs: 'ambiguous_player', compileTimeMs: 2.5 });
     s = sessionReducer(s, { type: 'nl/parsed', result: ambiguous, query: 'denver w/o murray' });
     expect(s.parse).toEqual({ result: ambiguous, query: 'denver w/o murray' });
@@ -200,7 +204,7 @@ describe('NL compile flow', () => {
   it('nl/failed reports and nl/settled stops loading', () => {
     const s = run(hydrated(), { type: 'nl/started', query: 'x' }, { type: 'nl/failed', message: 'nope' }, { type: 'nl/settled' });
     expect(s.error).toBe('nope');
-    expect(s.loading).toBe(false);
+    expect(s.nlPending).toBe(false);
   });
 });
 
@@ -322,5 +326,59 @@ describe('tabs, toast and selectors', () => {
     expect(selectTabPlaceholder(s, 'wowy')).toBeNull();
     s = sessionReducer(s, { type: 'query/failed', message: 'x' });
     expect(selectTabPlaceholder(s, 'chemistry')).toBeNull();
+  });
+});
+
+describe('stale results (finding 7)', () => {
+  it('query/failed with a tab clears that tab slot so old results never sit under new chips', () => {
+    let s = hydrated();
+    s = run(
+      s,
+      { type: 'query/succeeded', tab: 'wowy', data: makeQueryResult() },
+      { type: 'query/succeeded', tab: 'chemistry', data: makeChemistryData() },
+      { type: 'query/failed', message: 'boom', tab: 'wowy' },
+    );
+    expect(s.results.wowy).toBeNull();
+    expect(s.results.chemistry).not.toBeNull();
+    expect(s.error).toBe('boom');
+  });
+
+  it('selectExportableResult only offers a result computed for the AST on screen and never while loading', () => {
+    const result = makeQueryResult();
+    let s = hydrated();
+    s = { ...s, ast: result.ast };
+    s = sessionReducer(s, { type: 'query/succeeded', tab: 'wowy', data: result });
+    expect(selectExportableResult(s)).toBe(result);
+    expect(selectActiveResultStale(s)).toBe(false);
+
+    // A chip edit commits a new AST; the old result stays visible until the response arrives, but is stale.
+    const edited = sessionReducer(s, { type: 'ast/committed', ast: withoutMurray, source: 'chip' });
+    expect(edited.results.wowy).toBe(result);
+    expect(selectExportableResult(edited)).toBeNull();
+    expect(selectActiveResultStale(edited)).toBe(true);
+
+    // Undo back to the matching AST while a request is loading: still stale and not exportable.
+    const loading = sessionReducer(s, { type: 'query/started' });
+    expect(selectExportableResult(loading)).toBeNull();
+    expect(selectActiveResultStale(loading)).toBe(true);
+  });
+
+  it('resultMatchesAst ignores key order, display meta and wowy id order', () => {
+    const a = makeAst({ wowy: { withIds: ['a_b', 'c_d'], withoutIds: [] } });
+    const reordered = JSON.parse(JSON.stringify({ ...a, meta: { nlQuery: 'x' } })) as typeof a;
+    reordered.wowy = { withIds: ['c_d', 'a_b'], withoutIds: [] };
+    expect(resultMatchesAst(a, reordered)).toBe(true);
+    expect(resultMatchesAst(a, makeAst({ wowy: { withIds: ['a_b'], withoutIds: [] } }))).toBe(false);
+  });
+
+  it('NL pending is tracked apart from tab loading; selectBusy covers both', () => {
+    let s = sessionReducer(hydrated(), { type: 'nl/started', query: 'q' });
+    expect(selectBusy(s)).toBe(true);
+    s = sessionReducer(s, { type: 'query/started' });
+    s = sessionReducer(s, { type: 'nl/settled' });
+    expect(s.loading).toBe(true);
+    expect(selectBusy(s)).toBe(true);
+    s = sessionReducer(s, { type: 'query/settled' });
+    expect(selectBusy(s)).toBe(false);
   });
 });

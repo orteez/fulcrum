@@ -68,7 +68,18 @@ async function request<T>(url: string, opts: RequestOptions): Promise<T> {
       `${opts.fallback} (${res.status})`;
     throw new ApiError(message, res.status, body, res.headers.get('x-request-id'));
   }
-  return (await res.json()) as T;
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    // A 200 with an HTML/empty body (captive portal, proxy error page): a clean, typed error, not a SyntaxError.
+    throw new ApiError(
+      `${opts.fallback}: the server sent an unreadable response (${res.status})`,
+      res.status,
+      text.slice(0, 200),
+      res.headers.get('x-request-id'),
+    );
+  }
 }
 
 export async function fetchMeta(sport = 'nba', signal?: AbortSignal): Promise<MetaResponse> {

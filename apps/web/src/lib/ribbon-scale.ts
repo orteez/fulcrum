@@ -83,10 +83,10 @@ export function paceToBar(pace: number, maxHeight: number): PaceBar {
 }
 
 /**
- * Confidence fade: tiny samples (a 15-second stint) are drawn faint, large samples (a whole game) solid.
- * Same function for both views; only `fullAt` (possessions for full opacity) differs.
+ * Small samples (a 15-second stint) are marked with a hatch overlay, large samples (a whole game) are
+ * drawn plain. The state is a pattern, never an opacity fade (AGENTS rule 18, ADR-0021 amendment).
+ * Same function for both views; only `fullAt` (possessions needed for a plain bar) differs.
  */
-export function possessionFade(possessions: number, fullAt: number, floor = 0.28): number {
-  if (fullAt <= 0) return 1;
-  return Math.max(floor, Math.min(1, floor + (1 - floor) * (possessions / fullAt)));
+export function isLowPossessionSample(possessions: number, fullAt: number): boolean {
+  return fullAt > 0 && possessions < fullAt;
 }

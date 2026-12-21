@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useId, useMemo, useReducer, useState } from 'react';
 import { type QueryResult, type ZoneSplitStat } from '@fulcrum/core';
 import { buildHeadline } from '../lib/headline';
 import { TOKENS } from '../lib/design-tokens';
@@ -8,9 +8,10 @@ import {
   COURT_VIEWBOX,
   courtLineShapes,
   formatZoneValue,
+  NOISE_OUTLINE_DASH,
   zoneColorScale,
-  zoneFillColor,
   zoneLabelAnchor,
+  zoneLook,
 } from '../lib/court-shared';
 import { fontUnits, labelBudget } from '../lib/viewbox-text';
 import {
@@ -23,6 +24,7 @@ import {
   type CourtMode,
 } from '../lib/zone-shift';
 import { directionGlyph } from '../lib/metric-valence';
+import { activeZoneId, INITIAL_ZONE_INTERACTION, zoneInteractionReducer } from '../lib/zone-focus';
 import { useContainerWidth } from './useContainerWidth';
 
 interface WowyDeltaCourtProps {
@@ -41,8 +43,7 @@ function sy(y: number): number {
 export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx }) => {
   const [mode, setMode] = useState<CourtMode>('freq');
   const [showDots, setShowDots] = useState(false);
-  const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
-  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+  const [interaction, interact] = useReducer(zoneInteractionReducer, INITIAL_ZONE_INTERACTION);
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const measured = useContainerWidth<HTMLDivElement>();
   const width = widthPx ?? measured.width;
@@ -61,13 +62,13 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
   const labelled = useMemo(() => pickLabelledZones(nets, labelBudget(width)), [nets, width]);
 
   const activeZone: ZoneSplitStat | undefined = useMemo(() => {
-    const id = hoveredZoneId ?? selectedZoneId;
+    const id = activeZoneId(interaction);
     if (id) {
       const found = deltaCourt.zones.find((z) => z.zoneId === id);
       if (found) return found;
     }
     return topZone;
-  }, [deltaCourt.zones, hoveredZoneId, selectedZoneId, topZone]);
+  }, [deltaCourt.zones, interaction, topZone]);
 
   const fsLabel = fontUnits(1.05, width, VIEWBOX_W);
   const fsValue = fontUnits(1.4, width, VIEWBOX_W);
@@ -75,7 +76,7 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
   const showShortLabels = width >= 480;
   const noShots = deltaCourt.totalWithShots === 0 || deltaCourt.totalWithoutShots === 0;
 
-  const selectZone = (id: string) => setSelectedZoneId(id);
+  const selectZone = (id: string) => interact({ type: 'select', zoneId: id });
   const unit = mode === 'freq' ? 'pp' : 'PPS';
 
   const zoneAria = (z: ZoneSplitStat): string => {
@@ -181,25 +182,26 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
             {/* Diverging heat zones (focusable, keyboard + touch + hover) */}
             {deltaCourt.zones.map((z) => {
               const net = netById.get(z.zoneId);
-              const hasData = zoneHasData(z);
-              const fill = hasData ? zoneFillColor(z, mode, colorScale) : 'none';
+              const look = zoneLook(z, mode, colorScale);
+              const hasData = !look.noData;
+              const fill = hasData ? look.fill : 'none';
               return (
                 <g key={z.zoneId}>
                   <path
                     d={z.path}
                     fill={fill}
-                    fillOpacity={!hasData ? 0 : (mode === 'freq' ? z.freqSignificant : z.ppsSignificant) ? 0.88 : 0.35}
-                    stroke="rgba(217, 211, 199, 0.4)"
-                    strokeWidth={0.16}
-                    strokeDasharray={hasData ? undefined : '0.8 0.6'}
+                    stroke={look.withinNoise ? TOKENS.chalk : 'rgba(217, 211, 199, 0.4)'}
+                    strokeWidth={look.withinNoise ? 0.2 : 0.16}
+                    strokeDasharray={hasData ? (look.withinNoise ? NOISE_OUTLINE_DASH : undefined) : '0.8 0.6'}
+                    data-within-noise={look.withinNoise ? 'true' : undefined}
                     className="court-zone svg-focusable"
                     role="button"
                     tabIndex={0}
                     aria-label={zoneAria(z)}
                     aria-pressed={activeZone?.zoneId === z.zoneId}
                     data-kind={net?.kind}
-                    onMouseEnter={() => setHoveredZoneId(z.zoneId)}
-                    onMouseLeave={() => setHoveredZoneId(null)}
+                    onMouseEnter={() => interact({ type: 'hover', zoneId: z.zoneId })}
+                    onMouseLeave={() => interact({ type: 'unhover' })}
                     onFocus={() => selectZone(z.zoneId)}
                     onClick={() => selectZone(z.zoneId)}
                     onPointerDown={() => selectZone(z.zoneId)}
@@ -373,6 +375,12 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
             </svg>
             Dashed ring = biggest shift
           </span>
+          <span className="legend-item">
+            <svg width="16" height="12" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="13" height="9" fill={TOKENS.zero} stroke={TOKENS.chalk} strokeWidth="1.2" strokeDasharray="1 1" />
+            </svg>
+            Grey wash + dotted outline = within noise (shift not statistically distinguishable)
+          </span>
           {deltaCourt.centroidShift && (
             <span className="legend-item tabular">
               Dashed arrow: average shot moves {deltaCourt.centroidShift.distanceFt.toFixed(1)} ft
@@ -461,7 +469,7 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
                 <th scope="row">{z.label}</th>
                 <td>{zoneHasData(z) ? `${(z.withFreq * 100).toFixed(1)}%` : '—'}</td>
                 <td>{zoneHasData(z) ? `${(z.withoutFreq * 100).toFixed(1)}%` : '—'}</td>
-                <td>{zoneHasData(z) ? formatPp(z.freqDelta) : '—'}</td>
+                <td>{zoneHasData(z) ? `${formatPp(z.freqDelta)}${z.freqSignificant ? '' : ' (within noise)'}` : '—'}</td>
                 <td>{z.withPps?.toFixed(2) ?? '—'}</td>
                 <td>{z.withoutPps?.toFixed(2) ?? '—'}</td>
                 <td>

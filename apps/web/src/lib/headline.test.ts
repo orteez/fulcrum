@@ -13,17 +13,36 @@ describe('buildHeadline', () => {
     expect(h.topZoneId).toBe('rim');
   });
 
-  it('says "within noise" when the NetRtg intervals overlap and "beyond noise" when they do not', () => {
+  it('says "within noise" / "beyond noise" from deltaHalos.netRtg.distinguishable (the same flag as the card), not from cohort band overlap', () => {
     const result = makeQueryResult();
-    const halo = result.cohortA.halos['netRtg']!;
-    result.cohortA = { ...result.cohortA, reliability: 'high', halos: { ...result.cohortA.halos, netRtg: { ...halo, ciLow: 0, ciHigh: 10 } } };
-    result.cohortB = { ...result.cohortB, reliability: 'high', halos: { ...result.cohortB.halos, netRtg: { ...result.cohortB.halos['netRtg']!, ciLow: 5, ciHigh: 12 } } };
+    result.cohortA = { ...result.cohortA, reliability: 'high' };
+    result.cohortB = { ...result.cohortB, reliability: 'high' };
+    result.reliability = 'high';
     result.lowSampleWarning = false;
+    // Cohort bands that do NOT overlap must not by themselves produce "beyond noise".
+    const haloA = result.cohortA.halos['netRtg']!;
+    const haloB = result.cohortB.halos['netRtg']!;
+    result.cohortA = { ...result.cohortA, halos: { ...result.cohortA.halos, netRtg: { ...haloA, ciLow: 0, ciHigh: 1 } } };
+    result.cohortB = { ...result.cohortB, halos: { ...result.cohortB.halos, netRtg: { ...haloB, ciLow: 20, ciHigh: 30 } } };
+
+    result.deltaHalos = { ...result.deltaHalos, netRtg: { ...result.deltaHalos.netRtg, distinguishable: false } };
     expect(buildHeadline(result)).toMatchObject({ noise: 'within_noise' });
     expect(buildHeadline(result).text).toContain('(within noise)');
 
-    result.cohortB = { ...result.cohortB, halos: { ...result.cohortB.halos, netRtg: { ...result.cohortB.halos['netRtg']!, ciLow: 20, ciHigh: 30 } } };
+    // Overlapping bands must not hide a BH-distinguishable delta either.
+    result.cohortB = { ...result.cohortB, halos: { ...result.cohortB.halos, netRtg: { ...haloB, ciLow: 0, ciHigh: 1 } } };
+    result.deltaHalos = { ...result.deltaHalos, netRtg: { ...result.deltaHalos.netRtg, distinguishable: true } };
     expect(buildHeadline(result)).toMatchObject({ noise: 'beyond_noise' });
+    expect(buildHeadline(result).text).toContain('(beyond noise)');
+  });
+
+  it('treats result.reliability = noisy as a low sample even when both cohort tiers are fine', () => {
+    const result = makeQueryResult();
+    result.cohortA = { ...result.cohortA, reliability: 'high' };
+    result.cohortB = { ...result.cohortB, reliability: 'high' };
+    result.lowSampleWarning = false;
+    result.reliability = 'noisy';
+    expect(buildHeadline(result).noise).toBe('low_sample');
   });
 
   it('flags low-sample cohorts instead of implying a finding', () => {
@@ -41,5 +60,13 @@ describe('buildHeadline', () => {
     expect(h.noise).toBe('no_data');
     expect(h.text).toContain(`No possessions match "${result.cohortA.label}"`);
     expect(h.topZoneId).toBeNull();
+  });
+
+  it('never prints a NetRtg number for a cohort that has possessions but no defensive possessions', () => {
+    const result = makeQueryResult();
+    result.cohortB = { ...result.cohortB, defPossessions: 0 };
+    const h = buildHeadline(result);
+    expect(h.noise).toBe('no_data');
+    expect(h.text).not.toContain('NetRtg +');
   });
 });

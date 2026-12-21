@@ -27,6 +27,13 @@ describe('LuckSplitCard', () => {
   it('colours hero deltas by sign (lower DefRtg is an improvement)', () => {
     const result = makeQueryResult();
     result.deltas = { ...result.deltas, netRtg: 6.2, offRtg: -1.4, defRtg: -4.8 };
+    // Hero tiles are coloured only for BH-distinguishable deltas (ADR-0019), so mark all three.
+    result.deltaHalos = {
+      ...result.deltaHalos,
+      netRtg: { ...result.deltaHalos.netRtg, distinguishable: true },
+      offRtg: { ...result.deltaHalos.offRtg, distinguishable: true },
+      defRtg: { ...result.deltaHalos.defRtg, distinguishable: true },
+    };
     const html = render(result);
     expect(html).toContain('<div class="kpi-delta pos"><span class="dir" aria-hidden="true">▲</span>+6.2</div>');
     expect(html).toContain('<div class="kpi-delta neg"><span class="dir" aria-hidden="true">▼</span>-1.4</div>');
@@ -56,7 +63,52 @@ describe('LuckSplitCard', () => {
   it('uses real cohort labels, never the Cohort A/B jargon', () => {
     const html = render();
     expect(html).not.toMatch(/Cohort [AB]/);
-    expect(html).toContain('assumed-variance 95% band');
+  });
+
+  it('words the band legend from the interval method in the data, not a hard-coded "assumed-variance"', () => {
+    const result = makeQueryResult();
+    const ids = ['netRtg', 'offRtg', 'defRtg', 'tsPct', 'efgPct', 'pace', 'threeFreq', 'rimFreq'];
+    const clustered = structuredClone(result);
+    for (const id of ids) {
+      for (const c of [clustered.cohortA, clustered.cohortB]) c.halos[id] = { ...c.halos[id]!, seMethod: 'game_cluster' };
+      (clustered.deltaHalos as never as Record<string, { seMethod: string }>)[id]!.seMethod = 'game_cluster';
+    }
+    const html = render(clustered);
+    expect(html).toContain('game-clustered 95% bands');
+    expect(html).not.toContain('assumed-variance');
+
+    const fallback = structuredClone(result);
+    for (const id of ids) {
+      for (const c of [fallback.cohortA, fallback.cohortB]) c.halos[id] = { ...c.halos[id]!, seMethod: 'constant_sigma' };
+      (fallback.deltaHalos as never as Record<string, { seMethod: string }>)[id]!.seMethod = 'constant_sigma';
+    }
+    expect(render(fallback)).toContain('assumed-variance 95% bands');
+  });
+
+  it('prints an empty cohort as n/a with no delta, glyph emphasis, interval or invented numbers', () => {
+    const result = makeQueryResult();
+    result.cohortB = { ...result.cohortB, possessions: 0, defPossessions: 0, netRtg: 0, offRtg: 0, defRtg: 0 };
+    const html = render(result);
+    expect(html).not.toContain('NaN');
+    expect(html).toContain('<div class="kpi-delta neutral noise-muted"><span class="dir" aria-hidden="true">–</span>n/a</div>');
+    const row = html.split('class="halo-row"').find((r) => r.includes('>NetRtg<'))!;
+    expect(row).toContain('n/a');
+    expect(row).toContain('halo-nodata');
+    expect(row).not.toContain('±');
+    expect(row).not.toContain('tone-pos');
+    expect(row).not.toContain('tone-neg');
+    expect(row).not.toMatch(/val-pair">[^<]*0\.0 \/ 0\.0/);
+  });
+
+  it('shows z, BH p, SE, method and the population in visible text, not only in a title', () => {
+    const result = makeQueryResult();
+    const html = render(result);
+    expect(html).toContain('class="interval-details"');
+    expect(html).toContain('<th scope="col">BH p</th>');
+    const di = result.deltaHalos.netRtg;
+    expect(html).toContain(`<td>${di.z.toFixed(2)}</td>`);
+    expect(html).toContain(`<td>${di.pAdj.toFixed(3)}</td>`);
+    expect(html).toContain(result.inference.note.replace(/"/g, '&quot;'));
   });
 
   it('never valence-colours neutral style metrics (Pace, 3PAr, Rim%)', () => {

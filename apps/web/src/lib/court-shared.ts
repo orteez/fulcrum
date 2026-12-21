@@ -64,6 +64,36 @@ export function zoneFillColor(zone: ZoneSplitStat, mode: CourtMode, scale = zone
   return v === null ? TOKENS.court : scale(v);
 }
 
+/** Share of the neutral `zero` token mixed into the diverging fill of a within-noise zone. */
+export const MUTED_ZONE_MIX = 0.6;
+/** Dotted outline that marks a within-noise zone on screen and in the export (a cue that is not colour). */
+export const NOISE_OUTLINE_DASH = '0.35 0.35';
+
+/**
+ * Within-noise zones keep their sign but wash toward the neutral token: a solid, fully-opaque colour
+ * (tested >= 3:1 on the court in design-tokens.test.ts) instead of an opacity fade (AGENTS rule 18).
+ */
+export function mutedZoneFill(fill: string): string {
+  return d3.color(d3.interpolateRgb(fill, TOKENS.zero)(MUTED_ZONE_MIX))?.formatHex() ?? TOKENS.zero;
+}
+
+export interface ZoneLook {
+  fill: string;
+  noData: boolean;
+  /** Has data but the shift is not significant for this mode: muted fill + dotted outline + "within noise" text. */
+  withinNoise: boolean;
+}
+
+/** The ONE per-zone look decision, shared by the screen court and the broadcast export. */
+export function zoneLook(zone: ZoneSplitStat, mode: CourtMode, scale = zoneColorScale(mode)): ZoneLook {
+  if (!zoneHasData(zone)) return { fill: TOKENS.court, noData: true, withinNoise: false };
+  const base = zoneFillColor(zone, mode, scale);
+  const significant = mode === 'freq' ? zone.freqSignificant : zone.ppsSignificant;
+  return significant
+    ? { fill: base, noData: false, withinNoise: false }
+    : { fill: mutedZoneFill(base), noData: false, withinNoise: true };
+}
+
 /** Where a zone's numeric label sits, in already-flipped (upright text) SVG coordinates. */
 export function zoneLabelAnchor(zone: Pick<ZoneSplitStat, 'zoneId' | 'cx' | 'cy'>): { x: number; y: number } {
   const sy = (y: number) => COURT_HEIGHT - y;

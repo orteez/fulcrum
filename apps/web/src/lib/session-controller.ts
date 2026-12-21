@@ -6,7 +6,7 @@ import type {
   QueryResult,
   StintRibbonData,
 } from '@fulcrum/core';
-import type { NlApiResponse } from '../api/client';
+import { ApiError, type NlApiResponse } from '../api/client';
 import {
   createInitialSessionState,
   planHydration,
@@ -19,6 +19,8 @@ import {
 import { createRequestGuard, type GuardedRequest, type RequestGuard } from './request-guard';
 import { readViewStateFromSearch, type ViewTab } from './url-sync';
 import { cycleChemistryTeammate } from './wowy-toggle';
+
+const requestIdOf = (err: unknown): string | null => (err instanceof ApiError ? err.requestId : null);
 
 /** The network surface the session needs; injected so the whole async flow is testable in node. */
 export interface SessionApi {
@@ -38,7 +40,10 @@ export interface SessionControllerDeps {
   /** Read lazily when metadata resolves (same moment the original `window.location.search` was read). */
   getSearch: () => string;
   sport?: string;
+  /** Guards tab queries (WOWY / chemistry / ribbons). */
   guard?: RequestGuard;
+  /** Guards NL compiles. Separate so a parse never aborts a tab query and a tab switch never aborts a parse. */
+  nlGuard?: RequestGuard;
 }
 
 export interface SessionController {
@@ -69,6 +74,7 @@ export interface SessionController {
 export function createSessionController(deps: SessionControllerDeps): SessionController {
   const { api, getSearch, sport = 'nba' } = deps;
   const guard = deps.guard ?? createRequestGuard();
+  const nlGuard = deps.nlGuard ?? createRequestGuard();
   let state = createInitialSessionState();
   const listeners = new Set<() => void>();
 
@@ -122,6 +128,8 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
         dispatch({
           type: 'query/failed',
           message: err instanceof Error ? err.message : 'Query failed',
+          tab,
+          requestId: requestIdOf(err),
         });
       }
     } finally {
@@ -136,6 +144,8 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
   }
 
   function commitAst(next: QueryAST, source: ChangeSource, nlText?: string): void {
+    // A later chip/preset/undo edit wins over an NL compile still in flight (it would overwrite the edit).
+    if (source !== 'nl') nlGuard.abort();
     dispatch(nlText === undefined
       ? { type: 'ast/committed', ast: next, source }
       : { type: 'ast/committed', ast: next, source, nlText });
@@ -143,7 +153,7 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
   }
 
   async function submitNl(query: string): Promise<void> {
-    const req = guard.begin();
+    const req = nlGuard.begin();
     dispatch({ type: 'nl/started', query });
     try {
       const compiled = await api.compileNlQuery(query, sport, req.signal);
@@ -157,6 +167,7 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
         dispatch({
           type: 'nl/failed',
           message: err instanceof Error ? err.message : 'NL compilation failed',
+          requestId: requestIdOf(err),
         });
       }
     } finally {
@@ -212,6 +223,7 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
     stepHistory(direction) {
       const before = state;
       if (dispatch({ type: 'history/step', direction }) === before) return;
+      nlGuard.abort();
       requeryActive();
     },
 
@@ -228,6 +240,9 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
 
     dismissToast: () => void dispatch({ type: 'toast/dismissed' }),
     dismissUrlNotice: () => void dispatch({ type: 'urlNotice/dismissed' }),
-    dispose: () => guard.abort(),
+    dispose: () => {
+      guard.abort();
+      nlGuard.abort();
+    },
   };
 }
