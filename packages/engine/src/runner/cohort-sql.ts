@@ -1,5 +1,5 @@
 import { getSportPlugin, type PlayerMeta, type QueryAST, type SportPlugin } from '@fulcrum/core';
-import { compileFilterNodeToSql, compileQueryAstToSql, type CompiledWowySql } from '../sql-compiler.js';
+import { compileFilterNodeToSql, compileQueryAstToSql, tenureSql, type CompiledWowySql } from '../sql-compiler.js';
 import { ratioSumsSql } from './aggregates.js';
 import { RIBBON_GAME_WINDOW } from './constants.js';
 import { shotEventsSql, sqlWordList } from './shot-sql.js';
@@ -23,8 +23,10 @@ export class CohortSqlBuilder {
     private readonly teamId: string,
     private readonly shortName: (id: string) => string,
     private readonly plugin: SportPlugin = getSportPlugin(ast.sport),
+    /** The subject's tenure games with `teamId`; `null` = all of them (ADR-0028). */
+    private readonly gameIds: readonly string[] | null = null,
   ) {
-    this.compiled = compileQueryAstToSql(ast, teamId, shortName);
+    this.compiled = compileQueryAstToSql(ast, teamId, shortName, undefined, gameIds);
   }
 
   /* ----------------------------- query endpoint ----------------------------- */
@@ -177,7 +179,7 @@ export class CohortSqlBuilder {
           SUM(CASE WHEN ${c.offenseAWhere} THEN possessions ELSE 0 END) AS ca_off_poss,
           SUM(CASE WHEN ${c.offenseAWhere} THEN points ELSE 0 END) AS ca_off_pts
         FROM stints
-        WHERE offense_team_id = '${safeTeam}'
+        WHERE offense_team_id = '${safeTeam}'${tenureSql(this.gameIds)}
         GROUP BY game_id, game_date, defense_team_id
       ),
       def_g AS (
@@ -188,7 +190,7 @@ export class CohortSqlBuilder {
           SUM(CASE WHEN ${c.defenseAWhere} THEN possessions ELSE 0 END) AS ca_def_poss,
           SUM(CASE WHEN ${c.defenseAWhere} THEN points ELSE 0 END) AS ca_def_pts
         FROM stints
-        WHERE defense_team_id = '${safeTeam}'
+        WHERE defense_team_id = '${safeTeam}'${tenureSql(this.gameIds)}
         GROUP BY game_id
       )
       SELECT o.game_id, o.game_date, o.opp_id, o.is_playoffs,
@@ -205,7 +207,7 @@ export class CohortSqlBuilder {
   gameSegments(gameId: string): string {
     const safeTeam = sqlEscape(this.teamId);
     const safeGid = sqlEscape(gameId);
-    const compiledO = compileQueryAstToSql(this.ast, this.teamId, this.shortName, 'o');
+    const compiledO = compileQueryAstToSql(this.ast, this.teamId, this.shortName, 'o', this.gameIds);
     return `
         SELECT o.stint_id, o.game_id, o.game_date, o.period, o.start_sec, o.duration_sec,
           o.offense_ids, o.possessions AS off_poss, o.points AS off_pts,
@@ -243,11 +245,13 @@ export function buildChemistrySql(
   teamId: string,
   teamPlayers: readonly PlayerMeta[],
   plugin: SportPlugin = getSportPlugin(ast.sport),
+  gameIds: readonly string[] | null = null,
 ): ChemistrySql {
   const offFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'offense')}` : '';
   const defFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'defense')}` : '';
   const evtFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'event')}` : '';
   const safeTeam = sqlEscape(teamId);
+  const tenure = tenureSql(gameIds);
 
   const nodeSelectCols = teamPlayers
     .map((p, idx) => {
@@ -294,18 +298,18 @@ export function buildChemistrySql(
         SELECT COALESCE(SUM(possessions), 0) AS base_op, COALESCE(SUM(points), 0) AS base_opt,
           ${nodeSelectCols}, ${pairCols('offense_ids', 'op', 'opt')}
         FROM stints
-        WHERE offense_team_id = '${safeTeam}'${offFilter}
+        WHERE offense_team_id = '${safeTeam}'${tenure}${offFilter}
       `,
     defense: `
         SELECT COALESCE(SUM(possessions), 0) AS base_dp, COALESCE(SUM(points), 0) AS base_dpt,
           ${nodeDefCols}, ${pairCols('defense_ids', 'dp', 'dpt')}
         FROM stints
-        WHERE defense_team_id = '${safeTeam}'${defFilter}
+        WHERE defense_team_id = '${safeTeam}'${tenure}${defFilter}
       `,
     shots: `
         SELECT actor_id, COUNT(*) AS shots
         FROM events
-        WHERE team_id = '${safeTeam}' AND ${shotEventsSql(plugin)}${evtFilter}
+        WHERE team_id = '${safeTeam}'${tenure} AND ${shotEventsSql(plugin)}${evtFilter}
         GROUP BY actor_id
       `,
     pairs,

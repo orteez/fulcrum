@@ -47,7 +47,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
   const startMs = performance.now();
   const ctx = resolveContext(deps.index, ast, deps.sport);
   const { plugin, subject, team } = ctx;
-  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName, plugin);
+  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName, plugin, ctx.gameIds);
   const compiled = sql.compiled;
 
   const [offRes, defRes, zoneRes, dotsRes, clusterRes, balanceRes, paceRes, leagueZonePps] = await Promise.all([

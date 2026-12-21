@@ -7,6 +7,7 @@ import {
   type TeamMeta,
 } from '@fulcrum/core';
 import { UnknownEntityError } from '../errors.js';
+import { TenureIndex } from './tenure.js';
 
 /** Immutable id -> entity lookups over the dataset's teams and players. */
 export class EntityIndex {
@@ -16,6 +17,7 @@ export class EntityIndex {
   constructor(
     readonly players: readonly PlayerMeta[],
     readonly teams: readonly TeamMeta[],
+    readonly tenure: TenureIndex = new TenureIndex(),
   ) {
     this.playerMap = new Map(players.map((p) => [p.id, p]));
     this.teamMap = new Map(teams.map((t) => [t.id, t]));
@@ -34,8 +36,15 @@ export class EntityIndex {
     return this.playerMap.get(id)?.shortName ?? id;
   }
 
-  roster(teamId: string): PlayerMeta[] {
-    return this.players.filter((p) => p.teamId === teamId);
+  /**
+   * Players who were on `teamId` within `gameIds` (departed ones included), plus its rostered players who
+   * have never appeared for anyone. Dataset order.
+   */
+  teammates(teamId: string, gameIds: readonly string[] | null): PlayerMeta[] {
+    const games = gameIds === null ? null : new Set(gameIds);
+    return this.players.filter((p) =>
+      this.tenure.hasAppeared(p.id) ? this.tenure.playedFor(p.id, teamId, games) : p.teamId === teamId,
+    );
   }
 }
 
@@ -45,7 +54,9 @@ export interface QueryContext {
   plugin: SportPlugin;
   subject: PlayerMeta;
   team: TeamMeta;
-  /** Subject's team roster (dataset order). */
+  /** The subject's tenure games with `team`; `null` = all of the team's games (ADR-0028). */
+  gameIds: readonly string[] | null;
+  /** Teammates during that tenure (dataset order). */
   teamPlayers: PlayerMeta[];
   shortName: (id: string) => string;
   /** Human-readable AST footnote, resolved against the full player list. */
@@ -71,16 +82,19 @@ export function resolveContext(index: EntityIndex, ast: QueryAST, datasetSport?:
   if (!subject) {
     throw new UnknownEntityError('player', ast.subjectPlayerId, `Unknown subjectPlayerId "${ast.subjectPlayerId}"`);
   }
-  const team = index.team(subject.teamId);
+  const teamId = index.tenure.analysedTeamId(subject);
+  const team = index.team(teamId);
   if (!team) {
-    throw new UnknownEntityError('team', subject.teamId, `Unknown teamId "${subject.teamId}" for player "${subject.id}"`);
+    throw new UnknownEntityError('team', teamId, `Unknown teamId "${teamId}" for player "${subject.id}"`);
   }
+  const gameIds = index.tenure.gameIds(subject, team.id);
   return {
     ast,
     plugin,
     subject,
     team,
-    teamPlayers: index.roster(team.id),
+    gameIds,
+    teamPlayers: index.teammates(team.id, gameIds),
     shortName: (id) => index.shortName(id),
     footnote: () => formatAstFootnote(ast, index.players, plugin),
   };

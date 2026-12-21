@@ -28,7 +28,7 @@ All served data was synthetic. ADR-0017 classifies Parquet files without a manif
 - Rest flags see only games present in the source; a partial season under-reports `b2b`.
 - `vs_top10_*` is in-sample: a game contributes to the rating that flags it.
 - The default shot model has no shooter talent or context, so both appear as "luck". Intervals and reliability constants in ADR-0019 were calibrated on synthetic data and have not been re-calibrated on real data.
-- A player carries one `teamId`; trades surface as `lineup_team_mismatch` warnings and the player is analysed on that one team.
+- A player carries one `teamId`; trades surface as `lineup_team_mismatch` warnings and the player is analysed on that one team. (Superseded for cohorts by ADR-0028: each team's games are restricted to the player's tenure.)
 - The whole source is held in memory and inserted row batches; very large multi-season inputs are untested.
 - Engine boot-time league baselines and the fingerprint still assume NBA zone ids.
 - Overlap below 25% is tolerated (clock rounding, and the synthetic generator's own stints overlap by up to 20%).

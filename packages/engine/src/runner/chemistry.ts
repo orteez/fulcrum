@@ -18,7 +18,7 @@ export async function computeChemistry(deps: EndpointDeps, ast: QueryAST): Promi
   const startMs = performance.now();
   const ctx = resolveContext(deps.index, ast, deps.sport);
   const { team, teamPlayers } = ctx;
-  const sql = buildChemistrySql(ast, team.id, teamPlayers, ctx.plugin);
+  const sql = buildChemistrySql(ast, team.id, teamPlayers, ctx.plugin, ctx.gameIds);
 
   const [offRes, defRes, shotsRes] = await Promise.all([
     deps.queryAll(sql.offense),
