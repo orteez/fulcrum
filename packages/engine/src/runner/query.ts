@@ -12,12 +12,14 @@ import {
   type GameClusterRow,
   type QueryAST,
   type QueryResult,
+  type SportPlugin,
   type ShotDot,
   type ZoneRawAggregate,
 } from '@fulcrum/core';
 import { metricVarsForCohort, rowToRatioSums, rowToTotals } from './aggregates.js';
 import { dateExtent, resolveContext } from './context.js';
 import { CohortSqlBuilder } from './cohort-sql.js';
+import { shotEventsSql } from './shot-sql.js';
 import type { EndpointDeps } from './types.js';
 import { num, str } from './util.js';
 
@@ -26,12 +28,12 @@ import { num, str } from './util.js';
  * scan per runner (cached), on its own governed connection like every other statement.
  */
 const leagueZonePpsCache = new WeakMap<EndpointDeps, Promise<Record<string, number>>>();
-function loadLeagueZonePps(deps: EndpointDeps): Promise<Record<string, number>> {
+function loadLeagueZonePps(deps: EndpointDeps, plugin: SportPlugin): Promise<Record<string, number>> {
   let pending = leagueZonePpsCache.get(deps);
   if (!pending) {
     pending = deps
       .queryAll(
-        `SELECT shot_zone, AVG(value) AS pps FROM events WHERE event_type IN ('shot_2', 'shot_3') GROUP BY shot_zone`,
+        `SELECT shot_zone, AVG(value) AS pps FROM events WHERE ${shotEventsSql(plugin)} GROUP BY shot_zone`,
       )
       .then((res) => Object.fromEntries(res.getRowObjects().map((r) => [str(r['shot_zone']), num(r['pps'])])));
     leagueZonePpsCache.set(deps, pending);
@@ -43,9 +45,9 @@ function loadLeagueZonePps(deps: EndpointDeps): Promise<Record<string, number>> 
 /** The WOWY split card: cohort metrics, deltas + inference, Delta Court, fingerprint. */
 export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<QueryResult> {
   const startMs = performance.now();
-  const ctx = resolveContext(deps.index, ast);
+  const ctx = resolveContext(deps.index, ast, deps.sport);
   const { plugin, subject, team } = ctx;
-  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName);
+  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName, plugin);
   const compiled = sql.compiled;
 
   const [offRes, defRes, zoneRes, dotsRes, clusterRes, balanceRes, paceRes, leagueZonePps] = await Promise.all([
@@ -56,7 +58,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     deps.queryAll(sql.gameClusters()),
     deps.queryAll(sql.balance()),
     deps.queryAll(sql.paceWindows()),
-    loadLeagueZonePps(deps),
+    loadLeagueZonePps(deps, plugin),
   ]);
 
   const offRows = offRes.getRowObjects();
@@ -76,8 +78,9 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
   let cntB = 0;
   let subjectShotsA = 0;
   let subjectShotsB = 0;
-  let rimA = 0;
-  let rimB = 0;
+  let keyA = 0;
+  let keyB = 0;
+  const keyZones = new Set(plugin.keyZone.zoneIds);
 
   for (const r of zoneRes.getRowObjects()) {
     const cohort = str(r['cohort']);
@@ -98,14 +101,14 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
       sumYA += num(r['sum_y']);
       cntA += attempts;
       subjectShotsA += subjectAttempts;
-      if (zoneId === 'rim') rimA += attempts;
+      if (keyZones.has(zoneId)) keyA += attempts;
     } else {
       zonesB.push(item);
       sumXB += num(r['sum_x']);
       sumYB += num(r['sum_y']);
       cntB += attempts;
       subjectShotsB += subjectAttempts;
-      if (zoneId === 'rim') rimB += attempts;
+      if (keyZones.has(zoneId)) keyB += attempts;
     }
   }
 
@@ -157,18 +160,22 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
   const cohortA = buildCohortMetrics({
     label: compiled.cohortALabel,
     regulationSec,
+    scoringUnit: plugin.scoringUnit,
+    sigmas: plugin.ratingSigmas,
     off: rowToTotals(offARow),
     def: rowToTotals(defARow),
-    subjectRimAttempts: rimA,
+    subjectRimAttempts: keyA,
     subjectTotalAttempts: cntA,
     variance: varianceFor(offARow, 'a', clustersA),
   });
   const cohortB = buildCohortMetrics({
     label: compiled.cohortBLabel,
     regulationSec,
+    scoringUnit: plugin.scoringUnit,
+    sigmas: plugin.ratingSigmas,
     off: rowToTotals(offBRow),
     def: rowToTotals(defBRow),
-    subjectRimAttempts: rimB,
+    subjectRimAttempts: keyB,
     subjectTotalAttempts: cntB,
     variance: varianceFor(offBRow, 'b', clustersB),
   });
@@ -183,6 +190,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     clustersA,
     clustersB,
     isOnOffSplit,
+    sigmas: plugin.ratingSigmas,
   });
   // Reliability describes the A-vs-B comparison (SE of the NetRtg delta), not one cohort's size.
   cohortA.reliability = reliability;
@@ -193,18 +201,13 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     const r = balanceRows.find((x) => str(x['cohort']) === cohort);
     return {
       possessions: num(r?.['poss']),
-      vsTop10Def: num(r?.['top10']),
-      garbageTime: num(r?.['garbage']),
-      clutch: num(r?.['clutch']),
-      playoffs: num(r?.['playoffs']),
-      b2b: num(r?.['b2b']),
-      lateGame: num(r?.['late']),
+      ...Object.fromEntries(plugin.balanceCovariates.map((d, i) => [d.id, num(r?.[`bal_${i}`])])),
       scoreDiffSum: num(r?.['sd1']),
       scoreDiffSqSum: num(r?.['sd2']),
     };
   };
-  const balance = computeBalanceDiagnostics(toBalance('a'), toBalance('b'));
-  const warnings = buildResultWarnings({ ast, inference, balance });
+  const balance = computeBalanceDiagnostics(toBalance('a'), toBalance('b'), plugin.balanceCovariates);
+  const warnings = buildResultWarnings({ ast, inference, balance, scoreStateFlags: plugin.scoreStateFlags });
 
   const varsA = metricVarsForCohort(cohortA, plugin);
   const varsB = metricVarsForCohort(cohortB, plugin);
@@ -236,7 +239,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
   const lowSampleWarning =
     cohortA.possessions < ast.minPossessions || cohortB.possessions < ast.minPossessions;
 
-  const zoneFreq = (zones: typeof deltaCourt.zones, ids: string[], cohort: 'a' | 'b') => {
+  const zoneFreq = (zones: typeof deltaCourt.zones, ids: readonly string[], cohort: 'a' | 'b') => {
     const total = cohort === 'a' ? cntA : cntB;
     if (total <= 0) return 0;
     const sum = zones
@@ -264,17 +267,16 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     efgPct: m.efgPct,
     luckOffDelta: m.luckOffDelta,
     shotShare: offFga > 0 ? subjectShots / offFga : 0,
-    rimFreq: zoneFreq(deltaCourt.zones, ['rim'], cohort),
-    paintFreq: zoneFreq(deltaCourt.zones, ['paint'], cohort),
-    midFreq: zoneFreq(deltaCourt.zones, ['mid_left', 'mid_right'], cohort),
-    corner3Freq: zoneFreq(deltaCourt.zones, ['corner_3_left', 'corner_3_right'], cohort),
-    atb3Freq: zoneFreq(deltaCourt.zones, ['atb_3'], cohort),
+    ...Object.fromEntries(
+      plugin.zoneGroups.map((g) => [g.metricId, zoneFreq(deltaCourt.zones, g.zoneIds, cohort)]),
+    ),
   });
   const fingerprint = computeOutlierFingerprint(
     fingerprintInput('a', cohortA, subjectShotsA, offAFga),
     fingerprintInput('b', cohortB, subjectShotsB, offBFga),
     [...deps.leagueBaselines],
     {
+      plugin,
       excludePlayerId: subject.id,
       // One population per metric: shot-diet shares are team shots in ON/OFF splits, subject shots otherwise.
       shotDietScope: isOnOffSplit ? 'team' : 'subject',

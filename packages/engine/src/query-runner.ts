@@ -8,7 +8,6 @@ import {
   type PlayerMeta,
   type QueryAST,
   type QueryResult,
-  type SportPlugin,
   type StintRibbonData,
   type TeamMeta,
 } from '@fulcrum/core';
@@ -20,6 +19,9 @@ import {
   type QueryCacheStats,
 } from './result-cache.js';
 import { readManifest, type DatasetManifest, type DatasetSource } from './dataset.js';
+
+/** MANIFEST.json may name the sport (`dataset.ts` passes unknown fields through); absent means the teams decide. */
+type SportManifest = DatasetManifest & { sport?: string };
 import {
   QueryGovernor,
   resolveDuckDbConfig,
@@ -83,6 +85,8 @@ export class FulcrumQueryRunner {
     leagueBaselines: PlayerLeagueBaseline[],
     private readonly teamRibbonGameIds: Map<string, Set<string>>,
     public readonly datasetInfo: DatasetInfo,
+    /** Sport of this dataset (manifest, else the teams' own). */
+    public readonly sport: string,
     cacheSize: number,
     cacheMaxBytes: number | undefined,
     governor: QueryGovernor,
@@ -91,6 +95,7 @@ export class FulcrumQueryRunner {
     this.governor = governor;
     this.index = new EntityIndex(players, teams);
     this.deps = {
+      sport,
       index: this.index,
       // Late-bound through the method so every endpoint statement funnels through one choke point.
       queryAll: (sql) => this.queryAll(sql),
@@ -123,20 +128,25 @@ export class FulcrumQueryRunner {
   ): Promise<FulcrumQueryRunner> {
     const { teams, players, stats } = await loadDataset(instance, dataDir);
 
-    // One dataset = one sport; league baselines are normalised by that sport's regulation length.
-    const baselines = new BaselineLoader(instance, datasetPlugin(teams));
-    const [leagueBaselines, teamRibbonGameIds] = await Promise.all([
-      baselines.loadPlayerBaselines(players),
-      baselines.loadRibbonGameIds(),
-    ]);
-
-    let manifest: DatasetManifest | null = null;
+    let manifest: SportManifest | null = null;
     try {
       manifest = readManifest(dataDir);
     } catch {
       manifest = null; // malformed manifest is surfaced by ensureDataset; create() stays tolerant for legacy dirs
     }
     const datasetInfo: DatasetInfo = { source: manifest?.source ?? 'external', manifest };
+
+    // One dataset = one sport: the manifest names it; external / legacy datasets carry it on their teams.
+    const sport = manifest?.sport ?? teams[0]?.sport ?? DEFAULT_SPORT_ID;
+    if (teams.some((t) => t.sport !== sport)) {
+      throw new Error(`Dataset in ${dataDir} mixes sports: teams do not all belong to the dataset's sport`);
+    }
+    // League baselines are normalised by that sport's regulation length. Unregistered sports fail boot.
+    const baselines = new BaselineLoader(instance, getSportPlugin(sport));
+    const [leagueBaselines, teamRibbonGameIds] = await Promise.all([
+      baselines.loadPlayerBaselines(players),
+      baselines.loadRibbonGameIds(),
+    ]);
 
     const cacheSize = resolveQueryCacheSize(options.cacheSize, process.env['QUERY_CACHE_SIZE']);
     return new FulcrumQueryRunner(
@@ -147,6 +157,7 @@ export class FulcrumQueryRunner {
       leagueBaselines,
       teamRibbonGameIds,
       datasetInfo,
+      sport,
       cacheSize,
       resolveQueryCacheMaxBytes(options.cacheMaxBytes, process.env['QUERY_CACHE_MAX_BYTES']),
       new QueryGovernor(options.governor),
@@ -232,14 +243,5 @@ export class FulcrumQueryRunner {
 
   close(): void {
     this.instance.closeSync();
-  }
-}
-
-/** The sport of the loaded teams (the dataset's own), falling back to the default sport module. */
-function datasetPlugin(teams: readonly TeamMeta[]): SportPlugin {
-  try {
-    return getSportPlugin(teams[0]?.sport ?? DEFAULT_SPORT_ID);
-  } catch {
-    return getSportPlugin(DEFAULT_SPORT_ID);
   }
 }

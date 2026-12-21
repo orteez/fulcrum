@@ -1,13 +1,12 @@
-import type { PlayerMeta, QueryAST } from '@fulcrum/core';
+import { getSportPlugin, type PlayerMeta, type QueryAST, type SportPlugin } from '@fulcrum/core';
 import { compileFilterNodeToSql, compileQueryAstToSql, type CompiledWowySql } from '../sql-compiler.js';
 import { ratioSumsSql } from './aggregates.js';
 import { RIBBON_GAME_WINDOW } from './constants.js';
+import { shotEventsSql, sqlWordList } from './shot-sql.js';
 import { sqlEscape } from './util.js';
 
 /** Max shot dots sampled per cohort (post-filter deterministic sample, AGENTS.md rule 4). */
 export const SHOT_DOT_LIMIT = 260;
-
-const SHOT_EVENTS = `event_type IN ('shot_2', 'shot_3')`;
 
 /**
  * Generates every cohort-shaped SQL statement for one validated AST on one subject team. The WHERE
@@ -23,13 +22,15 @@ export class CohortSqlBuilder {
     private readonly ast: QueryAST,
     private readonly teamId: string,
     private readonly shortName: (id: string) => string,
+    private readonly plugin: SportPlugin = getSportPlugin(ast.sport),
   ) {
     this.compiled = compileQueryAstToSql(ast, teamId, shortName);
   }
 
   /* ----------------------------- query endpoint ----------------------------- */
 
-  private static readonly AGG_SELECT = `
+  private aggSelect(): string {
+    return `
       COALESCE(SUM(possessions), 0) AS possessions,
       COALESCE(SUM(duration_sec), 0) AS duration_sec,
       COALESCE(SUM(points), 0) AS points,
@@ -45,10 +46,11 @@ export class CohortSqlBuilder {
       MIN(game_date) AS min_date,
       MAX(game_date) AS max_date,
       COUNT(DISTINCT game_id) AS games_cnt,
-      ${ratioSumsSql('ts', 'points', '2 * (fga + 0.44 * fta)')},
+      ${ratioSumsSql('ts', 'points', `${this.plugin.scoringUnit} * (fga + 0.44 * fta)`)},
       ${ratioSumsSql('efg', 'fgm + 0.5 * fg3m', 'fga')},
       ${ratioSumsSql('three', 'fg3a', 'fga')}
     `;
+  }
 
   /** Single-pass conditional aggregation over stints for one side (fastest DuckDB plan). */
   stintAggregates(side: 'offense' | 'defense'): string {
@@ -57,9 +59,9 @@ export class CohortSqlBuilder {
         ? [this.compiled.offenseAWhere, this.compiled.offenseBWhere]
         : [this.compiled.defenseAWhere, this.compiled.defenseBWhere];
     return `
-      SELECT 'a' AS cohort, ${CohortSqlBuilder.AGG_SELECT} FROM stints WHERE ${a}
+      SELECT 'a' AS cohort, ${this.aggSelect()} FROM stints WHERE ${a}
       UNION ALL
-      SELECT 'b' AS cohort, ${CohortSqlBuilder.AGG_SELECT} FROM stints WHERE ${b}
+      SELECT 'b' AS cohort, ${this.aggSelect()} FROM stints WHERE ${b}
     `;
   }
 
@@ -100,7 +102,7 @@ export class CohortSqlBuilder {
         SUM(x) AS sum_x,
         SUM(y) AS sum_y
       FROM events
-      WHERE (${where}) AND ${SHOT_EVENTS}
+      WHERE (${where}) AND ${shotEventsSql(this.plugin)}
       GROUP BY shot_zone`;
     return `${branch('a', this.compiled.eventAWhere)}
       UNION ALL${branch('b', this.compiled.eventBWhere)}
@@ -112,7 +114,7 @@ export class CohortSqlBuilder {
     const branch = (cohort: 'a' | 'b', where: string) => `
         SELECT '${cohort}' AS cohort, x, y, value, expected_value, shot_zone
         FROM events
-        WHERE (${where}) AND ${SHOT_EVENTS}
+        WHERE (${where}) AND ${shotEventsSql(this.plugin)}
         ORDER BY hash(event_id)
         LIMIT ${SHOT_DOT_LIMIT}`;
     return `
@@ -137,16 +139,18 @@ export class CohortSqlBuilder {
       .join(' UNION ALL ');
   }
 
-  /** Context balance of the two cohorts (offense-side stints, possession weighted). */
+  /**
+   * Context balance of the two cohorts (offense-side stints, possession weighted). Column `bal_${i}` is
+   * the i-th of the sport's `balanceCovariates`.
+   */
   balance(): string {
+    const covariates = this.plugin.balanceCovariates.map((d, i) => {
+      const hit = 'flag' in d ? `list_has(context_flags, ${sqlWordList([d.flag])})` : `period >= ${Number(d.periodAtLeast)}`;
+      return `COALESCE(SUM(CASE WHEN ${hit} THEN possessions ELSE 0 END), 0) AS bal_${i},`;
+    });
     const select = `
       COALESCE(SUM(possessions), 0) AS poss,
-      COALESCE(SUM(CASE WHEN list_has(context_flags, 'vs_top10_def') THEN possessions ELSE 0 END), 0) AS top10,
-      COALESCE(SUM(CASE WHEN list_has(context_flags, 'garbage_time') THEN possessions ELSE 0 END), 0) AS garbage,
-      COALESCE(SUM(CASE WHEN list_has(context_flags, 'clutch') THEN possessions ELSE 0 END), 0) AS clutch,
-      COALESCE(SUM(CASE WHEN list_has(context_flags, 'playoffs') THEN possessions ELSE 0 END), 0) AS playoffs,
-      COALESCE(SUM(CASE WHEN list_has(context_flags, 'b2b') THEN possessions ELSE 0 END), 0) AS b2b,
-      COALESCE(SUM(CASE WHEN period >= 4 THEN possessions ELSE 0 END), 0) AS late,
+      ${covariates.join('\n      ')}
       COALESCE(SUM(possessions * CAST(score_diff AS DOUBLE)), 0) AS sd1,
       COALESCE(SUM(possessions * CAST(score_diff AS DOUBLE) * CAST(score_diff AS DOUBLE)), 0) AS sd2
     `;
@@ -234,7 +238,12 @@ export interface ChemistrySql {
  * Single-scan conditional aggregation across every roster node and pair. Column aliases are numeric
  * (`n_${idx}_...`, `e_${idx}_...`), never entity ids (AGENTS.md rule 6).
  */
-export function buildChemistrySql(ast: QueryAST, teamId: string, teamPlayers: readonly PlayerMeta[]): ChemistrySql {
+export function buildChemistrySql(
+  ast: QueryAST,
+  teamId: string,
+  teamPlayers: readonly PlayerMeta[],
+  plugin: SportPlugin = getSportPlugin(ast.sport),
+): ChemistrySql {
   const offFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'offense')}` : '';
   const defFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'defense')}` : '';
   const evtFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'event')}` : '';
@@ -296,7 +305,7 @@ export function buildChemistrySql(ast: QueryAST, teamId: string, teamPlayers: re
     shots: `
         SELECT actor_id, COUNT(*) AS shots
         FROM events
-        WHERE team_id = '${safeTeam}' AND ${SHOT_EVENTS}${evtFilter}
+        WHERE team_id = '${safeTeam}' AND ${shotEventsSql(plugin)}${evtFilter}
         GROUP BY actor_id
       `,
     pairs,

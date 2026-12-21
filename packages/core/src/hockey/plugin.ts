@@ -166,7 +166,7 @@ export const HockeyPlugin: SportPlugin = {
   balanceCovariates: HOCKEY_BALANCE_COVARIATES,
   scoreStateFlags: ['blowout', 'late_close', 'close_game'],
   // Per-possession SDs of goals / xG (pts per 100), measured on the synthetic hockey generator.
-  ratingSigmas: { rating: 19, netRating: 27, xRating: 5, xNetRating: 7 },
+  ratingSigmas: { rating: 21, netRating: 29, xRating: 6, xNetRating: 8 },
   fuzz: {
     contextFlags: HOCKEY_CONTEXT_FLAGS.map((f) => f.id),
     scoreDiff: { spread: 6, span: 2 },

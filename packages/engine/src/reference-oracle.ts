@@ -6,6 +6,10 @@ import {
   type Stint,
 } from '@fulcrum/core';
 
+/** The oracle's OWN literals (deliberately not read from the sport plugins): shot events and key zones. */
+const ORACLE_SHOT_TYPES: ReadonlySet<string> = new Set(['shot_2', 'shot_3', 'shot']);
+const ORACLE_KEY_ZONES: ReadonlySet<string> = new Set(['rim', 'inner_slot']);
+
 function hasAll(haystack: readonly string[], needles: readonly string[]): boolean {
   return needles.every((n) => haystack.includes(n));
 }
@@ -205,7 +209,7 @@ export function evaluateQueryWithOracle(
   const isOnOffSplit = withIds.length === 0 && withoutIds.length === 0;
 
   for (const e of events) {
-    if (e.event_type !== 'shot_2' && e.event_type !== 'shot_3') continue;
+    if (!ORACLE_SHOT_TYPES.has(e.event_type)) continue;
     const parentStint = stintById.get(e.stint_id);
     const ok =
       !ast.filter ||
@@ -227,7 +231,7 @@ export function evaluateQueryWithOracle(
     if (matchAEvent) {
       zoneCountsA[e.shot_zone] = (zoneCountsA[e.shot_zone] ?? 0) + 1;
       totalA++;
-      if (e.shot_zone === 'rim') rimA++;
+      if (ORACLE_KEY_ZONES.has(e.shot_zone)) rimA++;
     }
     const matchBEvent = isOnOffSplit
       ? e.team_id === subjectTeamId && !e.offense_ids.includes(subject)
@@ -235,7 +239,7 @@ export function evaluateQueryWithOracle(
     if (matchBEvent) {
       zoneCountsB[e.shot_zone] = (zoneCountsB[e.shot_zone] ?? 0) + 1;
       totalB++;
-      if (e.shot_zone === 'rim') rimB++;
+      if (ORACLE_KEY_ZONES.has(e.shot_zone)) rimB++;
     }
   }
 
