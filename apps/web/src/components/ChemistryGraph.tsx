@@ -85,11 +85,12 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
     [],
   );
 
-  const formatSigned = (v: number, digits = 1) => `${v >= 0 ? '+' : ''}${v.toFixed(digits)}`;
+  const formatSigned = (v: number | null, digits = 1) =>
+    v === null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(digits)}`;
 
   const activeEdges = [...data.edges]
     .filter((e) => e.isSubjectEdge)
-    .sort((a, b) => b.netRtgDelta - a.netRtgDelta);
+    .sort((a, b) => (b.netRtgDelta ?? -Infinity) - (a.netRtgDelta ?? -Infinity));
 
   return (
     <div className="chemistry-grid">
@@ -133,7 +134,7 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
                   y1={s.y}
                   x2={t.x}
                   y2={t.y}
-                  stroke={edgeColor(edge.netRtgDelta)}
+                  stroke={edgeColor(edge.netRtgDelta ?? 0)}
                   strokeWidth={isHighlighted ? width + 1.5 : width}
                   strokeOpacity={opacity}
                   strokeLinecap="round"
@@ -193,7 +194,7 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
                   <text
                     y="12"
                     textAnchor="middle"
-                    fill={node.netRtg >= 0 ? '#6de0d4' : '#f79292'}
+                    fill={(node.netRtg ?? 0) >= 0 ? '#6de0d4' : '#f79292'}
                     fontSize="10"
                     fontFamily="JetBrains Mono, monospace"
                     fontWeight="500"
@@ -231,9 +232,9 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
         <div className="footnote-bar">
           <span>
             {hoveredEdge
-              ? `${layout.nodeById.get(hoveredEdge.source)?.shortName} + ${layout.nodeById.get(hoveredEdge.target)?.shortName}: ${hoveredEdge.sharedPossessions.toLocaleString()} poss • NetRtg ${formatSigned(hoveredEdge.netRtg)} (${formatSigned(hoveredEdge.netRtgDelta)} vs team)`
+              ? `${layout.nodeById.get(hoveredEdge.source)?.shortName} + ${layout.nodeById.get(hoveredEdge.target)?.shortName}: ${hoveredEdge.sharedPossessions.toLocaleString()} poss • NetRtg ${formatSigned(hoveredEdge.netRtg)} (${formatSigned(hoveredEdge.netRtgDelta)} vs team without pair${hoveredEdge.lowSample ? ', low sample' : ''})`
               : hoveredNode
-                ? `${hoveredNode.name} (${hoveredNode.position}): ${hoveredNode.possessions.toLocaleString()} poss • Off ${hoveredNode.offRtg.toFixed(1)} • Def ${hoveredNode.defRtg.toFixed(1)} • Shot Share ${(hoveredNode.shotShare * 100).toFixed(1)}%`
+                ? `${hoveredNode.name} (${hoveredNode.position}): ${hoveredNode.possessions.toLocaleString()} poss • Off ${hoveredNode.offRtg?.toFixed(1) ?? '—'} • Def ${hoveredNode.defRtg?.toFixed(1) ?? '—'} • Shot Share ${(hoveredNode.shotShare * 100).toFixed(1)}%`
                 : 'Edge thickness = shared possessions • Color = NetRtg delta vs team baseline'}
           </span>
           <span>Team Base NetRtg: {formatSigned(data.teamBaselineNetRtg)}</span>
@@ -255,7 +256,7 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
             const mateId = edge.source === data.subjectPlayerId ? edge.target : edge.source;
             const mate = data.nodes.find((n) => n.playerId === mateId);
             if (!mate) return null;
-            const pos = edge.netRtgDelta >= 0;
+            const pos = (edge.netRtgDelta ?? 0) >= 0;
             return (
               <button
                 key={mateId}
@@ -271,12 +272,12 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
                     </span>
                   </div>
                   <div className="halo-metric-hint tabular">
-                    {edge.sharedPossessions.toLocaleString()} shared poss • {(mate.shotShare * 100).toFixed(1)}% shots
+                    {edge.sharedPossessions.toLocaleString()} shared poss{edge.lowSample ? ' (low n)' : ''} • {(mate.shotShare * 100).toFixed(1)}% shots
                   </div>
                 </div>
                 <div className="halo-values">
                   <span className="val-delta" style={{ color: pos ? 'var(--pos-text)' : 'var(--neg-text)' }}>
-                    {formatSigned(edge.netRtgDelta)} Δ
+                    {formatSigned(edge.netRtgDelta)} Δ{edge.netRtgDeltaSE !== null ? ` ±${(1.96 * edge.netRtgDeltaSE).toFixed(1)}` : ''}
                   </span>
                   <span className="val-pair">
                     Net {formatSigned(edge.netRtg)}

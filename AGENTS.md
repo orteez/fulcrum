@@ -48,6 +48,20 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 10. **Self-bootstrapping monorepo scripts**
     - Keep `pnpm dev` compiling workspace library dependencies (`@fulcrum/core`, `@fulcrum/engine`) before launching apps so fresh clones start cleanly.
 
+11. **Every displayed delta carries an interval (ADR-0019)**
+    - Any A−B number shown to a user needs an SE, a 95% interval and a `distinguishable` flag in `QueryResult.deltaHalos`; the UI mutes (never hides) deltas that are "within noise".
+    - Use game-clustered SEs for ratings (fall back to constant sigma below 8 games), stint-level ratio-estimator variances plus Wilson (clamped to `[0, 1]`) for proportions, and Benjamini-Hochberg across the displayed family. Never use binomial Wald on TS%/eFG%.
+    - Gate visual emphasis (Delta Court vectors, zone colours, fingerprint extreme tiers) on a significance test or a sample floor, not on a fixed magnitude cutoff.
+
+12. **No data is not zero**
+    - A cohort with zero attempts/possessions yields `null` (PPS, DefRtg, NetRtg, deltas), rendered as neutral/dashed or "n/a" — never `0` and never an invented fallback such as `defPoss = d.possessions || offPoss`.
+    - Edges/zones with too little data are flagged (`lowSample`) and kept, not silently dropped.
+
+13. **One population per metric, labelled in data**
+    - Baseline, card and strip must read the same population; label it with `scope: 'subject' | 'team'` (`QueryResult.metricScopes`, `FingerprintMetricItem.scope`). Rim%/shot-diet is `team` in ON/OFF splits and `subject` in lineup splits; TS%/eFG%/3PAr are always `team`.
+    - Compare a unit (pair, player) to the complement (`team without it`), never to a baseline that contains it. Leave the subject out of any league baseline they are ranked against.
+    - Expected points ("luck") must not be built from the generator's true talent or include artifacts (turnovers expect 0; free throws use `fta x league prior`); filters on score state must raise a `warnings` entry.
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**
@@ -66,3 +80,10 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - When fixing a systemic bug class, add permanent cases and assertions to `packages/eval/src/run-eval.ts` so future regressions fail `pnpm check`.
 6. **Web testing without a DOM**
    - Keep `apps/web` logic in hook-free modules (`src/lib/request-guard.ts`, `url-sync.ts`, `wowy-toggle.ts`) and test it in node; render presentational components with `react-dom/server` `renderToStaticMarkup` and validate SVG output with `@xmldom/xmldom`. Build fixtures via `apps/web/src/test/fixtures.ts` (real `@fulcrum/core` transforms), and add new async/abort flows to `createRequestGuard` rather than ad-hoc refs.
+
+7. **The oracle compares raw totals**
+   - `evaluateQueryWithOracle` must stay independent of `buildCohortMetrics`: parity is asserted on `RawTeamTotals` (all 12 fields x cohort x side) against `QueryResult.rawTotals`, and the metric layer is cross-checked by a separate textbook reimplementation in tests (`oracle-helpers.ts`).
+   - Keep the seeded random-AST property test (`generateRandomAsts`) and its eval gate green when adding filter fields or cohort semantics.
+
+8. **Prove statistical claims by simulation**
+   - New intervals, tests or gates need a deterministic simulation (`packages/core/src/stats/simulations.ts`): null false-alarm rate (random split of one cohort), power, and coverage (>= 93% for 95% intervals), asserted in unit tests and in `pnpm eval`.

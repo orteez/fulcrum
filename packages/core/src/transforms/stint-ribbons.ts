@@ -10,10 +10,13 @@ export interface StintRibbonSegment {
   endSec: number;
   durationSec: number;
   possessions: number;
+  /** Real defensive possessions of the paired opposing stint (can differ from `possessions`). */
+  defPossessions: number;
   pace: number;
   offRtg: number;
-  defRtg: number;
-  netRtg: number;
+  /** Null when the paired defensive stint has zero possessions (no rating, not an invented one). */
+  defRtg: number | null;
+  netRtg: number | null;
   scoreDiff: number;
   lineupIds: string[];
   matchesCohortA: boolean;

@@ -31,7 +31,7 @@ function fmtDelta(val: number, format: HaloRowConfig['format']): string {
 }
 
 export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
-  const { cohortA, cohortB, deltas, lowSampleWarning, ast, footnote, dateRange } = result;
+  const { cohortA, cohortB, deltas, lowSampleWarning, ast, footnote, dateRange, deltaHalos, warnings } = result;
 
   const netPositive = deltas.netRtg >= 0;
   const offPositive = deltas.offRtg >= 0;
@@ -125,7 +125,7 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
     {
       id: 'rimFreq',
       label: 'Rim%',
-      hint: 'Subject rim share',
+      hint: result.metricScopes.rimFreq === 'team' ? 'Team rim share (ON/OFF)' : 'Subject rim share',
       haloA: cohortA.halos['rimFreq']!,
       haloB: cohortB.halos['rimFreq']!,
       delta: deltas.rimFreq,
@@ -255,6 +255,10 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       <div className="halo-list">
         {rows.map((r) => {
           const goodDelta = r.higherIsBetter ? r.delta >= 0 : r.delta <= 0;
+          // ADR-0019: deltas inside the noise (BH-adjusted) are muted, not hidden.
+          const di = deltaHalos[r.id as keyof typeof deltaHalos];
+          const noisy = di ? !di.distinguishable : false;
+          const ciHalf = di ? 1.96 * di.se : 0;
           const xA = toPct(r.haloA.actual, r.min, r.max);
           const loA = toPct(r.haloA.ciLow, r.min, r.max);
           const hiA = toPct(r.haloA.ciHigh, r.min, r.max);
@@ -328,9 +332,20 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
               <div className="halo-values">
                 <span
                   className="val-delta"
-                  style={{ color: goodDelta ? 'var(--pos-text)' : 'var(--neg-text)' }}
+                  style={{
+                    color: noisy ? 'var(--text-muted)' : goodDelta ? 'var(--pos-text)' : 'var(--neg-text)',
+                    opacity: noisy ? 0.7 : 1,
+                  }}
+                  title={di ? `z=${di.z.toFixed(2)}, BH-adjusted p=${di.pAdj.toFixed(3)}, SE=${di.se.toFixed(3)}` : undefined}
                 >
                   {fmtDelta(r.delta, r.format)}
+                  {di && (
+                    <small className="tabular">
+                      {' '}
+                      ±{r.format === 'percent' ? `${(ciHalf * 100).toFixed(1)}` : ciHalf.toFixed(1)}
+                      {noisy ? ' within noise' : ''}
+                    </small>
+                  )}
                 </span>
                 <span className="val-pair">
                   {fmtMetric(r.haloA.actual, r.format)} / {fmtMetric(r.haloB.actual, r.format)}
@@ -369,6 +384,14 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
           );
         })}
       </div>
+
+      {warnings.length > 0 && (
+        <ul className="warning-banner" role="status" style={{ margin: 0, paddingLeft: 18 }}>
+          {warnings.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      )}
 
       {/* Auto-generated Sample & Date Footnote */}
       <div className="footnote-bar">

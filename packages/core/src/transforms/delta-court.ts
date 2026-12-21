@@ -1,4 +1,5 @@
 import type { SportPlugin } from '../plugins/sport-plugin.js';
+import { zCritical } from '../stats/inference.js';
 
 export interface ZoneRawAggregate {
   zoneId: string;
@@ -23,20 +24,36 @@ export interface ZoneSplitStat {
   withoutFreq: number;
   /** Share delta: withFreq - withoutFreq (e.g. +0.06 means +6% of shot diet) */
   freqDelta: number;
-  withPps: number;
-  withoutPps: number;
-  ppsDelta: number;
-  withXPps: number;
-  withoutXPps: number;
-  withEfg: number;
-  withoutEfg: number;
-  withXEfg: number;
-  withoutXEfg: number;
-  /** Actual PPS minus Expected PPS in Cohort A ("shooting-luck ghost" gap) */
-  luckDeltaWith: number;
-  /** Actual PPS minus Expected PPS in Cohort B */
-  luckDeltaWithout: number;
+  /**
+   * Per-shot scoring. `null` means NO DATA (zero attempts in that cohort), never 0:
+   * a zero-attempt zone must not be painted as "scored nothing".
+   */
+  withPps: number | null;
+  withoutPps: number | null;
+  /** Raw difference of PPS; null when either cohort has no attempts. */
+  ppsDelta: number | null;
+  /** PPS difference after shrinking each cohort toward the zone's pooled PPS (prior strength `ppsShrinkK`). */
+  ppsDeltaShrunk: number | null;
+  withXPps: number | null;
+  withoutXPps: number | null;
+  withEfg: number | null;
+  withoutEfg: number | null;
+  withXEfg: number | null;
+  withoutXEfg: number | null;
+  /** Actual PPS minus Expected PPS in Cohort A ("shooting-luck ghost" gap); null with no attempts */
+  luckDeltaWith: number | null;
+  /** Actual PPS minus Expected PPS in Cohort B; null with no attempts */
+  luckDeltaWithout: number | null;
   lowSample: boolean;
+  /** Either cohort took zero shots here: nothing to compare. */
+  noData: boolean;
+  /** Two-proportion z of the shot-share change (pooled null). 0 when untested. */
+  freqZ: number;
+  /** Shot-share change survives the family-wise (Bonferroni over tested zones) z-test. */
+  freqSignificant: boolean;
+  /** z of the PPS difference (binomial make variance x shot value^2). 0 when untested. */
+  ppsZ: number;
+  ppsSignificant: boolean;
 }
 
 export interface ShiftVector {
@@ -76,17 +93,30 @@ export interface DeltaCourtData {
   totalWithShots: number;
   totalWithoutShots: number;
   shotDots: ShotDot[];
+  /** How zone emphasis / vectors were gated (ADR-0019). */
+  significance: {
+    zonesTested: number;
+    /** Per-zone two-sided level after Bonferroni over `zonesTested`. */
+    alphaPerZone: number;
+    zCrit: number;
+    minZoneAttempts: number;
+    ppsShrinkK: number;
+  };
 }
 
 /**
- * Computes greedy proportional-flow shot-diet shift vectors from zones losing share
- * (freqDelta < 0) to zones gaining share (freqDelta > 0).
+ * Computes greedy proportional-flow shot-diet shift vectors from zones losing share to zones
+ * gaining share. A vector is drawn only when at least one endpoint's share change is statistically
+ * distinguishable from noise (`freqSignificant`, family-wise controlled over the tested zones), so
+ * a random split of one cohort almost never draws arrows (ADR-0019). A significant gain is usually
+ * funded by many individually-noisy losses, hence one significant endpoint is enough.
  */
 export function computeShiftVectors(
   zones: readonly ZoneSplitStat[],
   minMagnitude = 0.018,
   maxVectors = 4,
 ): ShiftVector[] {
+  if (!zones.some((z) => z.freqSignificant)) return [];
   const sources = zones
     .filter((z) => z.freqDelta < -0.005)
     .map((z) => ({ zone: z, remaining: -z.freqDelta }))
@@ -107,7 +137,7 @@ export function computeShiftVectors(
     if (!src || !snk) break;
 
     const flow = Math.min(src.remaining, snk.remaining);
-    if (flow >= minMagnitude) {
+    if (flow >= minMagnitude && (src.zone.freqSignificant || snk.zone.freqSignificant)) {
       vectors.push({
         fromZoneId: src.zone.zoneId,
         toZoneId: snk.zone.zoneId,
@@ -129,6 +159,12 @@ export function computeShiftVectors(
   return vectors.sort((a, b) => b.magnitude - a.magnitude).slice(0, maxVectors);
 }
 
+/** Prior strength (in attempts) for shrinking per-zone PPS toward the pooled zone PPS. */
+export const PPS_SHRINK_K = 20;
+/** Zones with fewer attempts than this in either cohort are `lowSample` and never tested. */
+export const DEFAULT_MIN_ZONE_ATTEMPTS = 30;
+const FAMILY_ALPHA = 0.05;
+
 /**
  * Pure transform combining raw zone aggregates from Cohort A and Cohort B into
  * complete WOWY Delta Court geometry, deltas, shift vectors, and luck gaps.
@@ -149,7 +185,7 @@ export function computeDeltaCourtData(params: {
     centroidA,
     centroidB,
     shotDots = [],
-    minZoneAttempts = 12,
+    minZoneAttempts = DEFAULT_MIN_ZONE_ATTEMPTS,
   } = params;
 
   const mapA = new Map(cohortAZones.map((z) => [z.zoneId, z]));
@@ -157,6 +193,13 @@ export function computeDeltaCourtData(params: {
 
   const totalWithShots = cohortAZones.reduce((acc, z) => acc + z.attempts, 0);
   const totalWithoutShots = cohortBZones.reduce((acc, z) => acc + z.attempts, 0);
+
+  // Zones eligible for inference: enough shots in BOTH cohorts. Bonferroni over that family.
+  const testable = plugin.zones.filter((def) => {
+    return (mapA.get(def.id)?.attempts ?? 0) >= minZoneAttempts && (mapB.get(def.id)?.attempts ?? 0) >= minZoneAttempts;
+  }).length;
+  const alphaPerZone = FAMILY_ALPHA / Math.max(1, testable);
+  const zCrit = zCritical(alphaPerZone);
 
   const zones: ZoneSplitStat[] = plugin.zones.map((def) => {
     const a = mapA.get(def.id);
@@ -167,17 +210,37 @@ export function computeDeltaCourtData(params: {
     const withFreq = totalWithShots > 0 ? wAtt / totalWithShots : 0;
     const withoutFreq = totalWithoutShots > 0 ? woAtt / totalWithoutShots : 0;
 
-    const withPps = wAtt > 0 ? (a?.points ?? 0) / wAtt : 0;
-    const withoutPps = woAtt > 0 ? (b?.points ?? 0) / woAtt : 0;
-
-    const withXPps = wAtt > 0 ? (a?.expectedPoints ?? 0) / wAtt : 0;
-    const withoutXPps = woAtt > 0 ? (b?.expectedPoints ?? 0) / woAtt : 0;
+    const hasA = wAtt > 0;
+    const hasB = woAtt > 0;
+    const withPps = hasA ? (a?.points ?? 0) / wAtt : null;
+    const withoutPps = hasB ? (b?.points ?? 0) / woAtt : null;
+    const withXPps = hasA ? (a?.expectedPoints ?? 0) / wAtt : null;
+    const withoutXPps = hasB ? (b?.expectedPoints ?? 0) / woAtt : null;
 
     // For shot-level scoring: eFG% == PPS / 2
-    const withEfg = withPps / 2;
-    const withoutEfg = withoutPps / 2;
-    const withXEfg = withXPps / 2;
-    const withoutXEfg = withoutXPps / 2;
+    const half = (v: number | null) => (v === null ? null : v / 2);
+    const diff = (x: number | null, y: number | null) => (x === null || y === null ? null : x - y);
+
+    // Empirical-Bayes style shrinkage of each cohort's PPS toward the pooled zone PPS.
+    const pooledAtt = wAtt + woAtt;
+    const pooledPps = pooledAtt > 0 ? ((a?.points ?? 0) + (b?.points ?? 0)) / pooledAtt : 0;
+    const shrunk = (pts: number, att: number) => (pts + PPS_SHRINK_K * pooledPps) / (att + PPS_SHRINK_K);
+    const ppsDeltaShrunk =
+      hasA && hasB ? shrunk(a?.points ?? 0, wAtt) - shrunk(b?.points ?? 0, woAtt) : null;
+
+    const isTestable = wAtt >= minZoneAttempts && woAtt >= minZoneAttempts;
+    let freqZ = 0;
+    let ppsZ = 0;
+    if (isTestable && totalWithShots > 0 && totalWithoutShots > 0) {
+      const pPool = (wAtt + woAtt) / (totalWithShots + totalWithoutShots);
+      const se0 = Math.sqrt(pPool * (1 - pPool) * (1 / totalWithShots + 1 / totalWithoutShots));
+      freqZ = se0 > 0 ? (withFreq - withoutFreq) / se0 : 0;
+
+      const shotValue = def.isThree ? 3 : 2;
+      const makeP = Math.min(0.99, Math.max(0.01, pooledAtt > 0 ? pooledPps / shotValue : 0.5));
+      const sePps = shotValue * Math.sqrt(makeP * (1 - makeP) * (1 / wAtt + 1 / woAtt));
+      ppsZ = sePps > 0 && withPps !== null && withoutPps !== null ? (withPps - withoutPps) / sePps : 0;
+    }
 
     return {
       zoneId: def.id,
@@ -194,16 +257,22 @@ export function computeDeltaCourtData(params: {
       freqDelta: withFreq - withoutFreq,
       withPps,
       withoutPps,
-      ppsDelta: withPps - withoutPps,
+      ppsDelta: diff(withPps, withoutPps),
+      ppsDeltaShrunk,
       withXPps,
       withoutXPps,
-      withEfg,
-      withoutEfg,
-      withXEfg,
-      withoutXEfg,
-      luckDeltaWith: withPps - withXPps,
-      luckDeltaWithout: withoutPps - withoutXPps,
+      withEfg: half(withPps),
+      withoutEfg: half(withoutPps),
+      withXEfg: half(withXPps),
+      withoutXEfg: half(withoutXPps),
+      luckDeltaWith: diff(withPps, withXPps),
+      luckDeltaWithout: diff(withoutPps, withoutXPps),
       lowSample: wAtt < minZoneAttempts || woAtt < minZoneAttempts,
+      noData: !hasA || !hasB,
+      freqZ,
+      freqSignificant: isTestable && Math.abs(freqZ) >= zCrit,
+      ppsZ,
+      ppsSignificant: isTestable && Math.abs(ppsZ) >= zCrit,
     };
   });
 
@@ -227,5 +296,12 @@ export function computeDeltaCourtData(params: {
     totalWithShots,
     totalWithoutShots,
     shotDots: [...shotDots],
+    significance: {
+      zonesTested: testable,
+      alphaPerZone,
+      zCrit,
+      minZoneAttempts,
+      ppsShrinkK: PPS_SHRINK_K,
+    },
   };
 }

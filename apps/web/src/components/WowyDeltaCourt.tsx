@@ -141,16 +141,19 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result }) => {
             {/* Diverging heat zones */}
             {deltaCourt.zones.map((z) => {
               const metricVal = mode === 'freq' ? z.freqDelta : z.ppsDelta;
-              const fill = colorScale(metricVal);
+              // ADR-0019: only statistically distinguishable zones are emphasised; no-data zones are neutral.
+              const sig = mode === 'freq' ? z.freqSignificant : z.ppsSignificant;
+              const fill = metricVal === null || z.noData ? '#2b2a27' : colorScale(metricVal);
               const isSelected = activeZone?.zoneId === z.zoneId;
               return (
                 <g key={z.zoneId}>
                   <path
                     d={z.path}
                     fill={fill}
-                    fillOpacity={isSelected ? 0.92 : 0.78}
+                    fillOpacity={isSelected ? 0.92 : sig ? 0.78 : 0.3}
                     stroke={isSelected ? '#eef2f6' : 'rgba(217, 211, 199, 0.28)'}
                     strokeWidth={isSelected ? 0.34 : 0.16}
+                    strokeDasharray={z.noData ? '0.6 0.5' : undefined}
                     className="court-zone"
                     onMouseEnter={() => setHoveredZoneId(z.zoneId)}
                     onClick={() => setHoveredZoneId(z.zoneId)}
@@ -313,7 +316,9 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result }) => {
               const valText =
                 mode === 'freq'
                   ? formatSigned(z.freqDelta * 100, '%', 1)
-                  : formatSigned(z.ppsDelta, '', 2);
+                  : z.ppsDelta === null
+                    ? '—'
+                    : formatSigned(z.ppsDelta, '', 2);
               const ly =
                 z.zoneId === 'paint'
                   ? sy(z.cy) - 2.4
@@ -397,30 +402,32 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result }) => {
               }}
             >
               {formatSigned(activeZone.freqDelta * 100, '%', 1)} shift
+              {activeZone.freqSignificant ? '' : ' • within noise'}
             </div>
           </div>
           <div>
             <div className="inspector-cell-label">Actual PPS (A vs B)</div>
             <div className="inspector-cell-val">
-              {activeZone.withPps.toFixed(2)} vs {activeZone.withoutPps.toFixed(2)}
+              {activeZone.withPps?.toFixed(2) ?? 'no data'} vs {activeZone.withoutPps?.toFixed(2) ?? 'no data'}
             </div>
             <div
               className="tabular"
               style={{
                 fontSize: 11,
-                color: activeZone.ppsDelta >= 0 ? 'var(--pos-text)' : 'var(--neg-text)',
+                color: (activeZone.ppsDelta ?? 0) >= 0 ? 'var(--pos-text)' : 'var(--neg-text)',
               }}
             >
-              {formatSigned(activeZone.ppsDelta, '', 2)} PPS Δ
+              {activeZone.ppsDelta === null ? 'no data' : formatSigned(activeZone.ppsDelta, '', 2)} PPS Δ
+              {activeZone.ppsSignificant ? '' : ' • within noise'}
             </div>
           </div>
           <div>
             <div className="inspector-cell-label">Shooting-Luck Ghost</div>
             <div className="inspector-cell-val" style={{ color: 'var(--ghost)' }}>
-              xPPS {activeZone.withXPps.toFixed(2)}
+              xPPS {activeZone.withXPps?.toFixed(2) ?? '—'}
             </div>
             <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-              {formatSigned(activeZone.luckDeltaWith, '', 2)} vs expected
+              {activeZone.luckDeltaWith === null ? '—' : formatSigned(activeZone.luckDeltaWith, '', 2)} vs expected
             </div>
           </div>
         </div>

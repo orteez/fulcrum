@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { NBAPlugin, type SportEvent, type Stint } from '@fulcrum/core';
+import { DEFAULT_LEAGUE_FT_PCT, NBAPlugin, type SportEvent, type Stint } from '@fulcrum/core';
 import { NBA_PLAYERS, NBA_TEAMS, PLAYER_MAP, type PlayerSimProfile } from './roster-data.js';
 
 /** Deterministic Mulberry32 PRNG */
@@ -19,6 +19,38 @@ function createRng(seed: number): () => number {
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
+
+/**
+ * Expected-value ("xPts") model constants (ADR-0019). None of these consume RNG, so the generated
+ * shots, makes and points are bit-identical to earlier versions; only `expected_value` /
+ * `expected_points` changed. The model deliberately does NOT know each shooter's true talent or
+ * season luck:
+ * - league zone prior: usage x zone-weight weighted mean of every player's zone make-probability;
+ * - shooter talent enters only through empirical-Bayes-style shrinkage (`XPTS_TALENT_SHRINKAGE`);
+ * - after the season is generated, a single league-wide intercept (mean shot residual) is folded into
+ *   every shot's expected value, the way any fitted xPts model is calibrated to league totals. It is
+ *   one scalar: per-shooter, per-zone and per-context luck stay free to differ from 0 (calibration is
+ *   checked on those subgroups, not just on the total);
+ * - the clutch make-rate penalty is a known context effect shared by actual and expected;
+ * - turnovers carry 0 expected points (they score 0), and free throws use the league FT prior.
+ */
+const XPTS_TALENT_SHRINKAGE = 0.6;
+const CLUTCH_FG_PENALTY = 0.02;
+
+const LEAGUE_ZONE_PRIOR: Record<string, number> = (() => {
+  const num: Record<string, number> = {};
+  const den: Record<string, number> = {};
+  for (const p of NBA_PLAYERS) {
+    for (const [zone, w] of Object.entries(p.zoneWeights)) {
+      const weight = p.usage * w;
+      num[zone] = (num[zone] ?? 0) + weight * (p.zoneXfg[zone] ?? 0);
+      den[zone] = (den[zone] ?? 0) + weight;
+    }
+  }
+  const out: Record<string, number> = {};
+  for (const zone of Object.keys(num)) out[zone] = (num[zone] ?? 0) / (den[zone] || 1);
+  return out;
+})();
 
 function sampleWeightedZone(weights: Record<string, number>, rng: () => number): string {
   const entries = Object.entries(weights);
@@ -381,8 +413,8 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
           for (let p = 0; p < possessions; p++) {
             const roll = rng();
             if (roll < 0.125) {
+              // A turnover scores 0 and is expected to score 0 (no phantom expected points).
               tov++;
-              stintExpPts += 0.08;
               continue;
             }
             // Pick shooter weighted by usage
@@ -410,7 +442,8 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
               const makes = (rng() < ftPct ? 1 : 0) + (rng() < ftPct ? 1 : 0);
               ftm += makes;
               stintPts += makes;
-              stintExpPts += 2 * ftPct;
+              // Expected FT points use the league FT prior x actual attempts (not the shooter's true ftPct).
+              stintExpPts += 2 * DEFAULT_LEAGUE_FT_PCT;
               continue;
             }
 
@@ -421,8 +454,17 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
 
             const baseZoneXfg = mod.xfg[zoneId] ?? (isThree ? 0.36 : 0.48);
             const envAdj = (offRatingShift + defRatingShift + ctxPenalty + mod.offDelta) * 0.0022;
-            const expectedFgProb = clamp(baseZoneXfg + envAdj, 0.22, 0.80);
-            const actualFgProb = clamp(expectedFgProb + shooter.luckBias + (isClutch ? -0.02 : 0), 0.18, 0.84);
+            // True make probability (drives outcomes; unchanged so the RNG stream is identical).
+            const trueFgProb = clamp(baseZoneXfg + envAdj, 0.22, 0.80);
+            const actualFgProb = clamp(trueFgProb + shooter.luckBias + (isClutch ? -CLUTCH_FG_PENALTY : 0), 0.18, 0.84);
+            // Modelled make probability: league zone prior + shrunk shooter talent + league calibration.
+            const zonePrior = LEAGUE_ZONE_PRIOR[zoneId] ?? baseZoneXfg;
+            const talentHat = zonePrior + XPTS_TALENT_SHRINKAGE * (baseZoneXfg - zonePrior);
+            const expectedFgProb = clamp(
+              talentHat + envAdj + (isClutch ? -CLUTCH_FG_PENALTY : 0),
+              0.22,
+              0.80,
+            );
 
             const made = rng() < actualFgProb;
             const pts = made ? (isThree ? 3 : 2) : 0;
@@ -500,6 +542,15 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
         }
       }
     }
+  }
+
+  // League intercept calibration (see XPTS notes above): fold the mean shot residual into every xPts.
+  if (events.length > 0) {
+    let resid = 0;
+    for (const e of events) resid += e.value - e.expected_value;
+    const intercept = resid / events.length;
+    for (const e of events) e.expected_value = Number(Math.max(0, e.expected_value + intercept).toFixed(4));
+    for (const st of stints) st.expected_points = Number(Math.max(0, st.expected_points + intercept * st.fga).toFixed(4));
   }
 
   return { stints, events };

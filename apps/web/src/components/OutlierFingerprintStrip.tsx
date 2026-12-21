@@ -41,6 +41,7 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
           </h2>
           <p className="panel-subtitle">
             16-metric percentile strip vs {data.cohortSize}-player baseline (25th–74th muted; extremes spotlighted)
+            <span title={data.caveat}> ⓘ</span>
           </p>
         </div>
         <div className="fp-summary-badges">
@@ -84,7 +85,12 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
                     >
                       <div className="fp-cell-top">
                         <span className="fp-metric-short">{item.shortLabel}</span>
-                        <span className="fp-pct tabular">P{item.percentileA}</span>
+                        <span
+                          className="fp-pct tabular"
+                          title={`Shrunk for sampling error (raw rank P${item.percentileA}); ${item.scope}-level metric${item.suppressed ? '; extreme tier suppressed (few possessions)' : ''}. ${data.caveat}`}
+                        >
+                          P{item.shrunkPercentileA}
+                        </span>
                       </div>
                       <div className="fp-track" aria-hidden="true">
                         {/* Muted interquartile band (25..75) */}
@@ -92,13 +98,13 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
                         {/* Cohort B reference tick */}
                         <span
                           className="fp-tick-b"
-                          style={{ left: `${item.percentileB}%` }}
-                          title={`${cohortBLabel}: P${item.percentileB}`}
+                          style={{ left: `${item.shrunkPercentileB}%` }}
+                          title={`${cohortBLabel}: P${item.shrunkPercentileB}`}
                         />
                         {/* Cohort A dot */}
                         <span
                           className="fp-dot-a"
-                          style={{ left: `${item.percentileA}%` }}
+                          style={{ left: `${item.shrunkPercentileA}%` }}
                         />
                       </div>
                       <div className="fp-cell-val tabular">
@@ -118,11 +124,11 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
           <span className="tabular" style={{ color: 'var(--text-primary)' }}>
             <strong>{hovered.label}</strong> — {cohortALabel}:{' '}
             <span style={{ color: 'var(--pos-text)' }}>
-              {fmtValue(hovered.valueA, hovered.format)} (P{hovered.percentileA})
+              {fmtValue(hovered.valueA, hovered.format)} (P{hovered.shrunkPercentileA})
             </span>{' '}
             • {cohortBLabel}:{' '}
             <span style={{ color: 'var(--neg-text)' }}>
-              {fmtValue(hovered.valueB, hovered.format)} (P{hovered.percentileB})
+              {fmtValue(hovered.valueB, hovered.format)} (P{hovered.shrunkPercentileB})
             </span>
           </span>
         ) : (

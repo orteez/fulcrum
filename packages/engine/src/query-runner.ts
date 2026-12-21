@@ -1,8 +1,13 @@
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
 import {
+  addRatioSums,
   buildCohortMetrics,
+  buildResultWarnings,
+  computeBalanceDiagnostics,
   computeChemistryGraphData,
+  computeDeltaInference,
+  metricScopes,
   computeDeltaCourtData,
   computeLineupContinuityBands,
   computeOutlierFingerprint,
@@ -11,12 +16,15 @@ import {
   getSportPlugin,
   QueryASTSchema,
   type ChemistryGraphData,
+  type BalanceRawSums,
   type CustomMetricVar,
   type FingerprintMetricId,
+  type GameClusterRow,
   type PlayerLeagueBaseline,
   type PlayerMeta,
   type QueryAST,
   type QueryResult,
+  type RatioSums,
   type RawChemistryEdgeStat,
   type RawChemistryNodeStat,
   type RawTeamTotals,
@@ -91,6 +99,29 @@ function rowToTotals(row: Record<string, unknown> | undefined): RawTeamTotals {
     ftm: num(row['ftm']),
     tov: num(row['tov']),
     oreb: num(row['oreb']),
+  };
+}
+
+/** SQL for the stint-level sufficient statistics of a ratio estimator sum(y)/sum(x) (ADR-0019). */
+function ratioSumsSql(prefix: string, y: string, x: string): string {
+  const yy = `CAST(${y} AS DOUBLE)`;
+  const xx = `CAST(${x} AS DOUBLE)`;
+  return `COUNT(*) AS ${prefix}_n,
+      COALESCE(SUM(${yy}), 0) AS ${prefix}_sy,
+      COALESCE(SUM(${xx}), 0) AS ${prefix}_sx,
+      COALESCE(SUM(${yy} * ${yy}), 0) AS ${prefix}_syy,
+      COALESCE(SUM(${yy} * ${xx}), 0) AS ${prefix}_sxy,
+      COALESCE(SUM(${xx} * ${xx}), 0) AS ${prefix}_sxx`;
+}
+
+function rowToRatioSums(row: Record<string, unknown> | undefined, prefix: string): RatioSums {
+  return {
+    n: num(row?.[`${prefix}_n`]),
+    sumY: num(row?.[`${prefix}_sy`]),
+    sumX: num(row?.[`${prefix}_sx`]),
+    sumYY: num(row?.[`${prefix}_syy`]),
+    sumXY: num(row?.[`${prefix}_sxy`]),
+    sumXX: num(row?.[`${prefix}_sxx`]),
   };
 }
 
@@ -271,7 +302,7 @@ export class FulcrumQueryRunner {
     }
 
     // Pre-compute league-wide player percentile baselines once on boot (3 isolated DuckDB scans)
-    const [offBaseRes, defBaseRes, shotBaseRes] = await Promise.all([
+    const [offBaseRes, defBaseRes, shotBaseRes, teamDietRes] = await Promise.all([
       runQueryAll(
         instance,
         `
@@ -315,11 +346,29 @@ export class FulcrumQueryRunner {
         GROUP BY actor_id
       `,
       ),
+      // Team on-court shot diet per player: the comparable baseline for ON/OFF (team-scope) splits.
+      runQueryAll(
+        instance,
+        `
+        SELECT pid AS player_id,
+          COUNT(*) AS shots,
+          SUM(CASE WHEN shot_zone = 'rim' THEN 1 ELSE 0 END) AS rim,
+          SUM(CASE WHEN shot_zone = 'paint' THEN 1 ELSE 0 END) AS paint,
+          SUM(CASE WHEN shot_zone IN ('mid_left', 'mid_right') THEN 1 ELSE 0 END) AS mid,
+          SUM(CASE WHEN shot_zone IN ('corner_3_left', 'corner_3_right') THEN 1 ELSE 0 END) AS c3,
+          SUM(CASE WHEN shot_zone = 'atb_3' THEN 1 ELSE 0 END) AS atb3
+        FROM (
+          SELECT UNNEST(offense_ids) AS pid, shot_zone FROM events WHERE event_type IN ('shot_2', 'shot_3')
+        )
+        GROUP BY pid
+      `,
+      ),
     ]);
 
     const offMap = new Map(offBaseRes.getRowObjects().map((r) => [str(r['player_id']), r]));
     const defMap = new Map(defBaseRes.getRowObjects().map((r) => [str(r['player_id']), r]));
     const shotMap = new Map(shotBaseRes.getRowObjects().map((r) => [str(r['player_id']), r]));
+    const teamDietMap = new Map(teamDietRes.getRowObjects().map((r) => [str(r['player_id']), r]));
 
     const leagueBaselines: PlayerLeagueBaseline[] = players.map((p) => {
       const o = offMap.get(p.id);
@@ -344,6 +393,9 @@ export class FulcrumQueryRunner {
       const xDefRtg = defPoss > 0 ? (defXPts / defPoss) * 100 : 0;
       const tsa = fga + 0.44 * fta;
       const shots = num(s?.['shots']);
+      const t = teamDietMap.get(p.id);
+      const teamShots = num(t?.['shots']);
+      const teamShare = (k: string) => (teamShots > 0 ? num(t?.[k]) / teamShots : 0);
 
       const metrics: Record<FingerprintMetricId, number> = {
         netRtg: offRtg - defRtg,
@@ -363,7 +415,18 @@ export class FulcrumQueryRunner {
         corner3Freq: shots > 0 ? num(s?.['c3']) / shots : 0,
         atb3Freq: shots > 0 ? num(s?.['atb3']) / shots : 0,
       };
-      return { playerId: p.id, metrics };
+      return {
+        playerId: p.id,
+        metrics,
+        teamShotDiet: {
+          rimFreq: teamShare('rim'),
+          paintFreq: teamShare('paint'),
+          midFreq: teamShare('mid'),
+          corner3Freq: teamShare('c3'),
+          atb3Freq: teamShare('atb3'),
+        },
+        sample: { possessions: offPoss, fga, shots },
+      };
     });
 
     const cacheSize = resolveQueryCacheSize(options.cacheSize, process.env['QUERY_CACHE_SIZE']);
@@ -441,7 +504,11 @@ export class FulcrumQueryRunner {
       COALESCE(SUM(oreb), 0) AS oreb,
       MIN(game_date) AS min_date,
       MAX(game_date) AS max_date,
-      COUNT(DISTINCT game_id) AS games_cnt
+      COUNT(DISTINCT game_id) AS games_cnt,
+      ${ratioSumsSql('ts', 'points', '2 * (fga + 0.44 * fta)')},
+      ${ratioSumsSql('efg', 'fgm + 0.5 * fg3m', 'fga')},
+      ${ratioSumsSql('three', 'fg3a', 'fga')},
+      ${ratioSumsSql('pace', 'possessions', 'duration_sec')}
     `;
 
     // Single-pass conditional aggregation over stints (fastest DuckDB plan)
@@ -501,11 +568,41 @@ export class FulcrumQueryRunner {
       )
     `;
 
-    const [offRes, defRes, zoneRes, dotsRes] = await Promise.all([
+    // Per-game scoring totals per cohort/side: game-clustered standard errors (ADR-0019).
+    const clusterSql = (['a', 'b'] as const)
+      .flatMap((c) => [
+        `SELECT '${c}' AS cohort, 'off' AS side, game_id, SUM(points) AS pts, SUM(possessions) AS poss
+         FROM stints WHERE ${c === 'a' ? compiled.offenseAWhere : compiled.offenseBWhere} GROUP BY game_id`,
+        `SELECT '${c}' AS cohort, 'def' AS side, game_id, SUM(points) AS pts, SUM(possessions) AS poss
+         FROM stints WHERE ${c === 'a' ? compiled.defenseAWhere : compiled.defenseBWhere} GROUP BY game_id`,
+      ])
+      .join(' UNION ALL ');
+
+    // Context balance of the two cohorts (offense-side stints, possession weighted).
+    const balanceSelect = `
+      COALESCE(SUM(possessions), 0) AS poss,
+      COALESCE(SUM(CASE WHEN list_has(context_flags, 'vs_top10_def') THEN possessions ELSE 0 END), 0) AS top10,
+      COALESCE(SUM(CASE WHEN list_has(context_flags, 'garbage_time') THEN possessions ELSE 0 END), 0) AS garbage,
+      COALESCE(SUM(CASE WHEN list_has(context_flags, 'clutch') THEN possessions ELSE 0 END), 0) AS clutch,
+      COALESCE(SUM(CASE WHEN list_has(context_flags, 'playoffs') THEN possessions ELSE 0 END), 0) AS playoffs,
+      COALESCE(SUM(CASE WHEN list_has(context_flags, 'b2b') THEN possessions ELSE 0 END), 0) AS b2b,
+      COALESCE(SUM(CASE WHEN period >= 4 THEN possessions ELSE 0 END), 0) AS late,
+      COALESCE(SUM(possessions * CAST(score_diff AS DOUBLE)), 0) AS sd1,
+      COALESCE(SUM(possessions * CAST(score_diff AS DOUBLE) * CAST(score_diff AS DOUBLE)), 0) AS sd2
+    `;
+    const balanceSql = `
+      SELECT 'a' AS cohort, ${balanceSelect} FROM stints WHERE ${compiled.offenseAWhere}
+      UNION ALL
+      SELECT 'b' AS cohort, ${balanceSelect} FROM stints WHERE ${compiled.offenseBWhere}
+    `;
+
+    const [offRes, defRes, zoneRes, dotsRes, clusterRes, balanceRes] = await Promise.all([
       this.queryAll(stintOffSql),
       this.queryAll(stintDefSql),
       this.queryAll(zoneSql),
       this.queryAll(dotsSql),
+      this.queryAll(clusterSql),
+      this.queryAll(balanceSql),
     ]);
 
     const offRows = offRes.getRowObjects();
@@ -568,12 +665,38 @@ export class FulcrumQueryRunner {
       zoneId: str(r['shot_zone']),
     }));
 
+    const clusterRows: Record<'a' | 'b', Map<string, GameClusterRow>> = { a: new Map(), b: new Map() };
+    for (const r of clusterRes.getRowObjects()) {
+      const bucket = clusterRows[str(r['cohort']) === 'a' ? 'a' : 'b'];
+      const gameId = str(r['game_id']);
+      const row = bucket.get(gameId) ?? { gameId, offPts: 0, offPoss: 0, defPts: 0, defPoss: 0 };
+      if (str(r['side']) === 'off') {
+        row.offPts = num(r['pts']);
+        row.offPoss = num(r['poss']);
+      } else {
+        row.defPts = num(r['pts']);
+        row.defPoss = num(r['poss']);
+      }
+      bucket.set(gameId, row);
+    }
+    const clustersA = [...clusterRows.a.values()];
+    const clustersB = [...clusterRows.b.values()];
+
+    const varianceFor = (off: Record<string, unknown> | undefined, def: Record<string, unknown> | undefined, clusters: GameClusterRow[]) => ({
+      ts: rowToRatioSums(off, 'ts'),
+      efg: rowToRatioSums(off, 'efg'),
+      three: rowToRatioSums(off, 'three'),
+      pace: addRatioSums(rowToRatioSums(off, 'pace'), rowToRatioSums(def, 'pace')),
+      gameClusters: clusters,
+    });
+
     const cohortA = buildCohortMetrics({
       label: compiled.cohortALabel,
       off: rowToTotals(offARow),
       def: rowToTotals(defARow),
       subjectRimAttempts: rimA,
       subjectTotalAttempts: cntA,
+      variance: varianceFor(offARow, defARow, clustersA),
     });
     const cohortB = buildCohortMetrics({
       label: compiled.cohortBLabel,
@@ -581,7 +704,41 @@ export class FulcrumQueryRunner {
       def: rowToTotals(defBRow),
       subjectRimAttempts: rimB,
       subjectTotalAttempts: cntB,
+      variance: varianceFor(offBRow, defBRow, clustersB),
     });
+
+    const subjectId = ast.subjectPlayerId;
+    const isOnOffSplit =
+      ast.wowy.withIds.filter((id) => id !== subjectId).length === 0 &&
+      ast.wowy.withoutIds.filter((id) => id !== subjectId).length === 0;
+    const { deltaHalos, inference, reliability } = computeDeltaInference({
+      cohortA,
+      cohortB,
+      clustersA,
+      clustersB,
+      isOnOffSplit,
+    });
+    // Reliability describes the A-vs-B comparison (SE of the NetRtg delta), not one cohort's size.
+    cohortA.reliability = reliability;
+    cohortB.reliability = reliability;
+
+    const balanceRows = balanceRes.getRowObjects();
+    const toBalance = (cohort: 'a' | 'b'): BalanceRawSums => {
+      const r = balanceRows.find((x) => str(x['cohort']) === cohort);
+      return {
+        possessions: num(r?.['poss']),
+        vsTop10Def: num(r?.['top10']),
+        garbageTime: num(r?.['garbage']),
+        clutch: num(r?.['clutch']),
+        playoffs: num(r?.['playoffs']),
+        b2b: num(r?.['b2b']),
+        lateGame: num(r?.['late']),
+        scoreDiffSum: num(r?.['sd1']),
+        scoreDiffSqSum: num(r?.['sd2']),
+      };
+    };
+    const balance = computeBalanceDiagnostics(toBalance('a'), toBalance('b'));
+    const warnings = buildResultWarnings({ ast, inference, balance });
 
     const varsA = varsForCohort(cohortA);
     const varsB = varsForCohort(cohortB);
@@ -664,6 +821,13 @@ export class FulcrumQueryRunner {
         atb3Freq: zoneFreq(deltaCourt.zones, ['atb_3'], 'b'),
       },
       this.leagueBaselines,
+      {
+        excludePlayerId: subject.id,
+        // One population per metric: shot-diet shares are team shots in ON/OFF splits, subject shots otherwise.
+        shotDietScope: isOnOffSplit ? 'team' : 'subject',
+        sampleA: { possessions: cohortA.possessions, fga: offAFga, shots: cntA },
+        sampleB: { possessions: cohortB.possessions, fga: offBFga, shots: cntB },
+      },
     );
 
     const queryTimeMs = Number((performance.now() - startMs).toFixed(2));
@@ -674,6 +838,16 @@ export class FulcrumQueryRunner {
       team,
       cohortA,
       cohortB,
+      deltaHalos,
+      inference,
+      reliability,
+      metricScopes: metricScopes(isOnOffSplit),
+      balance,
+      rawTotals: {
+        cohortA: { off: rowToTotals(offARow), def: rowToTotals(defARow) },
+        cohortB: { off: rowToTotals(offBRow), def: rowToTotals(defBRow) },
+      },
+      warnings,
       deltas: {
         netRtg: cohortA.netRtg - cohortB.netRtg,
         xNetRtg: cohortA.xNetRtg - cohortB.xNetRtg,
@@ -819,12 +993,6 @@ export class FulcrumQueryRunner {
       defPts: num(dRow[`e_${idx}_dpt`]),
     }));
 
-    const subjStat = nodeStats.find((n) => n.playerId === subject.id);
-    const subjectBaseShotShare =
-      subjStat && subjStat.teamShotsWithPlayer > 0
-        ? subjStat.playerShots / subjStat.teamShotsWithPlayer
-        : 0;
-
     return computeChemistryGraphData({
       ast,
       team,
@@ -837,7 +1005,6 @@ export class FulcrumQueryRunner {
       },
       nodeStats,
       edgeStats,
-      subjectBaseShotShare,
       queryTimeMs: Number((performance.now() - startMs).toFixed(2)),
       footnote: formatAstFootnote(ast, this.players, plugin),
     });
@@ -985,9 +1152,11 @@ export class FulcrumQueryRunner {
         const absStart = (period - 1) * 720 + relStart;
         const absEnd = absStart + dur;
         const offPoss = num(r['off_poss']);
-        const defPoss = num(r['def_poss']) || offPoss;
+        // Real defensive possessions of the paired opposing stint (they differ from offense in ~8% of
+        // pairs); zero or missing means NO defensive rating, never an invented one.
+        const defPoss = num(r['def_poss']);
         const offRtg = offPoss > 0 ? (num(r['off_pts']) / offPoss) * 100 : 0;
-        const defRtg = defPoss > 0 ? (num(r['def_pts']) / defPoss) * 100 : 0;
+        const defRtg = defPoss > 0 ? (num(r['def_pts']) / defPoss) * 100 : null;
         const pace = dur > 0 ? offPoss * (2880 / dur) : 0;
         return {
           stintId: str(r['stint_id']),
@@ -998,10 +1167,11 @@ export class FulcrumQueryRunner {
           endSec: absEnd,
           durationSec: dur,
           possessions: offPoss,
+          defPossessions: defPoss,
           pace,
           offRtg,
           defRtg,
-          netRtg: offRtg - defRtg,
+          netRtg: defRtg === null ? null : offRtg - defRtg,
           scoreDiff: num(r['score_diff']),
           lineupIds: parseArr(r['offense_ids']),
           matchesCohortA: num(r['match_a']) > 0,
