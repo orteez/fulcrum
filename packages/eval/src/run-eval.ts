@@ -56,6 +56,7 @@ import { createServer, NBA_PRESET_QUERIES, rateLimitKey, readEdgeEnv, FixedWindo
 import { validateAdrs } from './adr-validator.js';
 import { measureLatencyP95 } from './latency.js';
 import { runIngestGate } from './gates/ingest.js';
+import { runApiContractGate } from './gates/api-contract.js';
 
 function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -958,6 +959,7 @@ async function runEval() {
     }
 
     gates.push(await runIngestGate());
+    gates.push(await runApiContractGate({ dataDir }));
 
     const report = {
       timestamp: new Date().toISOString(),

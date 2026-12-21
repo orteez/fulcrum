@@ -10,6 +10,7 @@ import { ChemistryGraph } from './components/ChemistryGraph';
 import { StintRibbons } from './components/StintRibbons';
 import { ErrorBanner } from './components/ErrorBanner';
 import { ShareButton } from './components/ShareButton';
+import { ExportMenu } from './components/ExportMenu';
 import { UndoToast } from './components/UndoToast';
 import { ViewTabs } from './components/ViewTabs';
 import { exportBroadcastPng, exportBroadcastSvg } from './components/BroadcastExport';
@@ -185,6 +186,7 @@ export const App: React.FC = () => {
               >
                 Export PNG
               </button>
+              <ExportMenu tab={activeTab} ast={ast} gameId={selectedGameId ?? undefined} disabled={!exportable} />
             </>
           )}
         </div>

@@ -5,7 +5,6 @@ import type { Writable } from 'node:stream';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
-import { z } from 'zod';
 import {
   collectFilterPlayerIds,
   compileNaturalLanguageToAst,
@@ -38,9 +37,15 @@ import {
 } from './config.js';
 import { BadRequestError, classifyError } from './errors.js';
 import { FixedWindowRateLimiter, rateLimitKey } from './rate-limit.js';
+import { NlRequestSchema } from './request-schemas.js';
+import { createExportEngine, DEFAULT_EXPORT_MAX_ROWS, registerExportRoutes } from './export.js';
+import { renderOpenApi } from './openapi.js';
+import { bearerMatches, MetricsRegistry, METRICS_ROUTE } from './metrics.js';
 
 const HEALTH_ROUTE = '/api/health';
 const NL_ROUTE = '/api/nl-to-ast';
+const EXPORT_ROUTE = '/api/export';
+const OPENAPI_ROUTE = '/api/openapi.json';
 /** Raw request bodies nested deeper than this are rejected before any schema recursion. */
 const MAX_BODY_JSON_DEPTH = 32;
 const NL_CACHE_SIZE = 256;
@@ -48,11 +53,6 @@ const NL_CACHE_SIZE = 256;
 export const DEFAULT_HEALTH_PROBE_TTL_MS = 2_000;
 
 const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-
-const NlRequestSchema = z.object({
-  query: z.string().min(1).max(300),
-  sport: z.string().max(32).default(DEFAULT_SPORT_ID),
-});
 
 export interface CreateServerOptions {
   dataDir: string;
@@ -94,15 +94,30 @@ export interface CreateServerOptions {
   healthDetail?: boolean;
   /** How long a `/api/health` DuckDB liveness result is reused (default 2000 ms; `0` disables reuse). */
   healthProbeTtlMs?: number;
+  /** Stricter per-client/min cap for /api/export (CPU + file work); same defaulting and `0` rule as `nlRateLimitPerMin`. Env: EXPORT_RATE_LIMIT_PER_MIN. */
+  exportRateLimitPerMin?: number;
+  /** Max rows in one export; larger results get HTTP 413 (default 10000). Env: EXPORT_MAX_ROWS. */
+  exportMaxRows?: number;
+  /** Serve Prometheus metrics at `/metrics` (ADR-0027). Default false. Env: METRICS_ENABLED=1. */
+  metricsEnabled?: boolean;
+  /** When set, `/metrics` requires `Authorization: Bearer <token>`. Env: METRICS_TOKEN. */
+  metricsToken?: string;
   /** Passed to `FulcrumQueryRunner.create` (governor limits, cache size, DuckDB settings). */
   runnerOptions?: FulcrumQueryRunnerOptions;
   /** Destination for log lines (tests); defaults to stdout. */
   logStream?: Writable;
 }
 
+export interface RegisteredRoute {
+  method: string;
+  url: string;
+}
+
 export interface FulcrumServerContext {
   app: FastifyInstance;
   runner: FulcrumQueryRunner;
+  /** Every route Fastify registered (method + url pattern); the OpenAPI coverage test reads it. */
+  routes: readonly RegisteredRoute[];
 }
 
 function resolveRateLimit(name: string, value: number | undefined): number {
@@ -141,6 +156,21 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
   }
   const nlRateLimitPerMin =
     nlOption > 0 ? nlOption : rateLimitPerMin > 0 ? Math.max(1, Math.floor(rateLimitPerMin / 10)) : 0;
+  const exportOption = resolveRateLimit('EXPORT_RATE_LIMIT_PER_MIN', options.exportRateLimitPerMin);
+  if (options.exportRateLimitPerMin === 0 && rateLimitPerMin > 0) {
+    throw new Error(
+      'Invalid EXPORT_RATE_LIMIT_PER_MIN 0: it would disable the /api/export limiter while RATE_LIMIT_PER_MIN is on. ' +
+        'Unset it to use a tenth of the global limit, or set a positive value.',
+    );
+  }
+  const exportRateLimitPerMin =
+    exportOption > 0 ? exportOption : rateLimitPerMin > 0 ? Math.max(1, Math.floor(rateLimitPerMin / 10)) : 0;
+  const exportMaxRows = options.exportMaxRows ?? DEFAULT_EXPORT_MAX_ROWS;
+  if (!Number.isSafeInteger(exportMaxRows) || exportMaxRows <= 0) {
+    throw new Error(`Invalid EXPORT_MAX_ROWS ${String(exportMaxRows)}; expected a positive integer`);
+  }
+  const metricsEnabled = options.metricsEnabled === true;
+  const metricsToken = options.metricsToken?.trim() || undefined;
   const bodyLimit = resolveBodyLimit(options.bodyLimitBytes);
   const healthDetailEnabled = options.healthDetail === true;
   const healthProbeTtlMs = options.healthProbeTtlMs ?? DEFAULT_HEALTH_PROBE_TTL_MS;
@@ -173,6 +203,21 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     },
   });
 
+  // Route table: feeds the bounded metrics `route` label allow-list and the OpenAPI coverage test.
+  const routes: RegisteredRoute[] = [];
+  app.addHook('onRoute', (r) => {
+    for (const method of Array.isArray(r.method) ? r.method : [r.method]) routes.push({ method, url: r.url });
+  });
+  const knownRoutes = () =>
+    new Set(routes.map((r) => r.url).filter((u) => u.startsWith('/api/') || u === METRICS_ROUTE));
+  const metrics = metricsEnabled ? new MetricsRegistry(knownRoutes) : undefined;
+  if (metrics) {
+    // Labelled by the MATCHED route (never the raw URL), so URL spellings cannot mint label values (rule 13).
+    app.addHook('onResponse', async (req, reply) => {
+      metrics.observeRequest(req.routeOptions?.url, req.method, reply.statusCode, reply.elapsedTime / 1000);
+    });
+  }
+
   // Registered first so every response (including 429/413/500) carries the id.
   app.addHook('onRequest', async (req, reply) => {
     reply.header('x-request-id', req.id);
@@ -198,7 +243,8 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
   // (ADR-0018). Only the exact health route is exempt; unmatched requests are counted too.
   const limiter = rateLimitPerMin > 0 ? new FixedWindowRateLimiter(rateLimitPerMin) : undefined;
   const nlLimiter = nlRateLimitPerMin > 0 ? new FixedWindowRateLimiter(nlRateLimitPerMin) : undefined;
-  if (limiter || nlLimiter) {
+  const exportLimiter = exportRateLimitPerMin > 0 ? new FixedWindowRateLimiter(exportRateLimitPerMin) : undefined;
+  if (limiter || nlLimiter || exportLimiter) {
     app.addHook('onRequest', async (req, reply) => {
       const route = req.routeOptions?.url;
       if (route === HEALTH_ROUTE) return;
@@ -208,6 +254,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
       const clientKey = rateLimitKey(req.ip);
       const decisions = [limiter?.check(clientKey)];
       if (route === NL_ROUTE) decisions.push(nlLimiter?.check(`nl:${clientKey}`));
+      if (route === EXPORT_ROUTE) decisions.push(exportLimiter?.check(`export:${clientKey}`));
       const blocked = decisions.find((d) => d && !d.allowed);
       if (blocked) {
         return reply
@@ -463,6 +510,48 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     return runner.executeRibbonQuery(parseAstParam(query.ast), query.gameId, { signal: clientAbortSignal(reply) });
   });
 
+  const exportEngine = createExportEngine(runner);
+  registerExportRoutes(app, {
+    runner,
+    maxRows: exportMaxRows,
+    engine: exportEngine,
+    parseAstBody,
+    parseAstParam,
+    abortSignal: clientAbortSignal,
+  });
+
+  // Built once: the document only depends on the registered schemas and whether `/metrics` exists.
+  const openApi = renderOpenApi({ metricsEnabled });
+  app.get(OPENAPI_ROUTE, async (req, reply) => {
+    reply.header('etag', openApi.etag).header('cache-control', 'public, max-age=300');
+    if (req.headers['if-none-match'] === openApi.etag) return reply.status(304).send();
+    return reply.type('application/json; charset=utf-8').send(openApi.body);
+  });
+
+  if (metrics) {
+    app.get(METRICS_ROUTE, async (req, reply) => {
+      if (metricsToken && !bearerMatches(req.headers.authorization, metricsToken)) {
+        return reply.header('www-authenticate', 'Bearer').status(401).send({ error: 'Unauthorized' });
+      }
+      const gov = runner.governorStats();
+      const cache = runner.cacheStats() as ReturnType<typeof runner.cacheStats> & { evictions?: number };
+      const manifest = dataset.manifest;
+      return reply.type('text/plain; version=0.0.4; charset=utf-8').send(
+        metrics.render({
+          governor: gov,
+          cache,
+          dataset: {
+            source: dataset.source,
+            generatorVersion: String(manifest?.generatorVersion ?? 'none'),
+            schemaVersion: String(manifest?.schemaVersion ?? 'none'),
+          },
+          rssBytes: process.memoryUsage.rss(),
+          uptimeSec: Math.round((Date.now() - bootedAt) / 1000),
+        }),
+      );
+    });
+  }
+
   if (staticDir && fs.existsSync(staticDir)) {
     const resolvedStatic = path.resolve(staticDir);
     await app.register(fastifyStatic, {
@@ -479,8 +568,9 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
   }
 
   app.addHook('onClose', async () => {
+    exportEngine.close();
     runner.close();
   });
 
-  return { app, runner };
+  return { app, runner, routes };
 }

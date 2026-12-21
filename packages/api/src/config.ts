@@ -145,6 +145,10 @@ export interface EdgeEnvOptions {
   corsOrigins?: string;
   rateLimitPerMin?: number;
   nlRateLimitPerMin?: number;
+  exportRateLimitPerMin?: number;
+  exportMaxRows?: number;
+  metricsEnabled?: boolean;
+  metricsToken?: string;
   bodyLimitBytes?: number;
   trustProxy?: TrustProxySetting;
   exposeSqlPreview?: boolean;
@@ -159,6 +163,10 @@ export function readEdgeEnv(env: Env = process.env): EdgeEnvOptions {
     rateLimitPerMin: parseNonNegativeInt('RATE_LIMIT_PER_MIN', env['RATE_LIMIT_PER_MIN']),
     // 0 would silently switch the paid-endpoint limiter off while the global one is on: reject it.
     nlRateLimitPerMin: parsePositiveInt('NL_RATE_LIMIT_PER_MIN', env['NL_RATE_LIMIT_PER_MIN']),
+    exportRateLimitPerMin: parsePositiveInt('EXPORT_RATE_LIMIT_PER_MIN', env['EXPORT_RATE_LIMIT_PER_MIN']),
+    exportMaxRows: parsePositiveInt('EXPORT_MAX_ROWS', env['EXPORT_MAX_ROWS']),
+    metricsEnabled: parseBooleanEnv('METRICS_ENABLED', env['METRICS_ENABLED']),
+    metricsToken: norm(env['METRICS_TOKEN']),
     bodyLimitBytes: parsePositiveInt('BODY_LIMIT_BYTES', env['BODY_LIMIT_BYTES'], MAX_BODY_LIMIT_BYTES),
     trustProxy: parseTrustProxy(env['TRUST_PROXY'], {
       allowAll: parseBooleanEnv('TRUST_PROXY_UNSAFE_ALLOW_ALL', env['TRUST_PROXY_UNSAFE_ALLOW_ALL']) === true,

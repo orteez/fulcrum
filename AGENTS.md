@@ -134,6 +134,10 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Any column, id or invariant a query relies on gets a check in `packages/engine/src/dataset-validate.ts` plus a mutated-copy test; expected values come from a `ShotQualityModel` that never reads the shot's own fold.
 29. **Performance and scale claims cite a measurement (ADR-0026)**
     - Any statement about latency, memory or "scales to N" in docs, ADRs or reviews must cite a number from `pnpm eval:scale` (`packages/eval/src/scale-bench.ts`, thresholds in `packages/eval/scale-thresholds.json`) with its hardware and load average; do not add scaling infrastructure (load modes, partitioning, a server engine) without a benchmark showing the bottleneck it removes.
+30. **The public contract is generated, exports are honest, metrics labels are bounded (ADR-0027)**
+    - Request schemas in `packages/api/src/openapi.ts` come from the Zod schemas the routes use (`request-schemas.ts`); result schemas are hand-maintained and must validate against real responses of every endpoint (`contract.test.ts`, `API Contract Audit` gate). A new route must appear in the spec or the coverage test fails.
+    - Every exported delta row carries `se`, `ci95Low`, `ci95High`, `distinguishable`, `noData`; no-data cohorts/deltas are empty cells or null (never `0`), scopes and warnings travel with the rows, and Parquet is written only inside `runner.runGoverned`. Export is an expensive route: strict limiter bucket and a row cap.
+    - Metrics `route` labels come from `req.routeOptions.url` intersected with the registered route set (`unmatched`/`static` otherwise); never label by raw URL, query string, id or any client text.
 
 ## Testing & Eval Discipline
 
