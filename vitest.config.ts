@@ -20,6 +20,8 @@ export default defineConfig({
   test: {
     include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.{ts,tsx}'],
     testTimeout: 30000,
-    hookTimeout: 30000,
+    // beforeAll hooks seed a full synthetic dataset (~10 s idle, 25 s+ on a loaded CI runner or when several vitest
+    // workers seed at once); a 30 s cap flaked under load. Sanity bound only, not a performance assertion.
+    hookTimeout: 120000,
   },
 });
