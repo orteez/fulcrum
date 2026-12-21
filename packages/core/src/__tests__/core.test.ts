@@ -165,7 +165,7 @@ describe('@fulcrum/core', () => {
     ]);
   });
 
-  it('passes >= 95% of GOLDEN_NL_CASES', () => {
+  it('passes EVERY golden NL case (exact; no 95% slack)', () => {
     let passed = 0;
     const failures: string[] = [];
     for (const tc of GOLDEN_NL_CASES) {
