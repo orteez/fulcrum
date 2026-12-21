@@ -284,7 +284,7 @@ async function runEval() {
     /* ---------------------------------------------------------------------- */
     /* Gate 4: API End-to-End Audit (Fastify inject)                          */
     /* ---------------------------------------------------------------------- */
-    const { app } = await createServer({ dataDir, autoSeed: false });
+    const { app } = await createServer({ dataDir, autoSeed: false, logLevel: 'silent' });
     try {
       const checks: Array<{ name: string; ok: boolean; latencyMs: number }> = [];
 
@@ -317,6 +317,15 @@ async function runEval() {
         { method: 'GET', url: `/api/query?ast=${encodeURIComponent(encodeAstToUrlParam(preset.ast))}` },
         (s, b) => s === 200 && (b as { deltaCourt: { zones: unknown[] } }).deltaCourt.zones.length === 7,
       );
+
+      // ADR-0015: client faults stay 4xx (never 5xx) and every response is correlatable.
+      await timedInject(
+        'POST /api/query unknown subject -> 400',
+        { method: 'POST', url: '/api/query', payload: { ...preset.ast, subjectPlayerId: 'nobody_here' } },
+        (s) => s === 400,
+      );
+      const rid = await app.inject({ method: 'GET', url: '/api/health' });
+      checks.push({ name: 'x-request-id header present', ok: Boolean(rid.headers['x-request-id']), latencyMs: 0 });
 
       const apiPassed = checks.filter((c) => c.ok).length;
       const maxApiMs = Math.max(...checks.map((c) => c.latencyMs));
