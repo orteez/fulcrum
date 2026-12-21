@@ -1,4 +1,6 @@
 import type { FilterNode } from '../ast/query-ast.js';
+import type { PlayerMeta } from '../schema/player.js';
+import type { NlNeedsReason, NlParseState } from './compiler.js';
 
 export interface GoldenNlCase {
   id: string;
@@ -346,3 +348,120 @@ export const GOLDEN_NL_CASES: readonly GoldenNlCase[] = [
     },
   },
 ] as const;
+
+/**
+ * Roster additions used only by transparency cases to create genuinely ambiguous bare aliases
+ * ("Murray" = Jamal or Keegan, "Brown" = Jaylen or Bruce).
+ */
+export const NL_AMBIGUITY_FIXTURE_PLAYERS: readonly PlayerMeta[] = [
+  { id: 'keegan_murray', sport: 'nba', name: 'Keegan Murray', shortName: 'K. Murray', teamId: 'sac', position: 'PF', jersey: 13, aliases: [], archetype: 'Wing' },
+  { id: 'bruce_brown', sport: 'nba', name: 'Bruce Brown', shortName: 'B. Brown', teamId: 'tor', position: 'SG', jersey: 11, aliases: [], archetype: 'Guard' },
+];
+
+export interface NlTransparencyCase {
+  id: string;
+  query: string;
+  /** Append `NL_AMBIGUITY_FIXTURE_PLAYERS` to the roster for this case. */
+  withAmbiguityFixture?: boolean;
+  expected: {
+    state: NlParseState;
+    needs?: NlNeedsReason;
+    /** Whether an executable AST must be produced. */
+    hasAst: boolean;
+    unmatched?: string[];
+    /** Substring that must appear in at least one warning. */
+    warningIncludes?: string;
+    suggestion?: { kind: 'ambiguous_alias' | 'possible_typo'; text: string; candidateIds: string[] };
+    withIds?: string[];
+    withoutIds?: string[];
+    defaultsUsed?: string[];
+  };
+}
+
+/**
+ * Cases that pin the NL transparency contract: never silently default a subject, report unrecognized
+ * words, ask on ambiguous aliases, and warn when a connector hides the WITH/W/O decision.
+ */
+export const NL_TRANSPARENCY_CASES: readonly NlTransparencyCase[] = [
+  {
+    id: 'clear_full_query',
+    query: 'Jokic with Murray without Gordon non-garbage min 120 poss',
+    expected: { state: 'clear', hasAst: true, unmatched: [], withIds: ['jamal_murray'], withoutIds: ['aaron_gordon'], defaultsUsed: [] },
+  },
+  {
+    id: 'clear_defaults_min_possessions',
+    query: 'Jokic on/off',
+    expected: { state: 'clear', hasAst: true, unmatched: [], defaultsUsed: ['minPossessions'] },
+  },
+  {
+    id: 'no_player_needs_subject',
+    query: 'clutch non-garbage splits',
+    expected: { state: 'needs_input', needs: 'needs_subject', hasAst: false, warningIncludes: 'No player name recognized' },
+  },
+  {
+    id: 'typo_subject_needs_subject_with_suggestion',
+    query: 'Gordn with Murray',
+    expected: {
+      state: 'needs_input',
+      needs: 'needs_subject',
+      hasAst: false,
+      suggestion: { kind: 'possible_typo', text: 'gordn', candidateIds: ['aaron_gordon'] },
+    },
+  },
+  {
+    id: 'typo_teammate_is_reported',
+    query: 'Jokic with Murray without Gordn',
+    expected: {
+      state: 'check_parse',
+      hasAst: true,
+      unmatched: ['gordn'],
+      warningIncludes: 'Did you mean Gordon',
+      suggestion: { kind: 'possible_typo', text: 'gordn', candidateIds: ['aaron_gordon'] },
+      withIds: ['jamal_murray'],
+      withoutIds: [],
+    },
+  },
+  {
+    id: 'unknown_word_is_reported',
+    query: 'Jokic with Murray banana',
+    expected: { state: 'check_parse', hasAst: true, unmatched: ['banana'], warningIncludes: 'Ignored "banana"' },
+  },
+  {
+    id: 'ambiguous_bare_murray',
+    query: 'Jokic with Murray',
+    withAmbiguityFixture: true,
+    expected: {
+      state: 'needs_input',
+      needs: 'ambiguous_player',
+      hasAst: false,
+      suggestion: { kind: 'ambiguous_alias', text: 'murray', candidateIds: ['jamal_murray', 'keegan_murray'] },
+    },
+  },
+  {
+    id: 'ambiguous_bare_brown_subject',
+    query: 'Brown without Tatum',
+    withAmbiguityFixture: true,
+    expected: {
+      state: 'needs_input',
+      needs: 'ambiguous_player',
+      hasAst: false,
+      suggestion: { kind: 'ambiguous_alias', text: 'brown', candidateIds: ['jaylen_brown', 'bruce_brown'] },
+    },
+  },
+  {
+    id: 'full_name_disambiguates',
+    query: 'Jokic with Jamal Murray',
+    withAmbiguityFixture: true,
+    expected: { state: 'clear', hasAst: true, withIds: ['jamal_murray'], withoutIds: [] },
+  },
+  {
+    id: 'neutral_connector_vs_warns',
+    query: 'Jokic vs Murray',
+    expected: { state: 'check_parse', hasAst: true, warningIncludes: 'does not say with or without', withIds: ['jamal_murray'] },
+  },
+  {
+    id: 'bare_adjacency_warns',
+    query: 'Jokic Murray',
+    expected: { state: 'check_parse', hasAst: true, warningIncludes: 'No with/without cue', withIds: ['jamal_murray'] },
+  },
+];

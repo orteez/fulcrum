@@ -1,130 +1,170 @@
-import React, { useMemo, useState } from 'react';
-import * as d3 from 'd3';
-import { NBA_CORNER_BREAK_Y, NBAPlugin, type QueryResult, type ZoneSplitStat } from '@fulcrum/core';
+import React, { useId, useMemo, useState } from 'react';
+import { type QueryResult, type ZoneSplitStat } from '@fulcrum/core';
+import { buildHeadline } from '../lib/headline';
+import { TOKENS } from '../lib/design-tokens';
+import {
+  COURT_LINE_STROKE,
+  COURT_LINE_WIDTH,
+  COURT_VIEWBOX,
+  courtLineShapes,
+  formatZoneValue,
+  zoneColorScale,
+  zoneFillColor,
+  zoneLabelAnchor,
+} from '../lib/court-shared';
+import { fontUnits, labelBudget } from '../lib/viewbox-text';
+import {
+  formatPp,
+  formatSignedNumber,
+  pickLabelledZones,
+  topChangedZone,
+  zoneHasData,
+  zoneNetShifts,
+  type CourtMode,
+} from '../lib/zone-shift';
+import { directionGlyph } from '../lib/metric-valence';
+import { useContainerWidth } from './useContainerWidth';
 
 interface WowyDeltaCourtProps {
   result: QueryResult;
+  /** Overrides the measured container width (CSS px); used by narrow-viewport render tests. */
+  widthPx?: number;
 }
-
-type CourtMode = 'freq' | 'pps';
 
 /** Convert NBA half-court (y: 0..47 baseline at bottom) to SVG coords (y flipped) */
 const H = 40;
+const VIEWBOX_W = 52;
 function sy(y: number): number {
   return H - y;
 }
 
-/** Transform a native SVG path string (x: -25..25, y: 0..47) into flipped SVG space using a transform group */
-function formatSigned(val: number, suffix = '', digits = 1): string {
-  const s = val >= 0 ? '+' : '';
-  return `${s}${val.toFixed(digits)}${suffix}`;
-}
-
-export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result }) => {
+export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx }) => {
   const [mode, setMode] = useState<CourtMode>('freq');
   const [showDots, setShowDots] = useState(false);
   const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
+  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
+  const measured = useContainerWidth<HTMLDivElement>();
+  const width = widthPx ?? measured.width;
 
   const { deltaCourt, cohortA, cohortB, subject } = result;
+  const labelA = cohortA.label;
+  const labelB = cohortB.label;
 
-  const colorScale = useMemo(() => {
-    const domain = mode === 'freq' ? [-0.1, 0, 0.1] : [-0.25, 0, 0.25];
-    return d3
-      .scaleLinear<string>()
-      .domain(domain)
-      .range(['#ef5b5b', '#2b2a27', '#2ec4b6'])
-      .clamp(true);
-  }, [mode]);
+  const colorScale = useMemo(() => zoneColorScale(mode), [mode]);
+  const lineShapes = useMemo(() => courtLineShapes(), []);
+
+  const headline = useMemo(() => buildHeadline(result), [result]);
+  const topZone = useMemo(() => topChangedZone(deltaCourt.zones), [deltaCourt.zones]);
+  const nets = useMemo(() => zoneNetShifts(deltaCourt.zones, mode), [deltaCourt.zones, mode]);
+  const netById = useMemo(() => new Map(nets.map((n) => [n.zoneId, n])), [nets]);
+  const labelled = useMemo(() => pickLabelledZones(nets, labelBudget(width)), [nets, width]);
 
   const activeZone: ZoneSplitStat | undefined = useMemo(() => {
-    if (hoveredZoneId) {
-      return deltaCourt.zones.find((z) => z.zoneId === hoveredZoneId);
+    const id = hoveredZoneId ?? selectedZoneId;
+    if (id) {
+      const found = deltaCourt.zones.find((z) => z.zoneId === id);
+      if (found) return found;
     }
-    // Default inspector to largest absolute shot-diet shift zone
-    return [...deltaCourt.zones].sort(
-      (a, b) => Math.abs(b.freqDelta) - Math.abs(a.freqDelta),
-    )[0];
-  }, [deltaCourt.zones, hoveredZoneId]);
+    return topZone;
+  }, [deltaCourt.zones, hoveredZoneId, selectedZoneId, topZone]);
 
-  const rimY = NBAPlugin.surface.targetY; // 4.75
-  const r3 = NBAPlugin.surface.threePtRadius ?? 23.75;
-  const cx3 = NBAPlugin.surface.cornerThreeX ?? 22;
-  const cby = NBA_CORNER_BREAK_Y;
-  const paintW = NBAPlugin.surface.paintHalfWidth ?? 8;
-  const paintL = NBAPlugin.surface.paintLength ?? 19;
+  const fsLabel = fontUnits(1.05, width, VIEWBOX_W);
+  const fsValue = fontUnits(1.4, width, VIEWBOX_W);
+  const fsCorner = fontUnits(1.05, width, VIEWBOX_W);
+  const showShortLabels = width >= 480;
+  const noShots = deltaCourt.totalWithShots === 0 || deltaCourt.totalWithoutShots === 0;
+
+  const selectZone = (id: string) => setSelectedZoneId(id);
+  const unit = mode === 'freq' ? 'pp' : 'PPS';
+
+  const zoneAria = (z: ZoneSplitStat): string => {
+    if (!zoneHasData(z)) return `${z.label}: no shots from either group.`;
+    const shift =
+      mode === 'freq'
+        ? `${formatPp(z.freqDelta)} shot share (${(z.withFreq * 100).toFixed(1)} percent versus ${(z.withoutFreq * 100).toFixed(1)} percent)`
+        : `${formatSignedNumber(z.ppsDelta)} points per shot (${z.withPps.toFixed(2)} versus ${z.withoutPps.toFixed(2)})`;
+    return `${z.label}: ${shift}, ${labelA} minus ${labelB}. ${z.withAttempts} versus ${z.withoutAttempts} shots${z.lowSample ? ', low sample' : ''}.`;
+  };
 
   return (
     <section className="panel" aria-labelledby="delta-court-title">
       <div className="panel-header">
         <div>
           <h2 id="delta-court-title" className="panel-title">
-            WOWY Delta Court — {subject.shortName}
+            Shot court — {subject.shortName}
           </h2>
           <p className="panel-subtitle">
-            Shot-diet shift vectors &amp; diverging zone heatmap ({cohortA.label} minus {cohortB.label})
+            How the shot mix changes: {labelA} minus {labelB}, in percentage points (pp) of all shots
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div className="segmented" role="group" aria-label="Delta court metric mode">
+        <div className="panel-controls">
+          <div className="segmented" role="group" aria-label="Court metric">
             <button
               id="court-mode-freq"
               type="button"
+              aria-pressed={mode === 'freq'}
               className={mode === 'freq' ? 'active' : ''}
               onClick={() => setMode('freq')}
             >
-              Δ Freq %
+              Shot share (pp)
             </button>
             <button
               id="court-mode-pps"
               type="button"
+              aria-pressed={mode === 'pps'}
               className={mode === 'pps' ? 'active' : ''}
               onClick={() => setMode('pps')}
             >
-              Δ Eff (PPS)
+              Points per shot
             </button>
           </div>
           <button
             id="court-dots-toggle"
             type="button"
+            aria-pressed={showDots}
             className={`btn ${showDots ? 'btn-primary' : ''}`}
             onClick={() => setShowDots((v) => !v)}
           >
-            {showDots ? 'Dots On' : 'Dots'}
+            {showDots ? 'Shots shown' : 'Show shots'}
           </button>
         </div>
       </div>
 
-      <div className="court-frame">
+      <p className={`headline headline-${headline.noise}`} id="court-headline">
+        {headline.text}
+      </p>
+
+      <div className="court-frame" ref={measured.ref}>
+        {noShots && (
+          <p className="court-empty" role="status">
+            {deltaCourt.totalWithShots === 0 ? labelA : labelB} has no recorded shots with these filters, so there is
+            no shot-mix comparison.
+          </p>
+        )}
         <svg
           className="court-svg"
-          viewBox="-26 -1.2 52 42.4"
-          role="img"
-          aria-label={`NBA half-court WOWY delta visualization for ${subject.name}`}
+          viewBox={COURT_VIEWBOX}
+          role="group"
+          aria-labelledby={`court-title-${uid}`}
+          aria-describedby={`court-desc-${uid}`}
         >
+          <title id={`court-title-${uid}`}>{`Half-court shot map for ${subject.name}: ${labelA} minus ${labelB}`}</title>
+          <desc id={`court-desc-${uid}`}>{headline.text}</desc>
           <defs>
             <pattern
-              id="low-sample-hatch"
-              width="1.6"
-              height="1.6"
+              id={`low-sample-hatch-${uid}`}
+              width="1.8"
+              height="1.8"
               patternUnits="userSpaceOnUse"
               patternTransform="rotate(45)"
             >
-              <line x1="0" y1="0" x2="0" y2="1.6" stroke="rgba(255,255,255,0.14)" strokeWidth="0.35" />
+              <line x1="0" y1="0" x2="0" y2="1.8" stroke={TOKENS.hatchDark} strokeWidth="0.5" />
+              <line x1="0.9" y1="0" x2="0.9" y2="1.8" stroke={TOKENS.hatchLight} strokeWidth="0.35" />
             </pattern>
             <marker
-              id="shift-arrow-head"
-              viewBox="0 0 10 10"
-              refX="7"
-              refY="5"
-              markerWidth="4.2"
-              markerHeight="4.2"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 9 5 L 0 9 z" fill="#eef2f6" />
-            </marker>
-            <marker
-              id="centroid-arrow-head"
+              id={`centroid-arrow-${uid}`}
               viewBox="0 0 10 10"
               refX="7"
               refY="5"
@@ -132,219 +172,174 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result }) => {
               markerHeight="4"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 9 5 L 0 9 z" fill="#e2a857" />
+              <path d="M 0 1 L 9 5 L 0 9 z" fill={TOKENS.textPrimary} />
             </marker>
           </defs>
 
           {/* Native coordinate group flipped vertically so y=0 baseline renders at bottom */}
           <g transform={`translate(0, ${H}) scale(1, -1)`}>
-            {/* Diverging heat zones */}
+            {/* Diverging heat zones (focusable, keyboard + touch + hover) */}
             {deltaCourt.zones.map((z) => {
-              const metricVal = mode === 'freq' ? z.freqDelta : z.ppsDelta;
-              const fill = colorScale(metricVal);
-              const isSelected = activeZone?.zoneId === z.zoneId;
+              const net = netById.get(z.zoneId);
+              const hasData = zoneHasData(z);
+              const fill = hasData ? zoneFillColor(z, mode, colorScale) : 'none';
               return (
                 <g key={z.zoneId}>
                   <path
                     d={z.path}
                     fill={fill}
-                    fillOpacity={isSelected ? 0.92 : 0.78}
-                    stroke={isSelected ? '#eef2f6' : 'rgba(217, 211, 199, 0.28)'}
-                    strokeWidth={isSelected ? 0.34 : 0.16}
-                    className="court-zone"
+                    fillOpacity={hasData ? 0.88 : 0}
+                    stroke="rgba(217, 211, 199, 0.4)"
+                    strokeWidth={0.16}
+                    strokeDasharray={hasData ? undefined : '0.8 0.6'}
+                    className="court-zone svg-focusable"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={zoneAria(z)}
+                    aria-pressed={activeZone?.zoneId === z.zoneId}
+                    data-kind={net?.kind}
                     onMouseEnter={() => setHoveredZoneId(z.zoneId)}
-                    onClick={() => setHoveredZoneId(z.zoneId)}
+                    onMouseLeave={() => setHoveredZoneId(null)}
+                    onFocus={() => selectZone(z.zoneId)}
+                    onClick={() => selectZone(z.zoneId)}
+                    onPointerDown={() => selectZone(z.zoneId)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        selectZone(z.zoneId);
+                      }
+                    }}
                   />
-                  {z.lowSample && (
-                    <path
-                      d={z.path}
-                      fill="url(#low-sample-hatch)"
-                      pointerEvents="none"
-                    />
+                  {z.lowSample && hasData && (
+                    <path d={z.path} fill={`url(#low-sample-hatch-${uid})`} pointerEvents="none" />
                   )}
                 </g>
               );
             })}
 
-            {/* Optional sampled shot dots */}
-            {showDots &&
-              deltaCourt.shotDots.map((dot, idx) => (
-                <circle
-                  key={idx}
-                  cx={dot.x}
-                  cy={dot.y}
-                  r={dot.made ? 0.42 : 0.34}
-                  fill={dot.cohort === 'a' ? '#2ec4b6' : '#ef5b5b'}
-                  fillOpacity={dot.made ? 0.78 : 0.28}
-                  stroke={dot.made ? '#eef2f6' : 'none'}
-                  strokeWidth={dot.made ? 0.08 : 0}
-                  pointerEvents="none"
-                />
-              ))}
+            {/* Largest-shift outline (dashed chalk ring) */}
+            {topZone && (
+              <path
+                d={topZone.path}
+                fill="none"
+                stroke={TOKENS.chalk}
+                strokeWidth="0.34"
+                strokeDasharray="1.2 0.8"
+                pointerEvents="none"
+                data-role="top-zone-outline"
+              />
+            )}
 
-            {/* Hardwood / Chalk NBA Court Lines */}
-            <g fill="none" stroke="rgba(217, 211, 199, 0.78)" strokeWidth="0.22" pointerEvents="none">
-              <rect x="-25" y="0" width="50" height="40" strokeOpacity="0.45" />
-              {/* Paint */}
-              <rect x={-paintW} y="0" width={paintW * 2} height={paintL} />
-              <line x1="-6" y1="0" x2="-6" y2={paintL} strokeOpacity="0.3" />
-              <line x1="6" y1="0" x2="6" y2={paintL} strokeOpacity="0.3" />
-              {/* Free throw circle */}
-              <path d={`M -6 ${paintL} A 6 6 0 0 0 6 ${paintL}`} />
-              <path d={`M -6 ${paintL} A 6 6 0 0 1 6 ${paintL}`} strokeDasharray="0.9 0.9" strokeOpacity="0.45" />
-              {/* Restricted area */}
-              <path d={`M -4 ${rimY} A 4 4 0 0 0 4 ${rimY}`} />
-              {/* 3-point arc + corners */}
-              <line x1={-cx3} y1="0" x2={-cx3} y2={cby} />
-              <line x1={cx3} y1="0" x2={cx3} y2={cby} />
-              <path d={`M ${-cx3} ${cby} A ${r3} ${r3} 0 0 0 ${cx3} ${cby}`} />
-              {/* Backboard & Rim */}
-              <line x1="-3" y1="4" x2="3" y2="4" strokeWidth="0.34" />
-              <circle cx="0" cy={rimY} r="0.75" stroke="#e2a857" strokeWidth="0.28" />
+            {/* Selected zone: double ring (dark under white) so it is unmistakable, not a 0.78->0.92 fade */}
+            {activeZone && (
+              <g pointerEvents="none" data-role="selected-zone-ring">
+                <path d={activeZone.path} fill="none" stroke={TOKENS.canvas} strokeWidth="1.1" strokeLinejoin="round" />
+                <path d={activeZone.path} fill="none" stroke={TOKENS.focus} strokeWidth="0.55" strokeLinejoin="round" />
+              </g>
+            )}
+
+            {/* Optional sampled shot dots: circle = cohort A, square = cohort B (shape + colour) */}
+            {showDots &&
+              deltaCourt.shotDots.map((dot, idx) =>
+                dot.cohort === 'a' ? (
+                  <circle
+                    key={idx}
+                    cx={dot.x}
+                    cy={dot.y}
+                    r={dot.made ? 0.46 : 0.38}
+                    fill={dot.made ? TOKENS.cohortA : 'none'}
+                    stroke={TOKENS.cohortA}
+                    strokeWidth="0.16"
+                    pointerEvents="none"
+                  />
+                ) : (
+                  <rect
+                    key={idx}
+                    x={dot.x - (dot.made ? 0.42 : 0.34)}
+                    y={dot.y - (dot.made ? 0.42 : 0.34)}
+                    width={dot.made ? 0.84 : 0.68}
+                    height={dot.made ? 0.84 : 0.68}
+                    fill={dot.made ? TOKENS.cohortB : 'none'}
+                    stroke={TOKENS.cohortB}
+                    strokeWidth="0.16"
+                    pointerEvents="none"
+                  />
+                ),
+              )}
+
+            {/* Chalk court lines from the shared geometry (same shapes as the broadcast export) */}
+            <g fill="none" stroke={COURT_LINE_STROKE} strokeWidth={COURT_LINE_WIDTH} pointerEvents="none">
+              {lineShapes.map((shape, i) => React.createElement(shape.tag, { key: i, ...shape.attrs }))}
             </g>
           </g>
 
-          {/* Directional Shot-Diet Shift Vectors (drawn in unflipped SVG coords for upright labels) */}
-          <g pointerEvents="none">
-            {deltaCourt.shiftVectors.map((vec) => {
-              const rawX1 = vec.fromX;
-              const rawY1 = sy(vec.fromY);
-              const rawX2 = vec.toX;
-              const rawY2 = sy(vec.toY);
-              const rawDx = rawX2 - rawX1;
-              const rawDy = rawY2 - rawY1;
-              const rawLen = Math.hypot(rawDx, rawDy) || 1;
-              const ux = rawDx / rawLen;
-              const uy = rawDy / rawLen;
-              const trimStart = Math.min(3.0, rawLen * 0.16);
-              const trimEnd = Math.min(3.6, rawLen * 0.2);
-              const x1 = rawX1 + ux * trimStart;
-              const y1 = rawY1 + uy * trimStart;
-              const x2 = rawX2 - ux * trimEnd;
-              const y2 = rawY2 - uy * trimEnd;
-              const mx = (x1 + x2) / 2;
-              const my = (y1 + y2) / 2;
-              const dx = x2 - x1;
-              const dy = y2 - y1;
-              const len = Math.hypot(dx, dy) || 1;
-              // Perpendicular curve offset so opposing arrows never collide
-              const bend = Math.min(3.6, len * 0.18);
-              const cx = mx + (-dy / len) * bend;
-              const cy = my + (dx / len) * bend;
-              const strokeW = 0.2 + Math.min(0.6, vec.magnitude * 4.8);
-              const d = `M ${x1.toFixed(2)} ${y1.toFixed(2)} Q ${cx.toFixed(2)} ${cy.toFixed(2)} ${x2.toFixed(2)} ${y2.toFixed(2)}`;
-              return (
-                <g key={`${vec.fromZoneId}->${vec.toZoneId}`}>
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke="rgba(12, 15, 20, 0.72)"
-                    strokeWidth={strokeW + 0.34}
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke="#eef2f6"
-                    strokeWidth={strokeW}
-                    strokeLinecap="round"
-                    markerEnd="url(#shift-arrow-head)"
-                    opacity="0.92"
-                  />
-                  <rect
-                    x={cx - 2.3}
-                    y={cy - 1.1}
-                    width="4.6"
-                    height="2.1"
-                    rx="0.55"
-                    fill="rgba(12, 15, 20, 0.88)"
-                    stroke="rgba(255,255,255,0.22)"
-                    strokeWidth="0.12"
-                  />
-                  <text
-                    x={cx}
-                    y={cy + 0.38}
-                    textAnchor="middle"
-                    fill="#eef2f6"
-                    fontSize="1.15"
-                    fontFamily="JetBrains Mono, monospace"
-                    fontWeight="600"
-                  >
-                    {vec.label}
-                  </text>
-                </g>
-              );
-            })}
+          {/* Single centroid shift annotation (neutral, dashed) */}
+          {deltaCourt.centroidShift && deltaCourt.centroidShift.distanceFt >= 0.4 && (
+            <g pointerEvents="none" data-role="centroid-shift">
+              <line
+                x1={deltaCourt.centroidShift.fromX}
+                y1={sy(deltaCourt.centroidShift.fromY)}
+                x2={deltaCourt.centroidShift.toX}
+                y2={sy(deltaCourt.centroidShift.toY)}
+                stroke={TOKENS.textPrimary}
+                strokeWidth="0.3"
+                strokeDasharray="0.8 0.55"
+                markerEnd={`url(#centroid-arrow-${uid})`}
+              />
+              <circle
+                cx={deltaCourt.centroidShift.fromX}
+                cy={sy(deltaCourt.centroidShift.fromY)}
+                r="0.52"
+                fill="none"
+                stroke={TOKENS.textPrimary}
+                strokeWidth="0.24"
+              />
+              <circle
+                cx={deltaCourt.centroidShift.toX}
+                cy={sy(deltaCourt.centroidShift.toY)}
+                r="0.56"
+                fill={TOKENS.textPrimary}
+              />
+            </g>
+          )}
 
-            {/* Centroid Shift Vector (amber dashed) */}
-            {deltaCourt.centroidShift && deltaCourt.centroidShift.distanceFt >= 0.4 && (
-              <g>
-                <line
-                  x1={deltaCourt.centroidShift.fromX}
-                  y1={sy(deltaCourt.centroidShift.fromY)}
-                  x2={deltaCourt.centroidShift.toX}
-                  y2={sy(deltaCourt.centroidShift.toY)}
-                  stroke="#e2a857"
-                  strokeWidth="0.28"
-                  strokeDasharray="0.8 0.55"
-                  markerEnd="url(#centroid-arrow-head)"
-                />
-                <circle
-                  cx={deltaCourt.centroidShift.fromX}
-                  cy={sy(deltaCourt.centroidShift.fromY)}
-                  r="0.52"
-                  fill="none"
-                  stroke="#e2a857"
-                  strokeWidth="0.22"
-                />
-                <circle
-                  cx={deltaCourt.centroidShift.toX}
-                  cy={sy(deltaCourt.centroidShift.toY)}
-                  r="0.56"
-                  fill="#e2a857"
-                />
-              </g>
-            )}
-          </g>
-
-          {/* Zone delta labels */}
+          {/* Net gain/loss per zone: at most a handful of numeric labels, no label plates */}
           <g pointerEvents="none">
             {deltaCourt.zones.map((z) => {
-              const valText =
-                mode === 'freq'
-                  ? formatSigned(z.freqDelta * 100, '%', 1)
-                  : formatSigned(z.ppsDelta, '', 2);
-              const ly =
-                z.zoneId === 'paint'
-                  ? sy(z.cy) - 2.4
-                  : sy(z.cy) + (z.zoneId === 'atb_3' ? 0 : 0.4);
-              const labelY = z.zoneId === 'rim' ? sy(2.8) : ly;
+              const net = netById.get(z.zoneId);
+              if (!net || !labelled.has(z.zoneId)) return null;
+              const glyph = net.kind === 'flat' ? '' : directionGlyph(net.value);
+              const valText = formatZoneValue(z, mode);
+              const anchor = zoneLabelAnchor(z);
               const isCorner = z.zoneId.startsWith('corner_');
               return (
-                <g key={`lbl-${z.zoneId}`} transform={`translate(${z.cx}, ${labelY})`}>
-                  {!isCorner && (
+                <g key={`lbl-${z.zoneId}`} transform={`translate(${anchor.x}, ${anchor.y})`}>
+                  {!isCorner && showShortLabels && (
                     <text
-                      y="-0.8"
+                      y={-fsValue * 0.55}
                       textAnchor="middle"
-                      fill="rgba(238, 242, 246, 0.72)"
-                      fontSize="1.05"
-                      fontFamily="Inter, sans-serif"
+                      fill={TOKENS.textPrimary}
+                      fontSize={fsLabel}
                       fontWeight="500"
+                      stroke={TOKENS.canvas}
+                      strokeWidth="0.25"
+                      paintOrder="stroke"
                     >
                       {z.shortLabel}
                     </text>
                   )}
                   <text
-                    y={isCorner ? 0.2 : 0.9}
+                    y={isCorner ? 0.2 : fsValue * 0.5}
                     textAnchor="middle"
-                    fill="#eef2f6"
-                    fontSize={isCorner ? '0.92' : '1.48'}
-                    fontFamily="JetBrains Mono, monospace"
-                    fontWeight="600"
-                    stroke="rgba(12,15,20,0.65)"
-                    strokeWidth="0.22"
+                    fill={TOKENS.textPrimary}
+                    fontSize={isCorner ? fsCorner : fsValue}
+                    fontFamily="inherit"
+                    fontWeight="700"
+                    stroke={TOKENS.canvas}
+                    strokeWidth="0.32"
                     paintOrder="stroke"
                   >
+                    {glyph ? `${glyph} ` : ''}
                     {valText}
                   </text>
                 </g>
@@ -355,23 +350,47 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result }) => {
       </div>
 
       <div className="court-legend-bar">
-        <div className="diverging-scale">
-          <span className="tabular">{mode === 'freq' ? '-10%' : '-0.25'}</span>
+        <div className="diverging-scale" aria-label={`Colour scale for ${unit}: red fewer, grey no change, teal more`}>
+          <span className="tabular">{mode === 'freq' ? '−10 pp' : '−0.25'}</span>
           <span className="scale-ramp" />
-          <span className="tabular">{mode === 'freq' ? '+10%' : '+0.25'}</span>
-          <span>({mode === 'freq' ? 'share' : 'PPS'})</span>
+          <span className="tabular">{mode === 'freq' ? '+10 pp' : '+0.25'}</span>
+          <span>
+            {labelA} minus {labelB} ({mode === 'freq' ? 'share of shots' : 'points per shot'})
+          </span>
         </div>
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-          <span>Arrows = shot-diet flow</span>
+        <div className="legend-items">
+          <span className="legend-item">
+            <svg width="16" height="12" aria-hidden="true">
+              <rect x="1" y="1" width="14" height="10" fill={TOKENS.zero} />
+              <path d="M0 12 L12 0 M4 12 L16 0" stroke={TOKENS.hatchDark} strokeWidth="2" />
+              <path d="M2 12 L14 0 M6 12 L18 0" stroke={TOKENS.hatchLight} strokeWidth="1" />
+            </svg>
+            Hatched = fewer than 12 shots in a group (low sample)
+          </span>
+          <span className="legend-item">
+            <svg width="16" height="12" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="13" height="9" fill="none" stroke={TOKENS.chalk} strokeWidth="1.5" strokeDasharray="3 2" />
+            </svg>
+            Dashed ring = biggest shift
+          </span>
           {deltaCourt.centroidShift && (
-            <span className="tabular" style={{ color: 'var(--ghost)' }}>
-              Centroid Δ {deltaCourt.centroidShift.distanceFt.toFixed(1)} ft
+            <span className="legend-item tabular">
+              Dashed arrow: average shot moves {deltaCourt.centroidShift.distanceFt.toFixed(1)} ft
+            </span>
+          )}
+          {showDots && (
+            <span className="legend-item">
+              <svg width="30" height="12" aria-hidden="true">
+                <circle cx="6" cy="6" r="4" fill={TOKENS.cohortA} />
+                <rect x="18" y="2" width="8" height="8" fill={TOKENS.cohortB} />
+              </svg>
+              {labelA} (circle) · {labelB} (square) · filled = made
             </span>
           )}
         </div>
       </div>
 
-      {/* Interactive Zone Inspector */}
+      {/* Interactive Zone Inspector (also reachable by keyboard focus and tap) */}
       {activeZone && (
         <div className="zone-inspector" aria-live="polite">
           <div>
@@ -379,52 +398,79 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result }) => {
             <div className="inspector-cell-val" style={{ fontFamily: 'var(--font-sans)', fontWeight: 600 }}>
               {activeZone.label}
             </div>
-            <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-              {activeZone.withAttempts} vs {activeZone.withoutAttempts} FGA
-              {activeZone.lowSample ? ' • Low n' : ''}
+            <div className="inspector-sub">
+              {activeZone.withAttempts} vs {activeZone.withoutAttempts} shots
+              {activeZone.lowSample ? ' • low sample' : ''}
             </div>
           </div>
           <div>
-            <div className="inspector-cell-label">Shot Share</div>
+            <div className="inspector-cell-label">Shot share</div>
             <div className="inspector-cell-val">
               {(activeZone.withFreq * 100).toFixed(1)}% vs {(activeZone.withoutFreq * 100).toFixed(1)}%
             </div>
-            <div
-              className="tabular"
-              style={{
-                fontSize: 11,
-                color: activeZone.freqDelta >= 0 ? 'var(--pos-text)' : 'var(--neg-text)',
-              }}
-            >
-              {formatSigned(activeZone.freqDelta * 100, '%', 1)} shift
+            <div className="inspector-sub tabular">
+              {directionGlyph(activeZone.freqDelta)} {formatPp(activeZone.freqDelta)}
             </div>
           </div>
           <div>
-            <div className="inspector-cell-label">Actual PPS (A vs B)</div>
+            <div className="inspector-cell-label">Points per shot</div>
             <div className="inspector-cell-val">
               {activeZone.withPps.toFixed(2)} vs {activeZone.withoutPps.toFixed(2)}
             </div>
-            <div
-              className="tabular"
-              style={{
-                fontSize: 11,
-                color: activeZone.ppsDelta >= 0 ? 'var(--pos-text)' : 'var(--neg-text)',
-              }}
-            >
-              {formatSigned(activeZone.ppsDelta, '', 2)} PPS Δ
+            <div className="inspector-sub tabular">
+              {directionGlyph(activeZone.ppsDelta)} {formatSignedNumber(activeZone.ppsDelta)} PPS
             </div>
           </div>
           <div>
-            <div className="inspector-cell-label">Shooting-Luck Ghost</div>
+            <div className="inspector-cell-label">Expected (luck ghost)</div>
             <div className="inspector-cell-val" style={{ color: 'var(--ghost)' }}>
               xPPS {activeZone.withXPps.toFixed(2)}
             </div>
-            <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-              {formatSigned(activeZone.luckDeltaWith, '', 2)} vs expected
+            <div className="inspector-sub tabular">
+              {formatSignedNumber(activeZone.luckDeltaWith)} vs expected
             </div>
+          </div>
+          <div className="inspector-who">
+            <span className="cohort-key a" aria-hidden="true" /> {labelA} vs <span className="cohort-key b" aria-hidden="true" /> {labelB}
           </div>
         </div>
       )}
+
+      <details className="zone-table-wrap">
+        <summary>Zone-by-zone table</summary>
+        <table className="zone-table">
+          <caption className="sr-only">
+            Shot share and points per shot by zone for {labelA} versus {labelB}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Zone</th>
+              <th scope="col">{labelA} share</th>
+              <th scope="col">{labelB} share</th>
+              <th scope="col">Δ share (pp)</th>
+              <th scope="col">{labelA} PPS</th>
+              <th scope="col">{labelB} PPS</th>
+              <th scope="col">Shots</th>
+            </tr>
+          </thead>
+          <tbody>
+            {deltaCourt.zones.map((z) => (
+              <tr key={z.zoneId} aria-selected={activeZone?.zoneId === z.zoneId}>
+                <th scope="row">{z.label}</th>
+                <td>{zoneHasData(z) ? `${(z.withFreq * 100).toFixed(1)}%` : '—'}</td>
+                <td>{zoneHasData(z) ? `${(z.withoutFreq * 100).toFixed(1)}%` : '—'}</td>
+                <td>{zoneHasData(z) ? formatPp(z.freqDelta) : '—'}</td>
+                <td>{z.withAttempts > 0 ? z.withPps.toFixed(2) : '—'}</td>
+                <td>{z.withoutAttempts > 0 ? z.withoutPps.toFixed(2) : '—'}</td>
+                <td>
+                  {z.withAttempts} / {z.withoutAttempts}
+                  {z.lowSample && zoneHasData(z) ? ' (low)' : ''}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
     </section>
   );
 };

@@ -1,11 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import * as d3 from 'd3';
 import type { ChemistryEdge, ChemistryGraphData, ChemistryNode, QueryAST } from '@fulcrum/core';
+import { blend } from '../lib/contrast';
+import { edgeStyle, pairLegendSamples } from '../lib/chemistry-style';
+import { TOKENS } from '../lib/design-tokens';
+import { pairSampleNotices } from '../lib/sample-notice';
+import { fontUnits } from '../lib/viewbox-text';
+import { SampleNotices } from './SampleNotices';
+import { useContainerWidth } from './useContainerWidth';
 
 interface ChemistryGraphProps {
   data: ChemistryGraphData;
   ast: QueryAST;
   onToggleTeammate: (playerId: string) => void;
+  /** Overrides the measured container width (CSS px); used by narrow-viewport render tests. */
+  widthPx?: number;
 }
 
 interface PositionedNode extends ChemistryNode {
@@ -16,12 +25,34 @@ interface PositionedNode extends ChemistryNode {
 const WIDTH = 640;
 const HEIGHT = 420;
 
-export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
-  data,
-  onToggleTeammate,
-}) => {
+const formatSigned = (v: number, digits = 1) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}`;
+
+const ROLE_WORD: Record<ChemistryNode['role'], string> = {
+  subject: 'SUBJECT',
+  with: 'WITH',
+  without: 'W/O',
+  neutral: 'ANY',
+};
+
+function nodeAriaLabel(node: ChemistryNode): string {
+  if (node.role === 'subject') return `${node.name}: subject of this query.`;
+  const state =
+    node.role === 'with'
+      ? 'currently WITH (must be on the floor)'
+      : node.role === 'without'
+        ? 'currently W/O (must be off the floor)'
+        : 'currently not part of the query';
+  const next =
+    node.role === 'neutral' ? 'require WITH' : node.role === 'with' ? 'switch to W/O' : 'clear it';
+  return `${node.name}, ${state}. Press Enter or Space to ${next}. ${node.possessions.toLocaleString()} possessions, net rating ${formatSigned(node.netRtg)}.`;
+}
+
+export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onToggleTeammate, widthPx }) => {
   const [hoveredEdge, setHoveredEdge] = useState<ChemistryEdge | null>(null);
-  const [hoveredNode, setHoveredNode] = useState<ChemistryNode | null>(null);
+  const [activeNode, setActiveNode] = useState<ChemistryNode | null>(null);
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
+  const measured = useContainerWidth<HTMLDivElement>();
+  const width = widthPx ?? measured.width;
 
   // Deterministic settled D3 force simulation (no jitter, no viewport clipping)
   const layout = useMemo(() => {
@@ -75,21 +106,41 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
     [data.edges],
   );
 
-  const edgeColor = useMemo(
-    () =>
-      d3
-        .scaleLinear<string>()
-        .domain([-8, 0, 8])
-        .range(['#ef5b5b', '#4d5563', '#2ec4b6'])
-        .clamp(true),
-    [],
-  );
-
-  const formatSigned = (v: number, digits = 1) => `${v >= 0 ? '+' : ''}${v.toFixed(digits)}`;
+  const nameOf = (id: string) => layout.nodeById.get(id)?.shortName ?? id;
+  const subject = layout.nodeById.get(data.subjectPlayerId);
 
   const activeEdges = [...data.edges]
     .filter((e) => e.isSubjectEdge)
     .sort((a, b) => b.netRtgDelta - a.netRtgDelta);
+
+  // Sample warning: subject + WITH-teammate pairs that are thin (the cohort being compared).
+  const notices = useMemo(() => {
+    const pairs = data.edges
+      .filter((e) => e.isSubjectEdge)
+      .map((e) => {
+        const mateId = e.source === data.subjectPlayerId ? e.target : e.source;
+        const mate = data.nodes.find((n) => n.playerId === mateId);
+        return { mate, edge: e };
+      })
+      .filter((x) => x.mate?.role === 'with')
+      .map((x) => ({
+        label: `${subject?.shortName ?? 'Subject'} + ${x.mate?.shortName ?? ''}`,
+        possessions: x.edge.sharedPossessions,
+      }));
+    return pairSampleNotices(pairs, ast.minPossessions);
+  }, [data.edges, data.nodes, data.subjectPlayerId, subject?.shortName, ast.minPossessions]);
+
+  const fsName = fontUnits(11.5, width, WIDTH);
+  const fsStat = fontUnits(10, width, WIDTH);
+  const fsBadge = fontUnits(8.5, width, WIDTH);
+
+  const detail = hoveredEdge
+    ? `${nameOf(hoveredEdge.source)} + ${nameOf(hoveredEdge.target)}: ${hoveredEdge.sharedPossessions.toLocaleString()} shared possessions • NetRtg ${formatSigned(hoveredEdge.netRtg)} (${formatSigned(hoveredEdge.netRtgDelta)} vs team)`
+    : activeNode
+      ? `${activeNode.name} (${activeNode.position}): ${activeNode.possessions.toLocaleString()} possessions • Off ${activeNode.offRtg.toFixed(1)} • Def ${activeNode.defRtg.toFixed(1)} • Shot share ${(activeNode.shotShare * 100).toFixed(1)}%`
+      : 'Hover, focus or tap a player or a line for details.';
+
+  const samples = pairLegendSamples(maxPoss);
 
   return (
     <div className="chemistry-grid">
@@ -97,35 +148,84 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
         <div className="panel-header">
           <div>
             <h2 id="chemistry-title" className="panel-title">
-              Interactive Chemistry Graph — {data.team.city} {data.team.name}
+              Teammate chemistry — {data.team.city} {data.team.name}
             </h2>
             <p className="panel-subtitle">
-              Click any teammate node to cycle neutral → WITH → W/O and inspect ripple effects ({data.queryTimeMs.toFixed(1)}ms)
+              Click or press Enter on a teammate to change the question ({data.queryTimeMs.toFixed(1)}ms)
             </p>
           </div>
-          <div className="diverging-scale" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            <span className="tabular">-8 NetΔ</span>
+          <div className="diverging-scale" aria-label="Line colour scale: red worse, grey no change, teal better than team average">
+            <span className="tabular">−8 net</span>
             <span className="scale-ramp" />
-            <span className="tabular">+8 NetΔ</span>
+            <span className="tabular">+8 net</span>
           </div>
         </div>
 
-        <div className="court-frame" style={{ background: 'var(--bg-canvas)', padding: 8 }}>
+        <SampleNotices notices={notices} />
+
+        {/* Visible legend: the three-state click cycle, line encoding and pair-n key */}
+        <div className="chem-legend">
+          <div className="chem-cycle" role="group" aria-label="Click cycle for each teammate">
+            <span className="chem-legend-title">Click cycles each teammate:</span>
+            <span className="cycle-step">
+              <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true">
+                <circle r="8" fill={TOKENS.surface} stroke={TOKENS.textMuted} strokeWidth="2" />
+              </svg>
+              Any
+            </span>
+            <span aria-hidden="true">→</span>
+            <span className="cycle-step">
+              <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true">
+                <circle r="8" fill={blend(TOKENS.cohortA, 0.2, TOKENS.surface)} stroke={TOKENS.cohortA} strokeWidth="3" />
+              </svg>
+              WITH
+            </span>
+            <span aria-hidden="true">→</span>
+            <span className="cycle-step">
+              <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true">
+                <circle r="8" fill={blend(TOKENS.cohortB, 0.2, TOKENS.surface)} stroke={TOKENS.cohortB} strokeWidth="3" strokeDasharray="3.5 2.5" />
+              </svg>
+              W/O
+            </span>
+            <span aria-hidden="true">→</span>
+            <span className="cycle-step">Any again</span>
+            <span className="chem-legend-note">Every change can be undone (Ctrl/Cmd+Z).</span>
+          </div>
+          <div className="chem-pairs" role="group" aria-label="Line width key: shared possessions">
+            <span className="chem-legend-title">Line width = shared possessions:</span>
+            {samples.map((s) => (
+              <span key={s.possessions} className="pair-sample tabular">
+                <svg width="30" height="12" aria-hidden="true">
+                  <line x1="2" y1="6" x2="28" y2="6" stroke={TOKENS.zero} strokeWidth={s.width} strokeLinecap="round" />
+                </svg>
+                {s.possessions.toLocaleString()}
+              </span>
+            ))}
+            <span className="chem-legend-note">Fainter = fewer shared possessions.</span>
+          </div>
+        </div>
+
+        <div className="court-frame" ref={measured.ref} style={{ background: 'var(--bg-canvas)', padding: 8 }}>
           <svg
             viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
             className="court-svg"
-            role="img"
-            aria-label={`Roster chemistry force graph for ${data.team.name}`}
+            role="group"
+            aria-labelledby={`chem-title-${uid}`}
+            aria-describedby={`chem-desc-${uid}`}
           >
-            {/* Edges */}
+            <title id={`chem-title-${uid}`}>{`Roster chemistry graph for ${data.team.name}`}</title>
+            <desc id={`chem-desc-${uid}`}>
+              {`${subject?.name ?? 'Subject'} with ${data.nodes.length - 1} teammates. Line width shows shared possessions and colour shows net rating change versus the team baseline of ${formatSigned(data.teamBaselineNetRtg)}. A full table of pairs follows the graph.`}
+            </desc>
+
+            {/* Edges (hover and tap show details; the pair table below has the same data) */}
             {data.edges.map((edge) => {
               const s = layout.nodeById.get(edge.source);
               const t = layout.nodeById.get(edge.target);
               if (!s || !t) return null;
-              const width = 1.6 + (edge.sharedPossessions / maxPoss) * 8.4;
+              const style = edgeStyle(edge, maxPoss);
               const isHighlighted =
                 hoveredEdge?.source === edge.source && hoveredEdge?.target === edge.target;
-              const opacity = edge.isSubjectEdge || isHighlighted ? 0.92 : 0.34;
               return (
                 <line
                   key={`${edge.source}-${edge.target}`}
@@ -133,92 +233,97 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
                   y1={s.y}
                   x2={t.x}
                   y2={t.y}
-                  stroke={edgeColor(edge.netRtgDelta)}
-                  strokeWidth={isHighlighted ? width + 1.5 : width}
-                  strokeOpacity={opacity}
+                  stroke={style.color}
+                  strokeWidth={isHighlighted ? style.width + 1.5 : style.width}
                   strokeLinecap="round"
-                  style={{ cursor: 'pointer', transition: 'stroke-opacity 120ms ease' }}
+                  style={{ cursor: 'pointer' }}
                   onMouseEnter={() => setHoveredEdge(edge)}
                   onMouseLeave={() => setHoveredEdge(null)}
+                  onPointerDown={() => setHoveredEdge(edge)}
                 />
               );
             })}
 
-            {/* Nodes */}
+            {/* Nodes: keyboard-operable buttons with state labels */}
             {layout.nodes.map((node) => {
               const r = node.role === 'subject' ? 33 : 27;
+              const isSubject = node.role === 'subject';
               const strokeColor =
                 node.role === 'subject'
-                  ? '#e2a857'
+                  ? TOKENS.textPrimary
                   : node.role === 'with'
-                    ? '#2ec4b6'
+                    ? TOKENS.cohortA
                     : node.role === 'without'
-                      ? '#ef5b5b'
-                      : 'rgba(255,255,255,0.28)';
+                      ? TOKENS.cohortB
+                      : TOKENS.textMuted;
               const bgFill =
                 node.role === 'with'
-                  ? '#102927'
+                  ? blend(TOKENS.cohortA, 0.2, TOKENS.surface)
                   : node.role === 'without'
-                    ? '#2b1518'
+                    ? blend(TOKENS.cohortB, 0.2, TOKENS.surface)
                     : node.role === 'subject'
-                      ? '#252015'
-                      : '#141921';
+                      ? TOKENS.surfaceElevated
+                      : TOKENS.surface;
+              const interactive = !isSubject;
               return (
                 <g
                   key={node.playerId}
                   transform={`translate(${node.x}, ${node.y})`}
-                  style={{ cursor: node.role === 'subject' ? 'default' : 'pointer' }}
+                  className={interactive ? 'chem-node svg-focusable' : 'chem-node subject'}
+                  role={interactive ? 'button' : 'img'}
+                  tabIndex={interactive ? 0 : -1}
+                  aria-pressed={interactive ? node.role !== 'neutral' : undefined}
+                  aria-label={nodeAriaLabel(node)}
+                  style={{ cursor: interactive ? 'pointer' : 'default' }}
                   onClick={() => {
-                    if (node.role !== 'subject') onToggleTeammate(node.playerId);
+                    setActiveNode(node);
+                    if (interactive) onToggleTeammate(node.playerId);
                   }}
-                  onMouseEnter={() => setHoveredNode(node)}
-                  onMouseLeave={() => setHoveredNode(null)}
+                  onKeyDown={(e) => {
+                    if (interactive && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      onToggleTeammate(node.playerId);
+                    }
+                  }}
+                  onMouseEnter={() => setActiveNode(node)}
+                  onFocus={() => setActiveNode(node)}
+                  onPointerDown={() => setActiveNode(node)}
                 >
+                  <circle
+                    r={r + 5}
+                    fill="transparent"
+                    pointerEvents="all"
+                  />
                   <circle
                     r={r}
                     fill={bgFill}
                     stroke={strokeColor}
-                    strokeWidth={node.role === 'neutral' ? 1.8 : 3}
+                    strokeWidth={node.role === 'neutral' ? 2 : 3.5}
+                    strokeDasharray={node.role === 'without' ? '7 4' : undefined}
                   />
                   <text
-                    y="-2"
+                    y={-2}
                     textAnchor="middle"
-                    fill="#eef2f6"
-                    fontSize="11.5"
-                    fontFamily="Space Grotesk, sans-serif"
+                    fill={TOKENS.textPrimary}
+                    fontSize={fsName}
                     fontWeight="600"
                   >
                     {node.shortName}
                   </text>
                   <text
-                    y="12"
+                    y={12 + (fsStat - 10) * 0.6}
                     textAnchor="middle"
-                    fill={node.netRtg >= 0 ? '#6de0d4' : '#f79292'}
-                    fontSize="10"
-                    fontFamily="JetBrains Mono, monospace"
-                    fontWeight="500"
+                    fill={node.netRtg >= 0 ? TOKENS.divPosText : TOKENS.divNegText}
+                    fontSize={fsStat}
+                    fontWeight="600"
                   >
-                    {formatSigned(node.netRtg)}
+                    {node.netRtg >= 0 ? '▲' : '▼'} {formatSigned(node.netRtg)}
                   </text>
                   {node.role !== 'neutral' && (
                     <g transform={`translate(0, ${-r - 4})`}>
-                      <rect
-                        x="-22"
-                        y="-10"
-                        width="44"
-                        height="13"
-                        rx="3"
-                        fill={strokeColor}
-                      />
-                      <text
-                        y="-0.5"
-                        textAnchor="middle"
-                        fill="#0c0f14"
-                        fontSize="8.5"
-                        fontFamily="JetBrains Mono, monospace"
-                        fontWeight="700"
-                      >
-                        {node.role === 'subject' ? 'SUBJ' : node.role === 'with' ? 'WITH' : 'W/O'}
+                      <rect x="-24" y={-fsBadge - 3} width="48" height={fsBadge + 5} rx="3" fill={strokeColor} />
+                      <text y="-1" textAnchor="middle" fill={TOKENS.canvas} fontSize={fsBadge} fontWeight="700">
+                        {ROLE_WORD[node.role]}
                       </text>
                     </g>
                   )}
@@ -228,64 +333,89 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({
           </svg>
         </div>
 
-        <div className="footnote-bar">
-          <span>
-            {hoveredEdge
-              ? `${layout.nodeById.get(hoveredEdge.source)?.shortName} + ${layout.nodeById.get(hoveredEdge.target)?.shortName}: ${hoveredEdge.sharedPossessions.toLocaleString()} poss • NetRtg ${formatSigned(hoveredEdge.netRtg)} (${formatSigned(hoveredEdge.netRtgDelta)} vs team)`
-              : hoveredNode
-                ? `${hoveredNode.name} (${hoveredNode.position}): ${hoveredNode.possessions.toLocaleString()} poss • Off ${hoveredNode.offRtg.toFixed(1)} • Def ${hoveredNode.defRtg.toFixed(1)} • Shot Share ${(hoveredNode.shotShare * 100).toFixed(1)}%`
-                : 'Edge thickness = shared possessions • Color = NetRtg delta vs team baseline'}
-          </span>
-          <span>Team Base NetRtg: {formatSigned(data.teamBaselineNetRtg)}</span>
+        <div className="footnote-bar" aria-live="polite">
+          <span>{detail}</span>
+          <span>Team baseline NetRtg: {formatSigned(data.teamBaselineNetRtg)}</span>
         </div>
+
+        <details className="zone-table-wrap">
+          <summary>All player pairs (table)</summary>
+          <table className="zone-table">
+            <caption className="sr-only">Shared possessions and net rating for every pair of players</caption>
+            <thead>
+              <tr>
+                <th scope="col">Pair</th>
+                <th scope="col">Shared possessions</th>
+                <th scope="col">Net rating</th>
+                <th scope="col">Δ vs team</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...data.edges]
+                .sort((a, b) => b.sharedPossessions - a.sharedPossessions)
+                .map((e) => (
+                  <tr key={`${e.source}-${e.target}`}>
+                    <th scope="row">
+                      {nameOf(e.source)} + {nameOf(e.target)}
+                    </th>
+                    <td>{e.sharedPossessions.toLocaleString()}</td>
+                    <td>{formatSigned(e.netRtg)}</td>
+                    <td>{formatSigned(e.netRtgDelta)}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </details>
       </section>
 
       <aside className="panel" aria-label="Roster synergy and ripple sidebar">
         <div>
           <h3 className="panel-title" style={{ fontSize: 15 }}>
-            Subject Pair Synergy &amp; Ripples
+            {subject?.shortName ?? 'Subject'} with each teammate
           </h3>
           <p className="panel-subtitle">
-            Click a teammate to toggle directly inside the active QueryAST
+            Press a row to cycle that teammate: any → WITH → W/O. Rows are the same actions as the graph nodes.
           </p>
         </div>
 
-        <div className="halo-list">
+        <ul className="halo-list chem-list">
           {activeEdges.map((edge) => {
             const mateId = edge.source === data.subjectPlayerId ? edge.target : edge.source;
             const mate = data.nodes.find((n) => n.playerId === mateId);
             if (!mate) return null;
-            const pos = edge.netRtgDelta >= 0;
+            const tone = edge.netRtgDelta >= 0 ? 'pos' : 'neg';
             return (
-              <button
-                key={mateId}
-                type="button"
-                className="chemistry-row"
-                onClick={() => onToggleTeammate(mateId)}
-              >
-                <div style={{ textAlign: 'left' }}>
-                  <div className="halo-metric-name">
-                    {mate.shortName}{' '}
-                    <span className={`role-pill ${mate.role}`}>
-                      {mate.role === 'neutral' ? 'ANY' : mate.role.toUpperCase()}
+              <li key={mateId}>
+                <button
+                  type="button"
+                  className="chemistry-row"
+                  aria-pressed={mate.role !== 'neutral'}
+                  aria-label={nodeAriaLabel(mate)}
+                  onClick={() => onToggleTeammate(mateId)}
+                >
+                  <div style={{ textAlign: 'left' }}>
+                    <div className="halo-metric-name">
+                      {mate.shortName}{' '}
+                      <span className={`role-pill ${mate.role}`}>
+                        {mate.role === 'neutral' ? 'ANY' : mate.role === 'without' ? 'W/O' : 'WITH'}
+                      </span>
+                    </div>
+                    <div className="halo-metric-hint tabular">
+                      {edge.sharedPossessions.toLocaleString()} shared poss • {(mate.shotShare * 100).toFixed(1)}% shots
+                    </div>
+                  </div>
+                  <div className="halo-values">
+                    <span className={`val-delta tone-${tone}`}>
+                      <span className="dir" aria-hidden="true">{edge.netRtgDelta >= 0 ? '▲' : '▼'}</span>
+                      {formatSigned(edge.netRtgDelta)} vs team
                     </span>
+                    <span className="val-pair">Net {formatSigned(edge.netRtg)}</span>
                   </div>
-                  <div className="halo-metric-hint tabular">
-                    {edge.sharedPossessions.toLocaleString()} shared poss • {(mate.shotShare * 100).toFixed(1)}% shots
-                  </div>
-                </div>
-                <div className="halo-values">
-                  <span className="val-delta" style={{ color: pos ? 'var(--pos-text)' : 'var(--neg-text)' }}>
-                    {formatSigned(edge.netRtgDelta)} Δ
-                  </span>
-                  <span className="val-pair">
-                    Net {formatSigned(edge.netRtg)}
-                  </span>
-                </div>
-              </button>
+                </button>
+              </li>
             );
           })}
-        </div>
+        </ul>
       </aside>
     </div>
   );

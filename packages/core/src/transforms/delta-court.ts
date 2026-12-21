@@ -116,7 +116,7 @@ export function computeShiftVectors(
         toX: snk.zone.cx,
         toY: snk.zone.cy,
         magnitude: Number(flow.toFixed(4)),
-        label: `+${(flow * 100).toFixed(1)}%`,
+        label: `+${(flow * 100).toFixed(1)} pp`,
       });
     }
 

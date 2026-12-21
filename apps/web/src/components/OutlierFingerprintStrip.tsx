@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { FingerprintMetricItem, OutlierFingerprintData } from '@fulcrum/core';
+import { fingerprintTone, summarizeFingerprint, type FingerprintTone } from '../lib/metric-valence';
 
 interface OutlierFingerprintStripProps {
   data: OutlierFingerprintData;
@@ -20,13 +21,36 @@ const GROUPS: Array<{ id: FingerprintMetricItem['category']; label: string }> = 
   { id: 'shot_diet', label: 'Shot Diet Profile' },
 ];
 
+const TONE_CLASS: Record<FingerprintTone, string> = {
+  pos: 'extreme-pos',
+  neg: 'extreme-neg',
+  'neutral-high': 'neutral-high',
+  'neutral-low': 'neutral-low',
+  muted: 'muted',
+  'mild-pos': 'mild-pos',
+  'mild-neg': 'mild-neg',
+  'mild-neutral': 'mild-neutral',
+};
+
+const TONE_WORD: Record<FingerprintTone, string> = {
+  pos: 'elite',
+  neg: 'weak',
+  'neutral-high': 'unusually high',
+  'neutral-low': 'unusually low',
+  muted: 'typical',
+  'mild-pos': 'above typical',
+  'mild-neg': 'below typical',
+  'mild-neutral': 'somewhat unusual',
+};
+
 export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = ({
   data,
   cohortALabel,
   cohortBLabel,
   subjectName,
 }) => {
-  const [hovered, setHovered] = useState<FingerprintMetricItem | null>(null);
+  const [selected, setSelected] = useState<FingerprintMetricItem | null>(null);
+  const summary = summarizeFingerprint(data.items);
 
   return (
     <section
@@ -40,15 +64,15 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
             Outlier Fingerprint Strip — {subjectName}
           </h2>
           <p className="panel-subtitle">
-            16-metric percentile strip vs {data.cohortSize}-player baseline (25th–74th muted; extremes spotlighted)
+            Where {cohortALabel} ranks among {data.cohortSize} players on 16 metrics (typical P25–P74 is de-emphasised;
+            only extremes are highlighted)
           </p>
         </div>
         <div className="fp-summary-badges">
-          <span className="fp-badge pos">
-            {data.extremeHighCount} Elite (≥85th)
-          </span>
-          <span className="fp-badge neg">
-            {data.extremeLowCount} Extreme Low (≤15th)
+          <span className="fp-badge pos">{summary.elite} Elite (≥85th)</span>
+          <span className="fp-badge neg">{summary.weak} Weak (≤15th)</span>
+          <span className="fp-badge neutral">
+            {summary.unusualHigh + summary.unusualLow} unusual style (neutral metrics)
           </span>
         </div>
       </div>
@@ -61,49 +85,29 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
               <div className="fp-group-label">{grp.label}</div>
               <div className="fp-grid">
                 {items.map((item) => {
-                  const isExtremePos = item.tier === 'extreme_high';
-                  const isExtremeNeg = item.tier === 'extreme_low';
-                  const isMuted = item.tier === 'muted';
-                  const tierClass = isExtremePos
-                    ? 'extreme-pos'
-                    : isExtremeNeg
-                      ? 'extreme-neg'
-                      : isMuted
-                        ? 'muted'
-                        : item.tier === 'high'
-                          ? 'mild-pos'
-                          : 'mild-neg';
-
+                  const tone = fingerprintTone(item);
                   return (
                     <button
                       key={item.metricId}
                       type="button"
-                      className={`fp-cell ${tierClass}`}
-                      onMouseEnter={() => setHovered(item)}
-                      onFocus={() => setHovered(item)}
+                      className={`fp-cell ${TONE_CLASS[tone]}${selected?.metricId === item.metricId ? ' selected' : ''}`}
+                      aria-pressed={selected?.metricId === item.metricId}
+                      aria-label={`${item.label}: ${cohortALabel} ${fmtValue(item.valueA, item.format)}, percentile ${item.percentileA}, ${TONE_WORD[tone]}; ${cohortBLabel} ${fmtValue(item.valueB, item.format)}, percentile ${item.percentileB}`}
+                      onMouseEnter={() => setSelected(item)}
+                      onFocus={() => setSelected(item)}
+                      onClick={() => setSelected(item)}
+                      onPointerDown={() => setSelected(item)}
                     >
                       <div className="fp-cell-top">
                         <span className="fp-metric-short">{item.shortLabel}</span>
                         <span className="fp-pct tabular">P{item.percentileA}</span>
                       </div>
                       <div className="fp-track" aria-hidden="true">
-                        {/* Muted interquartile band (25..75) */}
                         <span className="fp-iqr" />
-                        {/* Cohort B reference tick */}
-                        <span
-                          className="fp-tick-b"
-                          style={{ left: `${item.percentileB}%` }}
-                          title={`${cohortBLabel}: P${item.percentileB}`}
-                        />
-                        {/* Cohort A dot */}
-                        <span
-                          className="fp-dot-a"
-                          style={{ left: `${item.percentileA}%` }}
-                        />
+                        <span className="fp-tick-b" style={{ left: `${item.percentileB}%` }} />
+                        <span className="fp-dot-a" style={{ left: `${item.percentileA}%` }} />
                       </div>
-                      <div className="fp-cell-val tabular">
-                        {fmtValue(item.valueA, item.format)}
-                      </div>
+                      <div className="fp-cell-val tabular">{fmtValue(item.valueA, item.format)}</div>
                     </button>
                   );
                 })}
@@ -113,25 +117,20 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
         })}
       </div>
 
-      <div className="fp-footer">
-        {hovered ? (
+      <div className="fp-footer" aria-live="polite">
+        {selected ? (
           <span className="tabular" style={{ color: 'var(--text-primary)' }}>
-            <strong>{hovered.label}</strong> — {cohortALabel}:{' '}
-            <span style={{ color: 'var(--pos-text)' }}>
-              {fmtValue(hovered.valueA, hovered.format)} (P{hovered.percentileA})
-            </span>{' '}
-            • {cohortBLabel}:{' '}
-            <span style={{ color: 'var(--neg-text)' }}>
-              {fmtValue(hovered.valueB, hovered.format)} (P{hovered.percentileB})
-            </span>
+            <strong>{selected.label}</strong> — {cohortALabel}: {fmtValue(selected.valueA, selected.format)} (P
+            {selected.percentileA}) • {cohortBLabel}: {fmtValue(selected.valueB, selected.format)} (P
+            {selected.percentileB})
           </span>
         ) : (
-          <span>Hover any metric strip to compare exact Cohort A vs Cohort B percentile ranks.</span>
+          <span>Tap or focus any metric to compare exact percentile ranks for both groups.</span>
         )}
         <span className="fp-legend-inline">
-          <span className="fp-leg-dot a" /> Cohort A &nbsp;
-          <span className="fp-leg-tick b" /> Cohort B &nbsp;
-          <span className="fp-leg-band" /> P25–P75
+          <span className="fp-leg-dot a" aria-hidden="true" /> {cohortALabel} &nbsp;
+          <span className="fp-leg-tick b" aria-hidden="true" /> {cohortBLabel} &nbsp;
+          <span className="fp-leg-band" aria-hidden="true" /> P25–P75
         </span>
       </div>
     </section>

@@ -1,8 +1,12 @@
 import {
   buildCohortMetrics,
+  type ChemistryGraphData,
+  type StintRibbonData,
+  type StintRibbonSegment,
   computeDeltaCourtData,
   NBAPlugin,
   QueryASTSchema,
+  type MetaResponse,
   type PlayerMeta,
   type QueryAST,
   type QueryResult,
@@ -130,5 +134,158 @@ export function makeQueryResult(opts: { onOff?: boolean; label?: string; name?: 
     queryTimeMs: 12,
     sqlPreview: { cohortAWhere: '1=1', cohortBWhere: '1=1' },
     footnote: opts.footnote ?? 'Regular season, garbage time excluded',
+  };
+}
+
+/** Small chemistry graph: Jokic plus three teammates (WITH / WITHOUT / neutral). */
+export function makeChemistryData(): ChemistryGraphData {
+  const node = (id: string, name: string, role: 'subject' | 'with' | 'without' | 'neutral', poss: number, net: number) => ({
+    playerId: id,
+    name,
+    shortName: name.split(' ')[1] ?? name,
+    position: 'G',
+    jersey: 1,
+    role,
+    possessions: poss,
+    offRtg: 115,
+    defRtg: 115 - net,
+    netRtg: net,
+    shotShare: 0.2,
+    usageRipplePct: 0,
+    netRtgRipple: 0,
+  });
+  const edge = (a: string, b: string, poss: number, net: number) => ({
+    source: a,
+    target: b,
+    sharedPossessions: poss,
+    offRtg: 115,
+    defRtg: 115 - net,
+    netRtg: net,
+    netRtgDelta: net - 2,
+    isSubjectEdge: a === 'nikola_jokic' || b === 'nikola_jokic',
+  });
+  return {
+    team: DEN,
+    subjectPlayerId: 'nikola_jokic',
+    teamBaselineNetRtg: 2,
+    teamBaselineOffRtg: 115,
+    teamBaselineDefRtg: 113,
+    nodes: [
+      node('nikola_jokic', 'Nikola Jokic', 'subject', 3000, 6),
+      node('jamal_murray', 'Jamal Murray', 'with', 2200, 8),
+      node('aaron_gordon', 'Aaron Gordon', 'without', 900, -3),
+      node('michael_porter', 'Michael Porter', 'neutral', 1500, 4),
+    ],
+    edges: [
+      edge('nikola_jokic', 'jamal_murray', 2100, 8),
+      edge('nikola_jokic', 'aaron_gordon', 70, -3),
+      edge('nikola_jokic', 'michael_porter', 1400, 4),
+      edge('jamal_murray', 'michael_porter', 900, 5),
+    ],
+    queryTimeMs: 5,
+    footnote: 'Regular season',
+  };
+}
+
+/** Ribbon data containing an overtime stint (period 5) so the overtime-aware axis is exercised. */
+export function makeRibbonData(): StintRibbonData {
+  const seg = (id: string, period: number, startSec: number, durationSec: number, net: number, match: boolean): StintRibbonSegment => ({
+    stintId: id,
+    gameId: 'g1',
+    gameDate: '2025-01-05',
+    period,
+    startSec,
+    endSec: startSec + durationSec,
+    durationSec,
+    possessions: durationSec >= 60 ? 12 : 3,
+    pace: 98,
+    offRtg: 110 + net / 2,
+    defRtg: 110 - net / 2,
+    netRtg: net,
+    scoreDiff: 0,
+    lineupIds: ['nikola_jokic', 'jamal_murray'],
+    matchesCohortA: match,
+    contextFlags: [],
+  });
+  const segments = [
+    seg('s1', 1, 0, 300, 12, true),
+    seg('s2', 2, 720, 120, -8, false),
+    seg('s3', 4, 2640, 240, 3, true),
+    seg('s4', 5, 2880, 180, 20, false),
+  ];
+  const game = {
+    gameId: 'g1',
+    gameDate: '2025-01-05',
+    opponentAbbr: 'BOS',
+    isPlayoffs: false,
+    possessions: 200,
+    pace: 98,
+    netRtg: 4,
+    cohortAPoss: 120,
+    cohortANetRtg: 6,
+  };
+  return {
+    team: DEN,
+    subjectPlayerId: 'nikola_jokic',
+    selectedGameId: 'g1',
+    availableGames: [game],
+    gameSegments: segments,
+    continuityBands: [
+      {
+        playerId: 'nikola_jokic',
+        shortName: 'Jokic',
+        position: 'C',
+        spans: [{ startSec: 0, endSec: 300, matchesCohortA: true }],
+        totalSec: 300,
+      },
+    ],
+    seasonGames: [game],
+    queryTimeMs: 4,
+    footnote: 'Regular season',
+  };
+}
+
+export const MURRAY: PlayerMeta = {
+  id: 'jamal_murray',
+  sport: 'nba',
+  name: 'Jamal Murray',
+  shortName: 'Murray',
+  teamId: 'den',
+  position: 'G',
+  jersey: 27,
+  aliases: [],
+  archetype: 'Scorer',
+};
+
+export const GORDON: PlayerMeta = {
+  id: 'aaron_gordon',
+  sport: 'nba',
+  name: 'Aaron Gordon',
+  shortName: 'Gordon',
+  teamId: 'den',
+  position: 'F',
+  jersey: 50,
+  aliases: [],
+  archetype: 'Wing',
+};
+
+/** Minimal `/api/meta` payload built from the real NBA plugin definitions. */
+export function makeMeta(): MetaResponse {
+  return {
+    sport: {
+      id: NBAPlugin.id,
+      name: NBAPlugin.name,
+      shortName: NBAPlugin.shortName,
+      teamSize: NBAPlugin.teamSize,
+      periodLabel: NBAPlugin.periodLabel,
+      surface: NBAPlugin.surface,
+      zones: NBAPlugin.zones,
+      contextFlags: NBAPlugin.contextFlags,
+      metrics: NBAPlugin.metrics,
+    },
+    teams: [DEN],
+    players: [JOKIC, MURRAY, GORDON],
+    presets: [],
+    dataset: { stints: 1, events: 1, dateMin: '2024-10-22', dateMax: '2025-04-13' },
   };
 }

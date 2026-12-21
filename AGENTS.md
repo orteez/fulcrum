@@ -48,6 +48,24 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 10. **Self-bootstrapping monorepo scripts**
     - Keep `pnpm dev` compiling workspace library dependencies (`@fulcrum/core`, `@fulcrum/engine`) before launching apps so fresh clones start cleanly.
 
+11. **Single design-token source and one meaning per colour**
+    - Define every colour and font stack once in `apps/web/src/lib/design-tokens.ts` (`TOKENS`), mirror it in the `:root` of `apps/web/src/styles/index.css`, and import `TOKENS` in components, charts, and `BroadcastExport.ts`. Never write raw hex literals in components or reintroduce retired hexes.
+    - `cohortA`/`cohortB` mean cohort identity only; `divPos`/`divNeg`/`zero` mean signed deltas only; `ghost` means expected points only. Style metrics (pace, `3PAr`, `Rim%`) are never valence-coloured (`lib/metric-valence.ts`).
+    - Never dim with `opacity` to express state; use outline, hatch, or a token with tested contrast. Colour is never the only cue: pair it with a sign, glyph, dash pattern, or text.
+
+12. **No hover-only interaction**
+    - Anything reachable by hover must also be reachable by keyboard focus and by tap: use `tabIndex`, `role`, Enter/Space handlers, `:focus-visible` rings, and an accessible text alternative (zone/pair table, `<title>`/`<desc>`).
+    - Size SVG text in screen pixels with `fontUnits`/`useContainerWidth` (`lib/viewbox-text.ts`, minimum 12 px) instead of raw viewBox units, and cap numeric labels on narrow containers.
+    - Show shot-mix and other proportion differences in `pp`, never as a bare `%` delta.
+
+13. **Never silently default the NL subject, and make every parse visible**
+    - `compileNaturalLanguageToAst` must return `ast: null` with `state: 'needs_input'` when no player is recognized or an alias is ambiguous; never fall back to a hard-coded or first-roster player, and never resolve a shared alias by array order.
+    - Surface the categorical `state` (`clear` / `check_parse` / `needs_input`), unmatched words, assumptions, and defaults in the "Parsed as" panel. Do not reintroduce a numeric `confidence`. Neutral connectors and typo-near-misses must warn or ask, not guess.
+
+14. **Route every AST change through one undoable entry point**
+    - In `apps/web/src/App.tsx`, change the query only through `commitAst` (backed by `lib/ast-history.ts`), so NL submits, presets, chip edits, graph clicks, and URL loads are all undoable, regenerate the NL text via `astToNlText`, and show a toast describing automatic rewrites.
+    - Keep `ast`, `tab`, and `game` in the URL via `lib/url-sync.ts`; a malformed `ast` param must show a notice and fall back to the default query.
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**
@@ -66,3 +84,10 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - When fixing a systemic bug class, add permanent cases and assertions to `packages/eval/src/run-eval.ts` so future regressions fail `pnpm check`.
 6. **Web testing without a DOM**
    - Keep `apps/web` logic in hook-free modules (`src/lib/request-guard.ts`, `url-sync.ts`, `wowy-toggle.ts`) and test it in node; render presentational components with `react-dom/server` `renderToStaticMarkup` and validate SVG output with `@xmldom/xmldom`. Build fixtures via `apps/web/src/test/fixtures.ts` (real `@fulcrum/core` transforms), and add new async/abort flows to `createRequestGuard` rather than ad-hoc refs.
+
+7. **Contrast is a regression test, not a review comment**
+   - `apps/web/src/lib/design-tokens.test.ts` must keep text tokens at least 4.5:1, graphical tokens and the low-sample hatch at least 3:1, cohort/delta pairs CVD-distinct (via `lib/contrast.ts`), CSS `:root` parity with `TOKENS`, and no raw hex literals in components. When adding or changing a colour, extend that test instead of eyeballing it.
+
+8. **Test accessibility structure without a DOM**
+   - For every new interactive chart or control, add a `renderToStaticMarkup` test asserting roles, `aria-pressed`/`aria-selected`, `tabindex`, and an accessible name; for SVG, parse with `@xmldom/xmldom` and assert effective font size (at least 12 px at a 340 px container), label caps, and `<title>`/`<desc>`.
+   - Add NL cases that must not silently succeed (no subject, ambiguous alias, typo before subject, neutral connector) to `NL_TRANSPARENCY_CASES` so `pnpm eval` fails on regression.
