@@ -8,7 +8,14 @@ import {
   GOLDEN_NL_CASES,
   NBAPlugin,
   QueryASTSchema,
+  simulateClusterCoverage,
+  simulateDeltaCourtNull,
+  simulateDeltaCourtPower,
+  simulateGlobalNullInference,
+  simulateTsCoverage,
+  simulateWilsonCoverage,
   type QueryAST,
+  type QueryResult,
 } from '@fulcrum/core';
 import {
   compileFilterNodeToSql,
@@ -18,6 +25,7 @@ import {
   FulcrumQueryRunner,
   generateNbaDataset,
   hasParquetDataset,
+  generateRandomAsts,
   writeDatasetToParquet,
 } from '@fulcrum/engine';
 import { createServer, NBA_PRESET_QUERIES } from '@fulcrum/api';
@@ -31,6 +39,20 @@ function percentile(sorted: readonly number[], p: number): number {
 
 function approxEq(a: number, b: number, tol = 1e-4): boolean {
   return Math.abs(a - b) <= tol;
+}
+
+const RAW_FIELDS = ['possessions', 'durationSec', 'points', 'expectedPoints', 'fga', 'fgm', 'fg3a', 'fg3m', 'fta', 'ftm', 'tov', 'oreb'] as const;
+
+/** SQL raw cohort totals vs oracle raw totals, BEFORE any shared metric layer (ADR-0019). */
+function rawTotalsMatch(sql: QueryResult['rawTotals'], oracle: ReturnType<typeof evaluateQueryWithOracle>): boolean {
+  for (const cohort of ['cohortA', 'cohortB'] as const) {
+    for (const side of ['off', 'def'] as const) {
+      for (const f of RAW_FIELDS) {
+        if (!approxEq(sql[cohort][side][f], oracle[cohort][side][f], 1e-6)) return false;
+      }
+    }
+  }
+  return true;
 }
 
 interface GateResult {
@@ -271,16 +293,19 @@ async function runEval() {
       const actual = await runner.executeQuery(c.ast);
       const expected = evaluateQueryWithOracle(c.ast, c.teamId, oracleData.stints, oracleData.events);
       const ok =
-        actual.cohortA.possessions === expected.cohortA.possessions &&
-        actual.cohortB.possessions === expected.cohortB.possessions &&
-        approxEq(actual.cohortA.offRtg, expected.cohortA.offRtg) &&
-        approxEq(actual.cohortA.defRtg, expected.cohortA.defRtg) &&
-        approxEq(actual.cohortB.offRtg, expected.cohortB.offRtg) &&
-        approxEq(actual.cohortB.defRtg, expected.cohortB.defRtg) &&
-        approxEq(actual.cohortA.xOffRtg, expected.cohortA.xOffRtg) &&
-        approxEq(actual.cohortA.tsPct, expected.cohortA.tsPct) &&
-        approxEq(actual.cohortA.rimFreq, expected.cohortA.rimFreq) &&
-        approxEq(actual.cohortB.rimFreq, expected.cohortB.rimFreq);
+        rawTotalsMatch(actual.rawTotals, expected) &&
+        actual.deltaCourt.totalWithShots === expected.cohortA.shotAttempts &&
+        actual.deltaCourt.totalWithoutShots === expected.cohortB.shotAttempts &&
+        actual.cohortA.possessions === Math.round(expected.cohortA.off.possessions) &&
+        actual.cohortB.possessions === Math.round(expected.cohortB.off.possessions) &&
+        approxEq(
+          actual.cohortA.rimFreq,
+          expected.cohortA.shotAttempts > 0 ? expected.cohortA.rimAttempts / expected.cohortA.shotAttempts : 0,
+        ) &&
+        approxEq(
+          actual.cohortB.rimFreq,
+          expected.cohortB.shotAttempts > 0 ? expected.cohortB.rimAttempts / expected.cohortB.shotAttempts : 0,
+        );
       if (ok) oracleMatches++;
       else oracleMismatches.push(c.id);
     }
@@ -290,8 +315,101 @@ async function runEval() {
       name: 'Oracle Accuracy Audit',
       passed: oracleMatches === oracleCases.length,
       metric: `${oracleMatches}/${oracleCases.length} (${oraclePct.toFixed(1)}%) exact parity`,
-      threshold: '100% match (tol 1e-4)',
+      threshold: '100% raw-total match (12 fields x A/B x off/def, tol 1e-6)',
       details: { total: oracleCases.length, matched: oracleMatches, mismatches: oracleMismatches },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 2b: Seeded random-AST property test (SQL vs oracle raw totals)    */
+    /* ---------------------------------------------------------------------- */
+    const randomAsts = generateRandomAsts(20260421, 100, runner.players);
+    let randomMatches = 0;
+    const randomMismatches: number[] = [];
+    for (const [i, ast] of randomAsts.entries()) {
+      const teamId = runner.players.find((p) => p.id === ast.subjectPlayerId)?.teamId ?? 'den';
+      const actual = await runner.executeQuery(ast);
+      const expected = evaluateQueryWithOracle(ast, teamId, oracleData.stints, oracleData.events);
+      if (
+        rawTotalsMatch(actual.rawTotals, expected) &&
+        actual.deltaCourt.totalWithShots === expected.cohortA.shotAttempts &&
+        actual.deltaCourt.totalWithoutShots === expected.cohortB.shotAttempts
+      ) {
+        randomMatches++;
+      } else randomMismatches.push(i);
+    }
+    gates.push({
+      name: 'Oracle Raw-Total Property Test',
+      passed: randomMatches === randomAsts.length,
+      metric: `${randomMatches}/${randomAsts.length} random ASTs exact raw-total parity`,
+      threshold: '100% (seeded, ~100 random valid ASTs)',
+      details: { total: randomAsts.length, matched: randomMatches, mismatches: randomMismatches },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 2c: Statistical self-checks (null simulation + interval coverage) */
+    /* ---------------------------------------------------------------------- */
+    const courtNull = simulateDeltaCourtNull({ trials: 800, seed: 424242 });
+    const courtPower = simulateDeltaCourtPower({ trials: 150, seed: 99 });
+    const bhNull = simulateGlobalNullInference({ trials: 250, seed: 1234 });
+    const tsCov = simulateTsCoverage({ trials: 1500, seed: 2718 });
+    const wilsonCov = simulateWilsonCoverage({ trials: 2000, seed: 31337 });
+    const clusterCov = simulateClusterCoverage({ trials: 600, seed: 8080 });
+    gates.push({
+      name: 'Null Simulation & Coverage',
+      passed:
+        courtNull.gatedRate <= 0.1 &&
+        courtPower.powerRate >= 0.85 &&
+        bhNull.anyFlagRate <= 0.09 &&
+        bhNull.worstUnadjustedMissRate <= 0.095 &&
+        tsCov.coverageNew >= 0.93 &&
+        tsCov.inBounds &&
+        wilsonCov.worstCoverage >= 0.93 &&
+        clusterCov.clusterCoverage >= 0.92,
+      metric: `court null vectors ${(courtNull.gatedRate * 100).toFixed(1)}% (legacy ${(courtNull.legacyRate * 100).toFixed(0)}%), power ${(courtPower.powerRate * 100).toFixed(0)}%, BH any-flag ${(bhNull.anyFlagRate * 100).toFixed(1)}%, TS% cover ${(tsCov.coverageNew * 100).toFixed(1)}% (legacy ${(tsCov.coverageLegacy * 100).toFixed(1)}%), cluster cover ${(clusterCov.clusterCoverage * 100).toFixed(1)}% (const ${(clusterCov.constantCoverage * 100).toFixed(1)}%)`,
+      threshold: 'null vectors <= 10%, power >= 85%, BH any-flag <= 9%, coverage >= 93%',
+      details: { courtNull, courtPower, bhNull, tsCov, wilsonCov, clusterCov },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 2d: Luck calibration (expected points are not tautological/biased) */
+    /* ---------------------------------------------------------------------- */
+    let calSum = 0;
+    let calSsq = 0;
+    let calN = 0;
+    let calPoss = 0;
+    let shotSum = 0;
+    let shotSsq = 0;
+    let shotN = 0;
+    for (const seed of [11, 22, 33, 44, 55]) {
+      const d = generateNbaDataset({ games: 168, seed });
+      for (const st of d.stints) {
+        const r = st.points - st.expected_points;
+        calSum += r;
+        calSsq += r * r;
+        calN++;
+        calPoss += st.possessions;
+      }
+      for (const e of d.events) {
+        const r = e.value - e.expected_value;
+        shotSum += r;
+        shotSsq += r * r;
+        shotN++;
+      }
+    }
+    const calMean = calSum / calN;
+    const calZ = calMean / Math.sqrt((calSsq / calN - calMean * calMean) / calN);
+    const shotMean = shotSum / shotN;
+    const shotZ = shotMean / Math.sqrt((shotSsq / shotN - shotMean * shotMean) / shotN);
+    const fullX = oracleData.stints.reduce((a, st) => a + st.expected_points, 0);
+    const fullShotX = oracleData.events.reduce((a, e) => a + e.expected_value, 0);
+    const fullFta = oracleData.stints.reduce((a, st) => a + st.fta, 0);
+    const identityGap = Math.abs(fullX - (fullShotX + 0.8 * fullFta));
+    gates.push({
+      name: 'Luck Calibration',
+      passed: Math.abs(calZ) < 2.5 && Math.abs(shotZ) < 2.5 && identityGap < 5,
+      metric: `league luck ${((calSum / calPoss) * 100).toFixed(3)} pts/100 (z=${calZ.toFixed(2)}, shot z=${shotZ.toFixed(2)}), xPts identity gap ${identityGap.toFixed(3)}`,
+      threshold: '|z| < 2.5 pooled over 5 seeds; stint xPts = shot xPts + 0.8*FTA',
+      details: { calZ, shotZ, identityGap, leaguePer100: (calSum / calPoss) * 100 },
     });
 
     /* ---------------------------------------------------------------------- */
@@ -362,6 +480,24 @@ async function runEval() {
         'GET /api/query?ast=',
         { method: 'GET', url: `/api/query?ast=${encodeURIComponent(encodeAstToUrlParam(preset.ast))}` },
         (s, b) => s === 200 && (b as { deltaCourt: { zones: unknown[] } }).deltaCourt.zones.length === 7,
+      );
+
+      await timedInject(
+        'POST /api/query exposes delta intervals, scopes & warnings (ADR-0019)',
+        { method: 'POST', url: '/api/query', payload: preset.ast },
+        (s, b) => {
+          const r = b as QueryResult;
+          return (
+            s === 200 &&
+            Object.keys(r.deltaHalos).length === 8 &&
+            r.inference.looks === 8 &&
+            r.inference.method === 'benjamini-hochberg' &&
+            Array.isArray(r.warnings) &&
+            r.metricScopes.tsPct === 'team' &&
+            r.balance.covariates.length === 7 &&
+            r.deltaCourt.zones.every((z) => !z.noData || (z.withPps === null || z.withoutPps === null))
+          );
+        },
       );
 
       // ADR-0015: client faults stay 4xx (never 5xx) and every response is correlatable.

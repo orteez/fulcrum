@@ -13,7 +13,7 @@ export const MANIFEST_FILE = 'MANIFEST.json';
 /** Bumped when the Parquet column contract changes incompatibly. */
 export const DATASET_SCHEMA_VERSION = 1;
 /** Bumped whenever the synthetic generator would emit different rows for the same seed. */
-export const GENERATOR_VERSION = '1.0.0';
+export const GENERATOR_VERSION = '1.1.0';
 
 const SEED_MARKER = '.seed-in-progress';
 const SEED_LOCK = '.seed.lock';

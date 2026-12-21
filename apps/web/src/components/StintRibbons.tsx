@@ -153,7 +153,7 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
                       width={w}
                       height={h}
                       rx="2"
-                      fill={colorScale(seg.netRtg)}
+                      fill={seg.netRtg === null ? '#2b2a27' : colorScale(seg.netRtg)}
                       fillOpacity={seg.matchesCohortA ? 0.96 : 0.45}
                       stroke={isHov ? '#eef2f6' : 'none'}
                       strokeWidth={1.5}
@@ -205,11 +205,10 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
             {hoveredSeg ? (
               <span className="tabular" style={{ color: 'var(--text-primary)' }}>
                 <strong>{formatClock(hoveredSeg.startSec)}</strong> • Pace {hoveredSeg.pace.toFixed(1)} • Net{' '}
-                <span style={{ color: hoveredSeg.netRtg >= 0 ? 'var(--pos-text)' : 'var(--neg-text)' }}>
-                  {hoveredSeg.netRtg >= 0 ? '+' : ''}
-                  {hoveredSeg.netRtg.toFixed(1)}
+                <span style={{ color: (hoveredSeg.netRtg ?? 0) >= 0 ? 'var(--pos-text)' : 'var(--neg-text)' }}>
+                  {hoveredSeg.netRtg === null ? 'n/a' : `${hoveredSeg.netRtg >= 0 ? '+' : ''}${hoveredSeg.netRtg.toFixed(1)}`}
                 </span>{' '}
-                (Off {hoveredSeg.offRtg.toFixed(0)} / Def {hoveredSeg.defRtg.toFixed(0)}) •{' '}
+                (Off {hoveredSeg.offRtg.toFixed(0)} / Def {hoveredSeg.defRtg?.toFixed(0) ?? 'n/a'}) •{' '}
                 {hoveredSeg.lineupIds.map((id) => playerNameMap.get(id) ?? id).join(', ')}
               </span>
             ) : (

@@ -107,22 +107,29 @@ describe('@fulcrum/core', () => {
     const data = computeDeltaCourtData({
       plugin: NBAPlugin,
       cohortAZones: [
-        { zoneId: 'rim', attempts: 40, makes: 28, points: 56, expectedPoints: 52, isThree: false },
-        { zoneId: 'atb_3', attempts: 20, makes: 8, points: 24, expectedPoints: 22, isThree: true },
-        { zoneId: 'mid_left', attempts: 10, makes: 4, points: 8, expectedPoints: 9, isThree: false },
+        { zoneId: 'rim', attempts: 400, makes: 280, points: 560, expectedPoints: 520, isThree: false },
+        { zoneId: 'atb_3', attempts: 200, makes: 80, points: 240, expectedPoints: 220, isThree: true },
+        { zoneId: 'mid_left', attempts: 100, makes: 40, points: 80, expectedPoints: 90, isThree: false },
       ],
       cohortBZones: [
-        { zoneId: 'rim', attempts: 20, makes: 12, points: 24, expectedPoints: 25, isThree: false },
-        { zoneId: 'atb_3', attempts: 35, makes: 12, points: 36, expectedPoints: 37, isThree: true },
-        { zoneId: 'mid_left', attempts: 15, makes: 6, points: 12, expectedPoints: 13, isThree: false },
+        { zoneId: 'rim', attempts: 200, makes: 120, points: 240, expectedPoints: 250, isThree: false },
+        { zoneId: 'atb_3', attempts: 350, makes: 120, points: 360, expectedPoints: 370, isThree: true },
+        { zoneId: 'mid_left', attempts: 150, makes: 60, points: 120, expectedPoints: 130, isThree: false },
       ],
-      centroidA: { x: 0, y: 12, count: 70 },
-      centroidB: { x: -2, y: 18, count: 70 },
+      centroidA: { x: 0, y: 12, count: 700 },
+      centroidB: { x: -2, y: 18, count: 700 },
     });
 
     expect(data.shiftVectors.length).toBeGreaterThan(0);
     expect(data.shiftVectors[0]?.toZoneId).toBe('rim');
     expect(data.centroidShift?.distanceFt).toBeCloseTo(Math.hypot(2, -6), 5);
+    // Zones nobody shot from are NO DATA (null), never "scored 0".
+    const corner = data.zones.find((z) => z.zoneId === 'corner_3_left')!;
+    expect(corner.noData).toBe(true);
+    expect(corner.withPps).toBeNull();
+    expect(corner.ppsDelta).toBeNull();
+    expect(corner.luckDeltaWith).toBeNull();
+    expect(corner.freqSignificant).toBe(false);
 
     const haloNoisy = computeConfidenceHalo(118, 114, 60, 'rating');
     const haloHigh = computeConfidenceHalo(118, 114, 600, 'rating');
@@ -130,6 +137,9 @@ describe('@fulcrum/core', () => {
     expect(haloHigh.reliability).toBe('high');
     expect(haloNoisy.ciHalfWidth).toBeGreaterThan(haloHigh.ciHalfWidth);
     expect(haloNoisy.luckDelta).toBeCloseTo(4, 6);
+    // Constant-sigma SE: 112 / sqrt(n)
+    expect(haloHigh.se).toBeCloseTo(112 / Math.sqrt(600), 9);
+    expect(haloHigh.seMethod).toBe('constant_sigma');
   });
 
   it('projects QueryAST into interactive filter chips', () => {
@@ -247,7 +257,6 @@ describe('@fulcrum/core', () => {
       edgeStats: [
         { playerA: 'nikola_jokic', playerB: 'jamal_murray', offPoss: 500, offPts: 590, defPoss: 500, defPts: 540 }, // +10 net -> +8 delta
       ],
-      subjectBaseShotShare: 0.28,
       queryTimeMs: 4.2,
       footnote: 'test',
     });
@@ -256,7 +265,10 @@ describe('@fulcrum/core', () => {
     expect(graph.nodes.find((n) => n.playerId === 'jamal_murray')?.role).toBe('with');
     expect(graph.nodes.find((n) => n.playerId === 'aaron_gordon')?.role).toBe('without');
     expect(graph.edges[0]?.netRtg).toBeCloseTo(10, 5);
-    expect(graph.edges[0]?.netRtgDelta).toBeCloseTo(8, 5);
+    // On/off vs the complement: pair +10 vs team-without-pair (112-118)/(110-108) -> (106 - 112) = -6 => +16.
+    expect(graph.edges[0]?.netRtgDelta).toBeCloseTo(16, 5);
+    expect(graph.edges[0]?.netRtgDeltaSE).toBeCloseTo(112 * Math.sqrt(4 / 500), 6);
+    expect(graph.edges[0]?.lowSample).toBe(false);
   });
 
   it('merges contiguous Stint Ribbon spans into Lineup Continuity Bands', () => {

@@ -75,7 +75,7 @@ AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list. `/a
 pnpm install
 pnpm seed        # Idempotent atomic seed of ./data (--force to regenerate)
 pnpm adr:check   # Validate docs/adr/ records and INDEX.md parity
-pnpm check       # Run build, typecheck, lint, test, and all 6 eval gates
+pnpm check       # Run build, typecheck, lint, test, and all eval gates
 pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 ```
 
@@ -87,6 +87,9 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 - **API End-to-End Audit**: Fastify route tests (incl. 400/500 split and request ids) — gate: `100%` pass & `< 100ms`
 - **ADR Governance Audit**: Validates sequential ADRs, metadata, sections, and `INDEX.md` parity — gate: `100%`
 - **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency & pair oracle parity — gate: `< 100ms` & exact match
+- **Oracle Raw-Total Property Test**: 100 seeded random valid ASTs, SQL vs brute-force oracle on raw `RawTeamTotals` (before the metric layer) — gate: `100%` exact
+- **Null Simulation & Coverage**: Delta Court vectors under a random split, BH false-flag rate, TS% and game-clustered interval coverage (ADR-0019) — gate: vectors `<= 10%`, coverage `>= 93%`
+- **Luck Calibration**: pooled league/shot actual-minus-expected over 5 seeds — gate: `|z| < 2.5`
 - **Query Result Cache**: warm vs cold latency over the 50 benchmark queries — gate: warm `p95 < 10ms`, `< cold p50 / 5`, and `100%` exact cache hits
 
 ## CI

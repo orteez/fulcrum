@@ -1,6 +1,9 @@
 import {
   buildCohortMetrics,
+  computeBalanceDiagnostics,
   computeDeltaCourtData,
+  computeDeltaInference,
+  metricScopes,
   NBAPlugin,
   QueryASTSchema,
   type PlayerMeta,
@@ -78,17 +81,21 @@ export function makeQueryResult(opts: { onOff?: boolean; label?: string; name?: 
     ? makeAst({ wowy: { withIds: [], withoutIds: [] } })
     : makeAst({ wowy: { withIds: ['jamal_murray'], withoutIds: ['aaron_gordon'] } });
 
+  const offA = totals(1.1, 121.3, 117.8);
+  const defA = totals(1.1, 110.2, 112.0);
+  const offB = totals(0.7, 112.5, 113.4);
+  const defB = totals(0.7, 115.9, 114.6);
   const cohortA = buildCohortMetrics({
     label: opts.label ?? (opts.onOff ? 'Jokic ON' : 'w/ Murray, w/o Gordon'),
-    off: totals(1.1, 121.3, 117.8),
-    def: totals(1.1, 110.2, 112.0),
+    off: offA,
+    def: defA,
     subjectRimAttempts: 120,
     subjectTotalAttempts: 190,
   });
   const cohortB = buildCohortMetrics({
     label: opts.onOff ? 'Jokic OFF' : 'Everything else',
-    off: totals(0.7, 112.5, 113.4),
-    def: totals(0.7, 115.9, 114.6),
+    off: offB,
+    def: defB,
     subjectRimAttempts: 80,
     subjectTotalAttempts: 190,
   });
@@ -108,6 +115,23 @@ export function makeQueryResult(opts: { onOff?: boolean; label?: string; name?: 
     customMetrics: {},
   };
 
+  const { deltaHalos, inference, reliability } = computeDeltaInference({
+    cohortA,
+    cohortB,
+    isOnOffSplit: Boolean(opts.onOff),
+  });
+  const zeroSums = {
+    possessions: 100,
+    vsTop10Def: 0,
+    garbageTime: 0,
+    clutch: 0,
+    playoffs: 0,
+    b2b: 0,
+    lateGame: 25,
+    scoreDiffSum: 0,
+    scoreDiffSqSum: 4000,
+  };
+
   const subject = opts.name ? { ...JOKIC, name: opts.name } : JOKIC;
 
   return {
@@ -117,6 +141,13 @@ export function makeQueryResult(opts: { onOff?: boolean; label?: string; name?: 
     cohortA,
     cohortB,
     deltas,
+    deltaHalos,
+    inference,
+    reliability,
+    metricScopes: metricScopes(Boolean(opts.onOff)),
+    balance: computeBalanceDiagnostics(zeroSums, zeroSums),
+    rawTotals: { cohortA: { off: offA, def: defA }, cohortB: { off: offB, def: defB } },
+    warnings: [],
     deltaCourt: computeDeltaCourtData({
       plugin: NBAPlugin,
       cohortAZones: ZONES_A,

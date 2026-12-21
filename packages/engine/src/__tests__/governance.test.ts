@@ -237,7 +237,8 @@ describe('runner governance + cache keys + empty-OR identity (ADR-0018)', () => 
       raw.stints,
       raw.events,
     );
-    expect(oracle.cohortA.possessions).toBe(0);
+    expect(oracle.cohortA.off.possessions).toBe(0);
+    expect(oracle.cohortB.off.possessions).toBe(0);
   });
 
   it('exposes dataset info and a SELECT 1 liveness probe through the isolated-connection path', async () => {

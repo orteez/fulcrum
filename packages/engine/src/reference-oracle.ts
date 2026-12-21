@@ -1,6 +1,4 @@
 import {
-  buildCohortMetrics,
-  type CohortMetrics,
   type FilterNode,
   type QueryAST,
   type RawTeamTotals,
@@ -99,9 +97,22 @@ function emptyTotals(): RawTeamTotals {
   };
 }
 
+export interface OracleCohortRaw {
+  off: RawTeamTotals;
+  def: RawTeamTotals;
+  /** Shot events counted for the zone / rim-frequency population (team in ON/OFF, subject otherwise). */
+  shotAttempts: number;
+  rimAttempts: number;
+}
+
+/**
+ * Raw per-cohort totals only. The oracle intentionally stops BEFORE the shared metric layer
+ * (`buildCohortMetrics`): metrics derived from these totals are checked by an independent
+ * reimplementation in the tests, so a mirrored bug in the metric layer cannot hide (ADR-0019).
+ */
 export interface OracleResult {
-  cohortA: CohortMetrics;
-  cohortB: CohortMetrics;
+  cohortA: OracleCohortRaw;
+  cohortB: OracleCohortRaw;
   zoneCountsA: Record<string, number>;
   zoneCountsB: Record<string, number>;
 }
@@ -229,20 +240,8 @@ export function evaluateQueryWithOracle(
   }
 
   return {
-    cohortA: buildCohortMetrics({
-      label: 'A',
-      off: offA,
-      def: defA,
-      subjectRimAttempts: rimA,
-      subjectTotalAttempts: totalA,
-    }),
-    cohortB: buildCohortMetrics({
-      label: 'B',
-      off: offB,
-      def: defB,
-      subjectRimAttempts: rimB,
-      subjectTotalAttempts: totalB,
-    }),
+    cohortA: { off: offA, def: defA, shotAttempts: totalA, rimAttempts: rimA },
+    cohortB: { off: offB, def: defB, shotAttempts: totalB, rimAttempts: rimB },
     zoneCountsA,
     zoneCountsB,
   };

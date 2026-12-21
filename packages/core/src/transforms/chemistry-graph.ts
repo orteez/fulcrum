@@ -1,5 +1,9 @@
 import type { QueryAST } from '../ast/query-ast.js';
 import type { PlayerMeta, TeamMeta } from '../schema/player.js';
+import { RATING_SIGMA } from './split-card.js';
+
+/** Pairs sharing fewer possessions (either side) than this are marked `lowSample`, never dropped. */
+export const MIN_EDGE_POSSESSIONS = 100;
 
 export type ChemistryNodeRole = 'subject' | 'with' | 'without' | 'neutral';
 
@@ -11,25 +15,38 @@ export interface ChemistryNode {
   jersey: number;
   role: ChemistryNodeRole;
   possessions: number;
-  offRtg: number;
-  defRtg: number;
-  netRtg: number;
+  offRtg: number | null;
+  /** Null when the player has no defensive possessions under the filter (never a fake 0). */
+  defRtg: number | null;
+  netRtg: number | null;
   /** Share of team shot attempts taken by this player when on court */
   shotShare: number;
-  /** Difference in subject's OffRtg/NetRtg when this player shares court vs baseline */
+  /**
+   * Percentage-point gap between this player's on-court shot share and the roster-average shot
+   * share. A descriptive usage gap, not a counterfactual about the subject.
+   */
   usageRipplePct: number;
-  netRtgRipple: number;
+  /** On/off: player's on-court NetRtg minus NetRtg of the team's possessions WITHOUT the player. */
+  netRtgRipple: number | null;
 }
 
 export interface ChemistryEdge {
   source: string;
   target: string;
   sharedPossessions: number;
-  offRtg: number;
-  defRtg: number;
-  netRtg: number;
-  /** Edge NetRtg minus team baseline NetRtg */
-  netRtgDelta: number;
+  sharedDefPossessions: number;
+  offRtg: number | null;
+  defRtg: number | null;
+  netRtg: number | null;
+  /**
+   * On/off against the complement: pair NetRtg minus NetRtg of the team's possessions without the
+   * pair (the baseline never contains the edge itself). Null when either side is undefined.
+   */
+  netRtgDelta: number | null;
+  /** Standard error of `netRtgDelta` (sigma 112 per side, four independent samples). */
+  netRtgDeltaSE: number | null;
+  /** Fewer than MIN_EDGE_POSSESSIONS shared possessions: shown, but flagged as unreliable. */
+  lowSample: boolean;
   isSubjectEdge: boolean;
 }
 
@@ -41,6 +58,7 @@ export interface ChemistryGraphData {
   teamBaselineDefRtg: number;
   nodes: ChemistryNode[];
   edges: ChemistryEdge[];
+  minEdgePossessions: number;
   queryTimeMs: number;
   footnote: string;
 }
@@ -71,7 +89,6 @@ export function computeChemistryGraphData(params: {
   teamBaseline: { offPoss: number; offPts: number; defPoss: number; defPts: number };
   nodeStats: readonly RawChemistryNodeStat[];
   edgeStats: readonly RawChemistryEdgeStat[];
-  subjectBaseShotShare: number;
   queryTimeMs: number;
   footnote: string;
 }): ChemistryGraphData {
@@ -86,8 +103,18 @@ export function computeChemistryGraphData(params: {
     footnote,
   } = params;
 
-  const baseOffRtg = teamBaseline.offPoss > 0 ? (teamBaseline.offPts / teamBaseline.offPoss) * 100 : 0;
-  const baseDefRtg = teamBaseline.defPoss > 0 ? (teamBaseline.defPts / teamBaseline.defPoss) * 100 : 0;
+  const rating = (pts: number, poss: number) => (poss > 0 ? (pts / poss) * 100 : null);
+  const net = (offPts: number, offPoss: number, defPts: number, defPoss: number) => {
+    const o = rating(offPts, offPoss);
+    const d = rating(defPts, defPoss);
+    return o === null || d === null ? null : o - d;
+  };
+  /** NetRtg of the team's possessions NOT in the given sub-sample (null if the complement is empty). */
+  const complementNet = (offPts: number, offPoss: number, defPts: number, defPoss: number) =>
+    net(teamBaseline.offPts - offPts, teamBaseline.offPoss - offPoss, teamBaseline.defPts - defPts, teamBaseline.defPoss - defPoss);
+
+  const baseOffRtg = rating(teamBaseline.offPts, teamBaseline.offPoss) ?? 0;
+  const baseDefRtg = rating(teamBaseline.defPts, teamBaseline.defPoss) ?? 0;
   const baseNetRtg = baseOffRtg - baseDefRtg;
 
   const nodeMap = new Map(nodeStats.map((n) => [n.playerId, n]));
@@ -106,11 +133,12 @@ export function computeChemistryGraphData(params: {
     const stat = nodeMap.get(p.id);
     const offPoss = stat?.offPoss ?? 0;
     const defPoss = stat?.defPoss ?? 0;
-    const offRtg = offPoss > 0 ? ((stat?.offPts ?? 0) / offPoss) * 100 : 0;
-    const defRtg = defPoss > 0 ? ((stat?.defPts ?? 0) / defPoss) * 100 : 0;
-    const netRtg = offRtg - defRtg;
+    const offRtg = rating(stat?.offPts ?? 0, offPoss);
+    const defRtg = rating(stat?.defPts ?? 0, defPoss);
+    const netRtg = offRtg === null || defRtg === null ? null : offRtg - defRtg;
     const shotShare =
       stat && stat.teamShotsWithPlayer > 0 ? stat.playerShots / stat.teamShotsWithPlayer : 0;
+    const without = complementNet(stat?.offPts ?? 0, offPoss, stat?.defPts ?? 0, defPoss);
 
     const role: ChemistryNodeRole =
       p.id === ast.subjectPlayerId
@@ -134,24 +162,35 @@ export function computeChemistryGraphData(params: {
       netRtg,
       shotShare,
       usageRipplePct: (shotShare - avgShotShare) * 100,
-      netRtgRipple: netRtg - baseNetRtg,
+      netRtgRipple: netRtg === null || without === null ? null : netRtg - without,
     };
   });
 
   const edges: ChemistryEdge[] = edgeStats
     .filter((e) => e.offPoss > 0 || e.defPoss > 0)
     .map((e) => {
-      const offRtg = e.offPoss > 0 ? (e.offPts / e.offPoss) * 100 : 0;
-      const defRtg = e.defPoss > 0 ? (e.defPts / e.defPoss) * 100 : 0;
-      const netRtg = offRtg - defRtg;
+      const offRtg = rating(e.offPts, e.offPoss);
+      const defRtg = rating(e.defPts, e.defPoss);
+      const netRtg = offRtg === null || defRtg === null ? null : offRtg - defRtg;
+      const without = complementNet(e.offPts, e.offPoss, e.defPts, e.defPoss);
+      const netRtgDelta = netRtg === null || without === null ? null : netRtg - without;
+      const offWo = teamBaseline.offPoss - e.offPoss;
+      const defWo = teamBaseline.defPoss - e.defPoss;
+      const netRtgDeltaSE =
+        netRtgDelta === null
+          ? null
+          : RATING_SIGMA * Math.sqrt(1 / e.offPoss + 1 / e.defPoss + 1 / offWo + 1 / defWo);
       return {
         source: e.playerA,
         target: e.playerB,
         sharedPossessions: Math.round(e.offPoss),
+        sharedDefPossessions: Math.round(e.defPoss),
         offRtg,
         defRtg,
         netRtg,
-        netRtgDelta: netRtg - baseNetRtg,
+        netRtgDelta,
+        netRtgDeltaSE,
+        lowSample: Math.min(e.offPoss, e.defPoss) < MIN_EDGE_POSSESSIONS,
         isSubjectEdge: e.playerA === ast.subjectPlayerId || e.playerB === ast.subjectPlayerId,
       };
     });
@@ -164,6 +203,7 @@ export function computeChemistryGraphData(params: {
     teamBaselineDefRtg: baseDefRtg,
     nodes,
     edges,
+    minEdgePossessions: MIN_EDGE_POSSESSIONS,
     queryTimeMs,
     footnote,
   };

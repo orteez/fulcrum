@@ -6,6 +6,7 @@ export default tseslint.config(
       '**/dist/**',
       '**/node_modules/**',
       'data/**',
+      '.claude/**',
       'eval-report.json',
       '**/*.config.*',
       '**/*.d.ts',

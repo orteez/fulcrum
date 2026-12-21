@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { QueryASTSchema, type QueryAST } from '@fulcrum/core';
+import { expectRawParity, refMetrics } from './oracle-helpers.js';
 import {
   astCacheKey,
   evaluateChemistryPairWithOracle,
@@ -107,16 +108,17 @@ describe('@fulcrum/engine', () => {
       const sqlRes = await runner.executeQuery(q.ast);
       const oracle = evaluateQueryWithOracle(q.ast, q.teamId, raw.stints, raw.events);
 
-      expect(sqlRes.cohortA.possessions, `${q.name} A poss`).toBe(oracle.cohortA.possessions);
-      expect(sqlRes.cohortB.possessions, `${q.name} B poss`).toBe(oracle.cohortB.possessions);
-      expect(sqlRes.cohortA.offRtg, `${q.name} A offRtg`).toBeCloseTo(oracle.cohortA.offRtg, 5);
-      expect(sqlRes.cohortA.defRtg, `${q.name} A defRtg`).toBeCloseTo(oracle.cohortA.defRtg, 5);
-      expect(sqlRes.cohortB.offRtg, `${q.name} B offRtg`).toBeCloseTo(oracle.cohortB.offRtg, 5);
-      expect(sqlRes.cohortB.defRtg, `${q.name} B defRtg`).toBeCloseTo(oracle.cohortB.defRtg, 5);
-      expect(sqlRes.cohortA.xOffRtg, `${q.name} A xOffRtg`).toBeCloseTo(oracle.cohortA.xOffRtg, 4);
-      expect(sqlRes.cohortA.tsPct, `${q.name} A tsPct`).toBeCloseTo(oracle.cohortA.tsPct, 5);
-      expect(sqlRes.cohortA.rimFreq, `${q.name} A rimFreq`).toBeCloseTo(oracle.cohortA.rimFreq, 5);
-      expect(sqlRes.cohortB.rimFreq, `${q.name} B rimFreq`).toBeCloseTo(oracle.cohortB.rimFreq, 5);
+      expectRawParity(q.name, sqlRes.rawTotals, oracle);
+      expect(sqlRes.cohortA.possessions, `${q.name} A poss`).toBe(Math.round(oracle.cohortA.off.possessions));
+      expect(sqlRes.cohortB.possessions, `${q.name} B poss`).toBe(Math.round(oracle.cohortB.off.possessions));
+      expect(sqlRes.cohortA.offRtg, `${q.name} A offRtg`).toBeCloseTo(refMetrics(oracle.cohortA).offRtg, 5);
+      expect(sqlRes.cohortA.defRtg, `${q.name} A defRtg`).toBeCloseTo(refMetrics(oracle.cohortA).defRtg, 5);
+      expect(sqlRes.cohortB.offRtg, `${q.name} B offRtg`).toBeCloseTo(refMetrics(oracle.cohortB).offRtg, 5);
+      expect(sqlRes.cohortB.defRtg, `${q.name} B defRtg`).toBeCloseTo(refMetrics(oracle.cohortB).defRtg, 5);
+      expect(sqlRes.cohortA.xOffRtg, `${q.name} A xOffRtg`).toBeCloseTo(refMetrics(oracle.cohortA).xOffRtg, 4);
+      expect(sqlRes.cohortA.tsPct, `${q.name} A tsPct`).toBeCloseTo(refMetrics(oracle.cohortA).tsPct, 5);
+      expect(sqlRes.cohortA.rimFreq, `${q.name} A rimFreq`).toBeCloseTo(refMetrics(oracle.cohortA).rimFreq, 5);
+      expect(sqlRes.cohortB.rimFreq, `${q.name} B rimFreq`).toBeCloseTo(refMetrics(oracle.cohortB).rimFreq, 5);
       const expectedTotalA = Object.values(oracle.zoneCountsA).reduce((a, b) => a + b, 0);
       const expectedTotalB = Object.values(oracle.zoneCountsB).reduce((a, b) => a + b, 0);
       expect(sqlRes.deltaCourt.totalWithShots, `${q.name} totalWithShots`).toBe(expectedTotalA);
@@ -151,8 +153,8 @@ describe('@fulcrum/engine', () => {
     for (const ast of asts) {
       const sqlRes = await runner.executeQuery(ast);
       const oracle = evaluateQueryWithOracle(ast, 'den', raw.stints, raw.events);
-      expect(sqlRes.cohortA.possessions).toBe(oracle.cohortA.possessions);
-      expect(sqlRes.cohortB.possessions).toBe(oracle.cohortB.possessions);
+      expect(sqlRes.cohortA.possessions).toBe(Math.round(oracle.cohortA.off.possessions));
+      expect(sqlRes.cohortB.possessions).toBe(Math.round(oracle.cohortB.off.possessions));
       const expectedTotalA = Object.values(oracle.zoneCountsA).reduce((a, b) => a + b, 0);
       expect(sqlRes.deltaCourt.totalWithShots).toBe(expectedTotalA);
 
@@ -203,9 +205,9 @@ describe('@fulcrum/engine', () => {
     const top10Oracle = evaluateQueryWithOracle(vsTop10Ast, 'den', raw.stints, raw.events);
     expect(top10Res.cohortA.defPossessions).toBeGreaterThan(0);
     expect(top10Res.cohortA.defRtg).toBeGreaterThan(0);
-    expect(top10Res.cohortA.defPossessions).toBe(top10Oracle.cohortA.defPossessions);
-    expect(top10Res.cohortA.defRtg).toBeCloseTo(top10Oracle.cohortA.defRtg, 5);
-    expect(top10Res.cohortB.defRtg).toBeCloseTo(top10Oracle.cohortB.defRtg, 5);
+    expect(top10Res.cohortA.defPossessions).toBe(Math.round(top10Oracle.cohortA.def.possessions));
+    expect(top10Res.cohortA.defRtg).toBeCloseTo(refMetrics(top10Oracle.cohortA).defRtg, 5);
+    expect(top10Res.cohortB.defRtg).toBeCloseTo(refMetrics(top10Oracle.cohortB).defRtg, 5);
 
     const chemTop10 = await runner.executeChemistryQuery(vsTop10Ast);
     const pairTop10 = evaluateChemistryPairWithOracle(
@@ -233,8 +235,8 @@ describe('@fulcrum/engine', () => {
     });
     const b2bRes = await runner.executeQuery(b2bAst);
     const b2bOracle = evaluateQueryWithOracle(b2bAst, 'den', raw.stints, raw.events);
-    expect(b2bRes.cohortA.defPossessions).toBe(b2bOracle.cohortA.defPossessions);
-    expect(b2bRes.cohortA.defRtg).toBeCloseTo(b2bOracle.cohortA.defRtg, 5);
+    expect(b2bRes.cohortA.defPossessions).toBe(Math.round(b2bOracle.cohortA.def.possessions));
+    expect(b2bRes.cohortA.defRtg).toBeCloseTo(refMetrics(b2bOracle.cohortA).defRtg, 5);
 
     // Legacy stints.parquet compatibility (no defense_context_flags column)
     const legacyDir = path.join(os.tmpdir(), `fulcrum-legacy-test-${Date.now()}`);
@@ -258,8 +260,8 @@ describe('@fulcrum/engine', () => {
       }
       legacyRunner = await FulcrumQueryRunner.create(legacyDir);
       const legacyRes = await legacyRunner.executeQuery(vsTop10Ast);
-      expect(legacyRes.cohortA.defPossessions).toBe(top10Oracle.cohortA.defPossessions);
-      expect(legacyRes.cohortA.defRtg).toBeCloseTo(top10Oracle.cohortA.defRtg, 5);
+      expect(legacyRes.cohortA.defPossessions).toBe(Math.round(top10Oracle.cohortA.def.possessions));
+      expect(legacyRes.cohortA.defRtg).toBeCloseTo(refMetrics(top10Oracle.cohortA).defRtg, 5);
     } finally {
       legacyRunner?.close();
       fs.rmSync(legacyDir, { recursive: true, force: true });
@@ -282,8 +284,8 @@ describe('@fulcrum/engine', () => {
 
     expect(sqlRes.deltaCourt.totalWithShots).toBe(expectedTotalA);
     expect(sqlRes.deltaCourt.totalWithoutShots).toBe(expectedTotalB);
-    expect(sqlRes.cohortA.rimFreq).toBeCloseTo(oracle.cohortA.rimFreq, 5);
-    expect(sqlRes.cohortB.rimFreq).toBeCloseTo(oracle.cohortB.rimFreq, 5);
+    expect(sqlRes.cohortA.rimFreq).toBeCloseTo(refMetrics(oracle.cohortA).rimFreq, 5);
+    expect(sqlRes.cohortB.rimFreq).toBeCloseTo(refMetrics(oracle.cohortB).rimFreq, 5);
 
     const shotShareItem = sqlRes.fingerprint?.items.find((x) => x.metricId === 'shotShare');
     expect(shotShareItem).toBeDefined();
@@ -549,8 +551,8 @@ describe('@fulcrum/engine', () => {
         const spy = queryAllSpy(cached);
         const ast = astFor();
         const results = await Promise.all(Array.from({ length: 12 }, () => cached.executeQuery(ast)));
-        // One execution = 4 isolated DuckDB statements (off, def, zones, dots).
-        expect(spy).toHaveBeenCalledTimes(4);
+        // One execution = 6 isolated DuckDB statements (off, def, zones, dots, game clusters, balance).
+        expect(spy).toHaveBeenCalledTimes(6);
         expect(cached.cacheStats()).toMatchObject({ hits: 11, misses: 1, size: 1 });
         for (const r of results) expect(r).toEqual(results[0]);
         // Sharers get independent copies, not the same object.
@@ -599,7 +601,7 @@ describe('@fulcrum/engine', () => {
         const ast = astFor();
         const a = await off.executeQuery(ast);
         const b = await off.executeQuery(ast);
-        expect(spy).toHaveBeenCalledTimes(8); // both executions hit DuckDB
+        expect(spy).toHaveBeenCalledTimes(12); // both executions hit DuckDB (6 statements each)
         expect(off.cacheStats()).toMatchObject({ hits: 0, misses: 0, size: 0, maxSize: 0, bytes: 0 });
         expect(stripTiming(a)).toEqual(stripTiming(b));
         expect(stripTiming(a)).toEqual(stripTiming(await runner.executeQuery(ast)));
