@@ -14,6 +14,7 @@ import {
   type GameClusterRow,
   type RawTeamTotals,
 } from '../transforms/split-card.js';
+import { X_NET_RATING_SIGMA, X_RATING_SIGMA } from '../transforms/split-card.js';
 import { ratioSumsFromPairs, ratioVariance } from '../stats/inference.js';
 
 export function createSimRng(seed: number): () => number {
@@ -445,6 +446,88 @@ export function simulateDeltaCoverage(opts: {
     meanFlagRate[metric] = (flagged[metric] ?? 0) / opts.trials;
   }
   return { trials: opts.trials, coverage, truth, worstCoverage: Math.min(...Object.values(coverage)), meanFlagRate };
+}
+
+/**
+ * BH detection power on a seeded KNOWN shift (the complement of the null gates: a gate that only bounds false
+ * flags passes a "never flag anything" regression, e.g. Bonferroni in place of Benjamini-Hochberg). Cohort A
+ * truly shoots +8 pts of make probability better on offense and 5 worse allowed on defense over a 48-game
+ * season; the rating/eFG% deltas must be flagged `distinguishable` at a minimum rate. Measured over 800 trials
+ * (seed 3): BH offRtg 62% / netRtg 72% / eFG% 68%; Bonferroni over the same family 41% / 61% / 56%.
+ */
+export const KNOWN_SHIFT_SCENARIO = { shiftA: 0.08, defShiftA: -0.05, games: 48, seed: 3 } as const;
+
+export function simulateKnownShiftDetection(opts: { trials: number }) {
+  const r = simulateDeltaCoverage({ trials: opts.trials, ...KNOWN_SHIFT_SCENARIO });
+  const f = r.meanFlagRate;
+  const meanDetection = ((f['offRtg'] ?? 0) + (f['netRtg'] ?? 0) + (f['efgPct'] ?? 0)) / 3;
+  return { trials: opts.trials, detection: f, meanDetection, worstCoverage: r.worstCoverage };
+}
+
+/**
+ * Calibration of the EXPECTED-rating standard errors (`X_RATING_SIGMA`, `X_NET_RATING_SIGMA`, pts/100 poss)
+ * against data. Input is any list of one-sided stints (possessions + expected points); the generator's stints
+ * are the reference population the constants were measured on. Two checks:
+ *  - `pooledSigma`: the possession-weighted SD of per-possession expected points (x100), vs `X_RATING_SIGMA`;
+ *  - `zSd`: draw many disjoint cohort PAIRS of ~`possPerCohort` possessions from a random shuffle; the empirical
+ *    SD of (xRtg_A - xRtg_B) divided by the claimed SE `X_NET_RATING_SIGMA / sqrt(poss)` must be ~1.
+ * Changing either constant (or the generator's shot-selection variance) moves these away from 1 and fails the gate.
+ */
+export function simulateXRatingSeCalibration(
+  stints: ReadonlyArray<{ possessions: number; expected_points: number }>,
+  opts: { seed: number; pairs?: number; possPerCohort?: number },
+) {
+  const rows = stints.filter((s) => s.possessions > 0);
+  const totalPoss = rows.reduce((a, s) => a + s.possessions, 0);
+  const rate = rows.reduce((a, s) => a + s.expected_points, 0) / totalPoss;
+  const varPerPoss = rows.reduce((a, s) => a + (s.expected_points - rate * s.possessions) ** 2, 0) / totalPoss;
+  const pooledSigma = 100 * Math.sqrt(varPerPoss);
+
+  const target = opts.possPerCohort ?? 1500;
+  const wantPairs = opts.pairs ?? 2000;
+  const rng = createSimRng(opts.seed);
+  const idx = rows.map((_, i) => i);
+  const deltas: number[] = [];
+  let sePossSum = 0;
+  while (deltas.length < wantPairs) {
+    for (let i = idx.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [idx[i], idx[j]] = [idx[j]!, idx[i]!];
+    }
+    let pos = 0;
+    while (deltas.length < wantPairs) {
+      const cohorts: Array<{ poss: number; x: number }> = [];
+      for (let c = 0; c < 2; c++) {
+        let poss = 0;
+        let x = 0;
+        while (poss < target && pos < idx.length) {
+          const s = rows[idx[pos++]!]!;
+          poss += s.possessions;
+          x += s.expected_points;
+        }
+        if (poss < target) break;
+        cohorts.push({ poss, x });
+      }
+      if (cohorts.length < 2) break;
+      const [a, b] = cohorts as [{ poss: number; x: number }, { poss: number; x: number }];
+      deltas.push(100 * (a.x / a.poss - b.x / b.poss));
+      sePossSum += 1 / a.poss + 1 / b.poss;
+    }
+  }
+  const mean = deltas.reduce((a, d) => a + d, 0) / deltas.length;
+  const empiricalSd = Math.sqrt(deltas.reduce((a, d) => a + (d - mean) ** 2, 0) / (deltas.length - 1));
+  // Claimed SE of a delta between cohorts with poss pA, pB: sigma * sqrt(1/pA + 1/pB) (== X_NET_RATING_SIGMA/sqrt(P) for equal P).
+  const claimedSe = X_RATING_SIGMA * Math.sqrt(sePossSum / deltas.length);
+  const claimedSeNet = X_NET_RATING_SIGMA / Math.sqrt(target);
+  return {
+    pooledSigma,
+    pairs: deltas.length,
+    empiricalSd,
+    claimedSe: claimedSeNet,
+    claimedSeFromRating: claimedSe,
+    /** empirical / claimed, using the `X_NET_RATING_SIGMA` the app actually uses for expected net rating. */
+    zSd: empiricalSd / claimedSeNet,
+  };
 }
 
 /**

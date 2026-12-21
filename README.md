@@ -53,6 +53,9 @@ See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are
 | `HEALTH_DETAIL` | unset | `1` serves cache/governor/manifest/warnings at `/api/health?detail=1`; the default `/api/health` body is only `{status, dataset: {source}}` and reuses one `SELECT 1` for ~2s |
 | `BODY_LIMIT_BYTES` | `262144` | Max POST body; larger returns `413`. Positive integer, at most `8388608` (8 MiB); `0`/garbage is a startup error |
 | `PORT` | `3001` | Blank is treated as unset; must be 1-65535 |
+| `HOST` | `0.0.0.0` | Interface the API binds to inside its process/container (blank = default). Compose publishes it on `BIND_ADDR` (loopback by default) |
+| `DATA_DIR` | `./data` (`/app/data` in the image) | Directory holding `teams/players/stints/events.parquet` and `MANIFEST.json`; also honoured by `pnpm seed` and, if set, audited by `pnpm eval` (which otherwise seeds its own temp dir) |
+| `STATIC_DIR` | unset (API only) | Directory of the built SPA to serve from `/` (`/app/apps/web/dist` in the image); unset serves the API only |
 | `LLM_BASE_URL` | OpenAI | Must be `https://` (`http://` only for localhost) |
 | `EXPOSE_SQL_PREVIEW` | unset | `1` includes `sqlPreview` in `/api/query` responses (debug) |
 
@@ -72,31 +75,43 @@ See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are
 
 AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list; `sport` is at most 32 characters and is never echoed in errors or logs. `/api/health` returns `{status, dataset: {source}}` (`synthetic` or `external`) and `503 {status: "degraded"}` when DuckDB is unreachable; the manifest version, cache/governor stats and `dataset.warnings` (e.g. an external dataset without a `MANIFEST.json`, which is trusted by file magic only and never auto-migrated) need `HEALTH_DETAIL=1` and `?detail=1`.
 
-**Production data path.** Seeding inside server boot takes ~8s (default scale) to ~100s (9x) before the port opens. In production run the init step once instead (idempotent, lock-protected, atomic): `docker run --rm -v fulcrum-data:/app/data fulcrum:local node packages/engine/dist/seed.js` (`--force` to regenerate). `docker-compose.yml` uses a named volume, `init: true` and `stop_grace_period: 60s` (a SIGTERM mid-seed needs time to abort and clean up), a read-only root filesystem, dropped capabilities, resource limits (`mem_limit: 3g`: DuckDB 1 GiB + the 512 MiB `/tmp` tmpfs that the cgroup also charges + Node + headroom) and a loopback-only port binding by default (`BIND_ADDR=0.0.0.0` to expose; if you bind-mount a host directory instead of the volume, `chown -R 1000:1000` it first).
+**Production data path.** Seeding inside server boot takes roughly 10-25 s at the default scale (measured 9-27 s on a 12-core machine under load; ~8 s idle) before the port opens, and about 10x that at 9x scale (~100 s measured once). There is no environment or CLI scale knob: scale is the `games` option of the generator (default `168` games, seed `20260421`), reachable only programmatically (`ensureDataset(dir, { generate: { games, seed } })` / `writeDatasetToParquet(dir, { games, seed })`); the default is the dataset pinned by the content golden (ADR-0010). In production run the init step once instead (idempotent, lock-protected, atomic): `docker run --rm -v fulcrum-data:/app/data fulcrum:local node packages/engine/dist/seed.js` (`--force` to regenerate). `docker-compose.yml` uses a named volume, `init: true` and `stop_grace_period: 60s` (a SIGTERM mid-seed needs time to abort and clean up), a read-only root filesystem, dropped capabilities, resource limits (`mem_limit: 3g`: DuckDB 1 GiB + the 512 MiB `/tmp` tmpfs that the cgroup also charges + Node + headroom) and a loopback-only port binding by default (`BIND_ADDR=0.0.0.0` to expose; if you bind-mount a host directory instead of the volume, `chown -R 1000:1000` it first).
 
 ## Local Development & Verification
 
 ```bash
 pnpm install
 pnpm seed        # Idempotent atomic seed of ./data (--force to regenerate)
-pnpm adr:check   # Validate docs/adr/ records and INDEX.md parity
+pnpm adr:check   # Validate docs/adr/ records, INDEX.md parity and doc path references
+pnpm test        # vitest, straight from source: no build needed on a fresh clone
+pnpm typecheck   # src AND test files, from source (tsconfig.test.json per package)
 pnpm check       # Run build, typecheck, lint, test, and all eval gates
 pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 ```
 
+`pnpm build` (core, engine, api, web, eval, in that order) is only needed for `pnpm dev`, the Docker image and the emitted `dist/`; tests, type-checking and `pnpm eval` resolve `@fulcrum/*` to package `src/`, so a stale `dist/` can never make them test old code. Test files are type-checked but not emitted to `dist/`.
+
 ### Evaluation Gates (`pnpm eval`)
 
-- **OLAP Latency**: 50 diverse WOWY + context queries — gate: `p95 < 100ms`
-- **Oracle Accuracy Audit**: 14 complex queries comparing DuckDB SQL vs brute-force TypeScript oracle (including defensive `vs_top10_def`, `duration_sec`, and `rimFreq`) — gate: `100%` exact parity
-- **NL → AST Compiler & URL Codec**: 26 golden queries plus the NL transparency cases (ADR-0020) — gate: `>= 95%` exact match, `100%` Zod valid & lossless codec round-trip
-- **API End-to-End Audit**: Fastify route tests (incl. 400/500 split and request ids) — gate: `100%` pass & `< 100ms`
-- **ADR Governance Audit**: Validates sequential ADRs, metadata, sections, `INDEX.md` parity, and that every concrete `packages/...` / `apps/...` path mentioned in an ADR exists — gate: `100%`
-- **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency & pair oracle parity — gate: `< 100ms` & exact match
-- **Oracle Raw-Total Property Test**: 100 seeded random valid ASTs, SQL vs brute-force oracle on raw `RawTeamTotals` (before the metric layer) — gate: `100%` exact
-- **Null Simulation & Coverage**: Delta Court vectors under a random split, BH false-flag rate, TS% and game-clustered interval coverage (ADR-0019) — gate: vectors `<= 10%`, coverage `>= 93%`
-- **Luck Calibration**: pooled league/shot actual-minus-expected over 5 seeds — gate: `|z| < 2.5`
-- **Query Result Cache**: warm vs cold latency over the 50 benchmark queries — gate: warm `p95 < 10ms`, `< cold p50 / 5`, and `100%` exact cache hits
-- **Integrity & Governance Audit**: dataset integrity, AST/body limits, bounded errors, cache cardinality and limiter-bypass invariants (ADR-0017, ADR-0018) — gate: `100%` of invariants hold
+`pnpm eval` writes `eval-report.json` and exits non-zero if any gate fails. It is hermetic: it seeds its own temp data directory (set `DATA_DIR` to audit another one) and resolves `@fulcrum/*` from source. The authoritative thresholds live in `packages/eval/src/run-eval.ts` (each gate prints its own threshold in the scorecard); this list mirrors them.
+
+**Latency policy.** Every latency gate is a p95 over repeated samples after a discarded warm-up, with one bounded retry of a failing attempt (`packages/eval/src/latency.ts`); no gate depends on one sample's `max`. A slowed query still fails them (an artificial +100 ms per DuckDB statement fails the OLAP, API and chemistry/ribbons gates in both attempts). Functional tests carry only generous sanity bounds.
+
+- **OLAP Latency**: 50 diverse WOWY + context queries x 3 passes (150 samples, 5-query warm-up) - gate: `p95 < 100ms`
+- **Query Result Cache**: warm vs cold latency over the 50 benchmark queries - gate: warm `p95 < 10ms`, `< cold p50 / 5`, and `100%` exact cache hits
+- **Oracle Accuracy Audit**: 14 complex queries comparing DuckDB SQL vs the brute-force TypeScript oracle on raw team totals (12 fields x cohort x side, including `vs_top10_def`, `duration_sec`, `rimFreq`) - gate: `100%` exact parity
+- **Oracle Raw-Total Property Test**: 100 seeded random valid ASTs, SQL vs oracle on `RawTeamTotals` before the metric layer - gate: `100%` exact
+- **Null Simulation & Coverage** (ADR-0019): Delta Court vectors under a random split `<= 10%` (power `>= 85%`); BH any-flag under the null `<= 7%` with per-metric miss `<= 6.5%` (2500 trials); correlated offense/defense windows `<= 8%` / `<= 7%`; concentrated cohorts `0%` below 3 games, `<= 9%` at 3-5, `<= 7%` at 12; non-null interval coverage `>= 93%`; **BH power on a seeded known shift** (+8/-5 points of make probability): offRtg flagged `>= 50%` and mean(off, net, eFG%) `>= 60%` (Bonferroni in place of BH measures 41% / 53% and fails, as does a never-flag regression); pace `z` sd in `(0.93, 1.07)` with the legacy independent-sides SE still caught (`> 1.2`); TS% coverage `>= 93%`, Wilson `>= 93%`, game-cluster coverage `>= 92%`
+- **Luck Calibration**: out-of-sample expected points over 5 seeds - gate: `|pooled z| < 2.5`, true-skill residual slope within `[-0.05, 0.3 x zone-only control]`, calibration slope in `(0.8, 1.2)`, shooter `z^2 < 1.5`, zero own-game leakage, stint xPts = shot xPts + `0.8 x FTA`
+- **Expected-Rating SE Calibration**: the SE constants (`X_RATING_SIGMA 46`, `X_NET_RATING_SIGMA 65`, `PACE_SIGMA_PER_SQRT_POSS 18`) against generator stints - gate: pooled per-possession SD within `3%` of 46, and the empirical SD of expected-net-rating differences between disjoint cohorts over the claimed `65 / sqrt(poss)` in `(0.95, 1.05)`
+- **Dataset Content Golden** (ADR-0010): canonical sha256 of the seeded dataset (`generateNbaDataset(168 games, seed 20260421)`) equals the pinned `GOLDEN_DATASET_DIGEST`, `GENERATOR_VERSION` equals the golden's, and the evaluated data directory's manifest was written by this generator version
+- **NL -> AST Compiler & URL Codec**: every one of the 26 golden queries must parse **exactly** (`nlExact === total`; the only exception is an explicit, reviewed `NL_EXPECTED_FAILURES` allowlist in `run-eval.ts`, empty by default), plus `100%` Zod-valid and lossless codec round trip and all 11 NL transparency cases (ADR-0020)
+- **API End-to-End Audit**: Fastify route tests (incl. 400/500 split and request ids) on an uncached runner, 4 passes - gate: `100%` pass on every pass and `p95 < 100ms`
+- **ADR Governance Audit**: sequential ADRs, metadata, sections, `INDEX.md` parity, and every concrete `packages/...` / `apps/...` path in an ADR, `AGENTS.md`, `README.md`, `CLAUDE.md`, `GEMINI.md` or the Copilot instructions exists - gate: `100%`
+- **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency and pair oracle parity - gate: `p95 < 100ms` (10 samples after warm-up) and exact match
+- **Integrity & Governance Audit**: dataset integrity, AST/body limits, bounded errors, cache cardinality and limiter-bypass invariants (ADR-0017, ADR-0018) - gate: `100%` of invariants hold
+
+Unit-level companions (vitest): `oracle-independence.test.ts` (the oracle and `oracle-helpers.ts` import no SQL compiler, runner, DuckDB or metric layer), `dataset-golden.test.ts` (content digest and SE calibration), and literal-value assertions for the rating-SE constants.
 
 ## CI
 

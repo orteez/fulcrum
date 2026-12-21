@@ -17,6 +17,11 @@ import {
   simulateDeltaCourtNull,
   simulateDeltaCourtPower,
   simulateGlobalNullInference,
+  simulateKnownShiftDetection,
+  simulateXRatingSeCalibration,
+  X_NET_RATING_SIGMA,
+  X_RATING_SIGMA,
+  PACE_SIGMA_PER_SQRT_POSS,
   simulatePaceSe,
   simulateTsCoverage,
   simulateWilsonCoverage,
@@ -25,6 +30,12 @@ import {
 } from '@fulcrum/core';
 import {
   applyOutOfSampleExpectedValues,
+  datasetContentDigest,
+  GENERATOR_VERSION,
+  GOLDEN_DATASET,
+  GOLDEN_DATASET_DIGEST,
+  GOLDEN_DATASET_GENERATOR_VERSION,
+  readManifest,
   compileFilterNodeToSql,
   acquireSeedLock,
   diagnoseExpectedValues,
@@ -43,6 +54,7 @@ import {
 } from '@fulcrum/engine';
 import { createServer, NBA_PRESET_QUERIES, rateLimitKey, readEdgeEnv, FixedWindowRateLimiter } from '@fulcrum/api';
 import { validateAdrs } from './adr-validator.js';
+import { measureLatencyP95 } from './latency.js';
 
 function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -68,6 +80,14 @@ function rawTotalsMatch(sql: QueryResult['rawTotals'], oracle: ReturnType<typeof
   return true;
 }
 
+/**
+ * Golden NL cases that are KNOWN to parse wrongly, by id. Deliberately empty: the NL gate requires EVERY golden
+ * case to be an exact parse (`nlExact === total`), so one wrong parse fails `pnpm eval` (a `>= 95%` ratio let a
+ * wrong golden parse through). Adding an id here is a documented, reviewed exception (say why, and link the
+ * issue, in the commit); a listed case that starts passing is reported as `staleAllowlist` and also fails.
+ */
+const NL_EXPECTED_FAILURES: readonly string[] = [];
+
 interface GateResult {
   name: string;
   passed: boolean;
@@ -78,9 +98,14 @@ interface GateResult {
 
 async function runEval() {
   const repoRoot = path.resolve(process.cwd(), '../..');
-  const dataDir = process.env['DATA_DIR']
-    ? path.resolve(process.env['DATA_DIR'])
-    : path.join(repoRoot, 'data');
+  // Hermetic by default: eval seeds its OWN temp data dir, so a stale `./data` from an older generator can never
+  // change an eval result. Set `DATA_DIR` to audit a specific directory instead; it must then carry a manifest
+  // written by this build's generator (checked below) or the "Dataset Content Golden" gate fails.
+  const explicitDataDir = process.env['DATA_DIR']?.trim() ? path.resolve(process.env['DATA_DIR'].trim()) : null;
+  const dataDir = explicitDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fulcrum-eval-data-'));
+  const cleanupDataDir = () => {
+    if (!explicitDataDir) fs.rmSync(dataDir, { recursive: true, force: true });
+  };
 
   // Atomic, lock-protected, manifest-gated seed (ADR-0017); never overwrites a non-empty dir.
   await ensureDataset(dataDir);
@@ -142,24 +167,24 @@ async function runEval() {
     // Warmup 1 query so DuckDB planner caches are warm
     await runner.executeQuery(benchmarkAsts[0]!);
 
-    const latencies: number[] = [];
-    for (const ast of benchmarkAsts) {
-      const res = await runner.executeQuery(ast);
-      latencies.push(res.queryTimeMs);
-    }
-    latencies.sort((a, b) => a - b);
+    // p95 over 3 passes (150 samples) after a 5-query warm-up, one bounded retry (see latency.ts).
+    const olap = await measureLatencyP95(
+      async (i) => (await runner.executeQuery(benchmarkAsts[(i < 0 ? -1 - i : i) % benchmarkAsts.length]!)).queryTimeMs,
+      { gateMs: 100, warmup: 5, samples: benchmarkAsts.length * 3 },
+    );
+    const latencies = olap.samples;
     const minMs = latencies[0] ?? 0;
-    const p50Ms = percentile(latencies, 50);
-    const p95Ms = percentile(latencies, 95);
+    const p50Ms = olap.p50Ms;
+    const p95Ms = olap.p95Ms;
     const p99Ms = percentile(latencies, 99);
-    const maxMs = latencies[latencies.length - 1] ?? 0;
+    const maxMs = olap.maxMs;
 
     gates.push({
       name: 'OLAP Latency (50 WOWY queries)',
-      passed: p95Ms < 100,
-      metric: `p95=${p95Ms.toFixed(2)}ms (p50=${p50Ms.toFixed(2)}ms, max=${maxMs.toFixed(2)}ms)`,
-      threshold: 'p95 < 100ms',
-      details: { queries: benchmarkAsts.length, minMs, p50Ms, p95Ms, p99Ms, maxMs },
+      passed: olap.passed,
+      metric: `p95=${p95Ms.toFixed(2)}ms (p50=${p50Ms.toFixed(2)}ms, max=${maxMs.toFixed(2)}ms, ${latencies.length} samples, ${olap.attempts} attempt(s))`,
+      threshold: 'p95 < 100ms over 3 passes after warm-up (one retry allowed)',
+      details: { queries: benchmarkAsts.length, minMs, p50Ms, p95Ms, p99Ms, maxMs, attempts: olap.attempts, attemptP95s: olap.attemptP95s },
     });
 
     /* ---------------------------------------------------------------------- */
@@ -371,6 +396,8 @@ async function runEval() {
     ) as Record<number, ReturnType<typeof simulateConcentratedNull>>;
     const nonNull = simulateDeltaCoverage({ trials: 2000, seed: 9 });
     const paceSe = simulatePaceSe({ trials: 2000, seed: 5 });
+    // Power, not only false alarms: a never-flag / over-conservative (e.g. Bonferroni) regression passes every null gate.
+    const shiftPower = simulateKnownShiftDetection({ trials: 800 });
     const tsCov = simulateTsCoverage({ trials: 1500, seed: 2718 });
     const wilsonCov = simulateWilsonCoverage({ trials: 2000, seed: 31337 });
     const clusterCov = simulateClusterCoverage({ trials: 600, seed: 8080 });
@@ -391,6 +418,8 @@ async function runEval() {
         corrNull.anyFlagRate <= 0.08 &&
         corrNull.worstUnadjustedMissRate <= 0.07 &&
         concOk &&
+        shiftPower.detection['offRtg']! >= 0.5 &&
+        shiftPower.meanDetection >= 0.6 &&
         nonNull.worstCoverage >= 0.93 &&
         paceSe.zSd > 0.93 &&
         paceSe.zSd < 1.07 &&
@@ -400,10 +429,10 @@ async function runEval() {
         tsCov.inBounds &&
         wilsonCov.worstCoverage >= 0.93 &&
         clusterCov.clusterCoverage >= 0.92,
-      metric: `court null vectors ${pct(courtNull.gatedRate)}% (legacy ${pct(courtNull.legacyRate, 0)}%), power ${pct(courtPower.powerRate, 0)}%, BH any-flag ${pct(bhNull.anyFlagRate)}% / worst per-metric miss ${pct(bhNull.worstUnadjustedMissRate)}% (${bhNull.trials} trials), correlated sides ${pct(corrNull.anyFlagRate)}% / ${pct(corrNull.worstUnadjustedMissRate)}%, concentrated any-flag 1/2/3/5/12 games ${[1, 2, 3, 5, 12].map((k) => pct(concNull[k]!.anyFlagRate)).join('/')}%, non-null coverage ${pct(nonNull.worstCoverage)}%, pace z sd ${paceSe.zSd.toFixed(2)} (legacy ${paceSe.zSdLegacy.toFixed(2)}), TS% cover ${pct(tsCov.coverageNew)}% (legacy ${pct(tsCov.coverageLegacy)}%), cluster cover ${pct(clusterCov.clusterCoverage)}% (const ${pct(clusterCov.constantCoverage)}%)`,
+      metric: `court null vectors ${pct(courtNull.gatedRate)}% (legacy ${pct(courtNull.legacyRate, 0)}%), power ${pct(courtPower.powerRate, 0)}%, BH any-flag ${pct(bhNull.anyFlagRate)}% / worst per-metric miss ${pct(bhNull.worstUnadjustedMissRate)}% (${bhNull.trials} trials), correlated sides ${pct(corrNull.anyFlagRate)}% / ${pct(corrNull.worstUnadjustedMissRate)}%, concentrated any-flag 1/2/3/5/12 games ${[1, 2, 3, 5, 12].map((k) => pct(concNull[k]!.anyFlagRate)).join('/')}%, non-null coverage ${pct(nonNull.worstCoverage)}%, BH detection of a known +8/-5 shift: offRtg ${pct(shiftPower.detection['offRtg']!, 0)}% / netRtg ${pct(shiftPower.detection['netRtg']!, 0)}% / eFG% ${pct(shiftPower.detection['efgPct']!, 0)}% (mean ${pct(shiftPower.meanDetection, 0)}%), pace z sd ${paceSe.zSd.toFixed(2)} (legacy ${paceSe.zSdLegacy.toFixed(2)}), TS% cover ${pct(tsCov.coverageNew)}% (legacy ${pct(tsCov.coverageLegacy)}%), cluster cover ${pct(clusterCov.clusterCoverage)}% (const ${pct(clusterCov.constantCoverage)}%)`,
       threshold:
-        'BH any-flag <= 7%, per-metric miss <= 6.5% (>= 2000 trials); correlated sides <= 8% / 7%; concentrated cohorts 0% below 3 games, <= 9% at 3-5, <= 7% at 12; non-null coverage >= 93%; pace z sd in (0.93, 1.07); null vectors <= 10%, power >= 85%; coverage >= 93%',
-      details: { courtNull, courtPower, bhNull, corrNull, concNull, nonNull, paceSe, tsCov, wilsonCov, clusterCov },
+        'BH any-flag <= 7%, per-metric miss <= 6.5% (>= 2000 trials); correlated sides <= 8% / 7%; concentrated cohorts 0% below 3 games, <= 9% at 3-5, <= 7% at 12; non-null coverage >= 93%; BH detection of the seeded known shift: offRtg >= 50% and mean(off, net, eFG%) >= 60% (Bonferroni measures 41% / 53%); pace z sd in (0.93, 1.07); null vectors <= 10%, power >= 85%; coverage >= 93%',
+      details: { shiftPower, courtNull, courtPower, bhNull, corrNull, concNull, nonNull, paceSe, tsCov, wilsonCov, clusterCov },
     });
 
     /* ---------------------------------------------------------------------- */
@@ -452,17 +481,55 @@ async function runEval() {
     });
 
     /* ---------------------------------------------------------------------- */
+    /* Gate 2e: Expected-rating SE calibration (the constants are measured, not free) */
+    /* ---------------------------------------------------------------------- */
+    const xCal = simulateXRatingSeCalibration(oracleData.stints, { seed: 2 });
+    const xPooledErr = Math.abs(xCal.pooledSigma / X_RATING_SIGMA - 1);
+    gates.push({
+      name: 'Expected-Rating SE Calibration',
+      passed:
+        [X_RATING_SIGMA, X_NET_RATING_SIGMA, PACE_SIGMA_PER_SQRT_POSS].join('/') === '46/65/18' &&
+        xPooledErr < 0.03 &&
+        xCal.zSd > 0.95 &&
+        xCal.zSd < 1.05,
+      metric: `pooled sd ${xCal.pooledSigma.toFixed(2)} vs X_RATING_SIGMA ${X_RATING_SIGMA} (${(xPooledErr * 100).toFixed(1)}% off), empirical SD of xNetRtg differences ${xCal.empiricalSd.toFixed(3)} vs claimed ${xCal.claimedSe.toFixed(3)} (z sd ${xCal.zSd.toFixed(3)}, ${xCal.pairs} cohort pairs)`,
+      threshold: 'constants 46/65/18 as measured; pooled sd within 3% of X_RATING_SIGMA; empirical/claimed SE of expected net-rating deltas in (0.95, 1.05)',
+      details: { ...xCal, X_RATING_SIGMA, X_NET_RATING_SIGMA, PACE_SIGMA_PER_SQRT_POSS },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 2f: Dataset Content Golden (ADR-0010) + on-disk dataset provenance */
+    /* ---------------------------------------------------------------------- */
+    const contentDigest = datasetContentDigest(oracleData);
+    const onDisk = readManifest(dataDir);
+    gates.push({
+      name: 'Dataset Content Golden',
+      passed:
+        contentDigest === GOLDEN_DATASET_DIGEST &&
+        GENERATOR_VERSION === GOLDEN_DATASET_GENERATOR_VERSION &&
+        oracleData.stints.length === runner.stats.stints &&
+        oracleData.events.length === runner.stats.events &&
+        onDisk?.source === 'synthetic' &&
+        onDisk.generatorVersion === GENERATOR_VERSION,
+      metric: `sha256 ${contentDigest.slice(0, 12)}... (golden ${GOLDEN_DATASET_DIGEST.slice(0, 12)}...), generator ${GENERATOR_VERSION}, on-disk manifest generator ${onDisk?.generatorVersion ?? 'none'}, ${oracleData.stints.length} stints / ${oracleData.events.length} events`,
+      threshold: `canonical digest of generateNbaDataset(${GOLDEN_DATASET.games} games, seed ${GOLDEN_DATASET.seed}) equals the pinned golden; evaluated data dir was written by this generator version`,
+      details: { contentDigest, golden: GOLDEN_DATASET_DIGEST, generatorVersion: GENERATOR_VERSION, onDiskGeneratorVersion: onDisk?.generatorVersion ?? null, hermetic: explicitDataDir === null },
+    });
+
+    /* ---------------------------------------------------------------------- */
     /* Gate 3: NL → AST Compiler & URL Codec Round-Trip (26 golden cases)     */
     /* ---------------------------------------------------------------------- */
     let nlExact = 0;
     let urlRoundTrip = 0;
     let schemaValid = 0;
     const nlFailures: string[] = [];
+    const nlFailedIds: string[] = [];
 
     for (const tc of NBA_GOLDEN_NL_CASES) {
       const compiled = compileNaturalLanguageToAst(tc.query, runner.players, NBAPlugin);
       if (!compiled.ast || compiled.state !== 'clear') {
         nlFailures.push(`${tc.id} (state=${compiled.state})`);
+        nlFailedIds.push(tc.id);
         continue;
       }
       if (QueryASTSchema.safeParse(compiled.ast).success) schemaValid++;
@@ -476,8 +543,13 @@ async function runEval() {
         compiled.ast.minPossessions === tc.expected.minPossessions &&
         JSON.stringify(compiled.ast.filter) === JSON.stringify(tc.expected.filter);
       if (ok) nlExact++;
-      else nlFailures.push(tc.id);
+      else {
+        nlFailures.push(tc.id);
+        nlFailedIds.push(tc.id);
+      }
     }
+    const nlUnexpectedFailures = nlFailedIds.filter((id) => !NL_EXPECTED_FAILURES.includes(id));
+    const nlStaleAllowlist = NL_EXPECTED_FAILURES.filter((id) => !nlFailedIds.includes(id));
 
     // Transparency contract: never default a subject, report unrecognized words, ask on ambiguity.
     let transparencyOk = 0;
@@ -515,18 +587,22 @@ async function runEval() {
     gates.push({
       name: 'NL → AST Compiler & Codec',
       passed:
-        nlAccuracy >= 95 &&
-        schemaValid === NBA_GOLDEN_NL_CASES.length &&
-        urlRoundTrip === NBA_GOLDEN_NL_CASES.length &&
+        nlUnexpectedFailures.length === 0 &&
+        nlStaleAllowlist.length === 0 &&
+        nlExact === NBA_GOLDEN_NL_CASES.length - NL_EXPECTED_FAILURES.length &&
+        schemaValid >= NBA_GOLDEN_NL_CASES.length - NL_EXPECTED_FAILURES.length &&
+        urlRoundTrip >= NBA_GOLDEN_NL_CASES.length - NL_EXPECTED_FAILURES.length &&
         transparencyOk === NL_TRANSPARENCY_CASES.length,
       metric: `${nlExact}/${NBA_GOLDEN_NL_CASES.length} (${nlAccuracy.toFixed(1)}%) exact, ${urlRoundTrip}/${NBA_GOLDEN_NL_CASES.length} codec, ${transparencyOk}/${NL_TRANSPARENCY_CASES.length} transparency`,
-      threshold: '>= 95% exact, 100% valid/codec/transparency',
+      threshold: `every golden case exact (nlExact === total, expected-failure allowlist: ${NL_EXPECTED_FAILURES.length} entries), 100% valid/codec/transparency`,
       details: {
         total: NBA_GOLDEN_NL_CASES.length,
         nlExact,
         schemaValid,
         urlRoundTrip,
         failures: nlFailures,
+        expectedFailures: NL_EXPECTED_FAILURES,
+        staleAllowlist: nlStaleAllowlist,
         transparencyFailures,
       },
     });
@@ -534,8 +610,15 @@ async function runEval() {
     /* ---------------------------------------------------------------------- */
     /* Gate 4: API End-to-End Audit (Fastify inject)                          */
     /* ---------------------------------------------------------------------- */
-    const { app } = await createServer({ dataDir, autoSeed: false, logLevel: 'silent' });
+    const { app } = await createServer({
+      dataDir,
+      autoSeed: false,
+      logLevel: 'silent',
+      // Uncached: repeated passes must keep measuring real DuckDB work, not cache hits.
+      runnerOptions: { cacheSize: 0 },
+    });
     try {
+      const apiPass = async () => {
       const checks: Array<{ name: string; ok: boolean; latencyMs: number }> = [];
 
       const timedInject = async (name: string, opts: { method: 'GET' | 'POST'; url: string; payload?: unknown }, assertFn: (status: number, body: unknown) => boolean) => {
@@ -594,15 +677,31 @@ async function runEval() {
       );
       const rid = await app.inject({ method: 'GET', url: '/api/health' });
       checks.push({ name: 'x-request-id header present', ok: Boolean(rid.headers['x-request-id']), latencyMs: 0 });
+      return checks;
+      };
 
-      const apiPassed = checks.filter((c) => c.ok).length;
-      const maxApiMs = Math.max(...checks.map((c) => c.latencyMs));
+      // Correctness must hold on EVERY pass; latency is the p95 of the timed requests over 3 passes after a
+      // warm-up pass, with one bounded retry (latency.ts), instead of one cold sample's max.
+      const firstChecks = await apiPass();
+      const allChecks = [...firstChecks];
+      let apiPassIdx = 0;
+      const apiLat = await measureLatencyP95(
+        async (i) => {
+          if (i < 0) return 0; // the correctness pass above already warmed routes, planner and JIT
+          const pass = await apiPass();
+          allChecks.push(...pass);
+          apiPassIdx++;
+          return Math.max(...pass.map((c) => c.latencyMs));
+        },
+        { gateMs: 100, warmup: 0, samples: 3 },
+      );
+      const apiPassed = allChecks.filter((c) => c.ok).length;
       gates.push({
         name: 'API End-to-End Audit',
-        passed: apiPassed === checks.length && maxApiMs < 100,
-        metric: `${apiPassed}/${checks.length} passed, max=${maxApiMs.toFixed(2)}ms`,
-        threshold: '100% pass & < 100ms',
-        details: { checks },
+        passed: apiPassed === allChecks.length && apiLat.passed,
+        metric: `${apiPassed}/${allChecks.length} passed over ${apiPassIdx + 1} passes, per-pass max p95=${apiLat.p95Ms.toFixed(2)}ms (max ${apiLat.maxMs.toFixed(2)}ms, ${apiLat.attempts} attempt(s))`,
+        threshold: '100% pass on every pass & p95 of per-pass max < 100ms (one retry allowed)',
+        details: { checks: firstChecks, passes: apiPassIdx + 1, attemptP95s: apiLat.attemptP95s },
       });
 
       /* -------------------------------------------------------------------- */
@@ -625,17 +724,24 @@ async function runEval() {
       const preset0Ast = () => structuredClone(NBA_PRESET_QUERIES[0]!.ast);
       const chemPreset = NBA_PRESET_QUERIES[0]!;
       const encodedChem = encodeURIComponent(encodeAstToUrlParam(chemPreset.ast));
-      const tChem = performance.now();
-      const chemResp = await app.inject({ method: 'GET', url: `/api/chemistry?ast=${encodedChem}` });
-      const chemMs = Number((performance.now() - tChem).toFixed(2));
+      const timedGet = async (url: string) => {
+        const t0 = performance.now();
+        const resp = await app.inject({ method: 'GET', url });
+        return { resp, ms: Number((performance.now() - t0).toFixed(2)) };
+      };
+      const chemUrl = `/api/chemistry?ast=${encodedChem}`;
+      const ribUrl = `/api/ribbons?ast=${encodedChem}`;
+      const chemLat = await measureLatencyP95(async () => (await timedGet(chemUrl)).ms, { gateMs: 100, warmup: 2, samples: 10 });
+      const ribLat = await measureLatencyP95(async () => (await timedGet(ribUrl)).ms, { gateMs: 100, warmup: 2, samples: 10 });
+      const chemMs = chemLat.p95Ms;
+      const ribMs = ribLat.p95Ms;
+      const chemResp = (await timedGet(chemUrl)).resp;
       const chemBody = chemResp.json() as {
         nodes: unknown[];
         edges: Array<{ source: string; target: string; sharedPossessions: number; netRtg: number }>;
       };
 
-      const tRib = performance.now();
-      const ribResp = await app.inject({ method: 'GET', url: `/api/ribbons?ast=${encodedChem}` });
-      const ribMs = Number((performance.now() - tRib).toFixed(2));
+      const ribResp = (await timedGet(ribUrl)).resp;
       const ribBody = ribResp.json() as { gameSegments: unknown[]; continuityBands: unknown[] };
 
       const pairEdge = chemBody.edges.find(
@@ -660,13 +766,13 @@ async function runEval() {
         passed:
           chemResp.statusCode === 200 &&
           ribResp.statusCode === 200 &&
-          chemMs < 100 &&
-          ribMs < 100 &&
+          chemLat.passed &&
+          ribLat.passed &&
           pairMatch &&
           ribBody.gameSegments.length > 0 &&
           ribBody.continuityBands.length === 6,
-        metric: `chem=${chemMs.toFixed(1)}ms, rib=${ribMs.toFixed(1)}ms, pairOracle=${pairMatch ? '100%' : 'FAIL'}`,
-        threshold: '< 100ms & exact pair parity',
+        metric: `chem p95=${chemMs.toFixed(1)}ms, rib p95=${ribMs.toFixed(1)}ms, pairOracle=${pairMatch ? '100%' : 'FAIL'}`,
+        threshold: 'p95 < 100ms over 10 samples after warm-up (one retry allowed) & exact pair parity',
         details: { chemMs, ribMs, pairMatch, pairEdge, pairOracle },
       });
 
@@ -874,6 +980,7 @@ async function runEval() {
   } finally {
     runner.close();
     cachedRunner.close();
+    cleanupDataDir();
   }
 }
 

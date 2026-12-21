@@ -79,7 +79,7 @@ describe('NL min-possession operators (AGENTS rule 8: no \\b around punctuation)
   const players: PlayerMeta[] = [
     { id: 'nikola_jokic', sport: 'nba', name: 'Nikola Jokic', shortName: 'Jokic', teamId: 'den', position: 'C', jersey: 15, aliases: ['joker', 'nikola'], archetype: 'Hub' },
   ];
-  const compile = (q: string) => compileNaturalLanguageToAst(q, players, NBAPlugin).ast.minPossessions;
+  const compile = (q: string) => compileNaturalLanguageToAst(q, players, NBAPlugin).ast?.minPossessions;
 
   it.each([
     ['jokic >= 200 poss', 200],

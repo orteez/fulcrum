@@ -9,3 +9,4 @@ export * from './dataset.js';
 export * from './bootstrap.js';
 export * from './governor.js';
 export * from './errors.js';
+export * from './content-digest.js';

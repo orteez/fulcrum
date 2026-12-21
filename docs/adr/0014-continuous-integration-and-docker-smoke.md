@@ -34,3 +34,9 @@ The smoke logic lives in a standalone script rather than inline YAML so develope
 - `check` job exit status equals `pnpm check` (build, typecheck, lint, test, `pnpm eval` including the ADR governance gate and `pnpm adr:check` parity).
 - `eval-report.json` artifact present on every `check` run, including failures.
 - `scripts/docker-smoke.sh` exits `0` only if `/api/health`, `/`, and `POST /api/query` each return `200`; the container is removed on every exit path.
+
+## Amendment (2026-12-21): build-independent tests, type-checked tests, no test code in the image
+
+- `pnpm test` aliases `@fulcrum/*` to package `src/` in `vitest.config.ts`, `pnpm typecheck` uses per-package `tsconfig.test.json` (`paths` to sibling `src/`, test files included), and `pnpm eval` runs through `tsx --tsconfig tsconfig.test.json`. A fresh `git clone` + `pnpm install --frozen-lockfile` + `pnpm test` therefore works without a prior build (previously 35 of 53 test files failed and `tsc` failed with TS7006 until `pnpm build`), and a stale `dist/` can no longer make tests exercise old code. `pnpm check` still builds first, so the emitted `dist/` that the Docker image ships is compiled on every run.
+- Test files were never type-checked before (`tsconfig.json` excluded them and vitest strips types); real type errors had accumulated. `tsconfig.test.json` closes that, and `tsconfig.json` now also excludes `src/**/__tests__/**` so `oracle-helpers` and test fixtures are no longer emitted into `dist/` (and the Docker image).
+- CI runtime note: `eval` seeds a temp data directory (roughly 10-25 s at the default scale depending on CPU and load) instead of reusing `./data`, which also makes CI independent of any cached dataset.
