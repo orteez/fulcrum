@@ -47,8 +47,7 @@ export class CohortSqlBuilder {
       COUNT(DISTINCT game_id) AS games_cnt,
       ${ratioSumsSql('ts', 'points', '2 * (fga + 0.44 * fta)')},
       ${ratioSumsSql('efg', 'fgm + 0.5 * fg3m', 'fga')},
-      ${ratioSumsSql('three', 'fg3a', 'fga')},
-      ${ratioSumsSql('pace', 'possessions', 'duration_sec')}
+      ${ratioSumsSql('three', 'fg3a', 'fga')}
     `;
 
   /** Single-pass conditional aggregation over stints for one side (fastest DuckDB plan). */
@@ -61,6 +60,30 @@ export class CohortSqlBuilder {
       SELECT 'a' AS cohort, ${CohortSqlBuilder.AGG_SELECT} FROM stints WHERE ${a}
       UNION ALL
       SELECT 'b' AS cohort, ${CohortSqlBuilder.AGG_SELECT} FROM stints WHERE ${b}
+    `;
+  }
+
+  /**
+   * Pace ratio-estimator sums per cohort with ONE cluster per paired window (game, period, start): the
+   * team's offensive and defensive stints of a window share duration and (usually) possessions, so they
+   * are summed into one cluster (y = off + def possessions, x = off + def seconds) instead of being treated
+   * as two independent clusters, which understated the pace SE (z sd 1.37, 15% miss at nominal 5%).
+   */
+  paceWindows(): string {
+    const c = this.compiled;
+    const branch = (cohort: 'a' | 'b', offWhere: string, defWhere: string) => `
+      SELECT '${cohort}' AS cohort, ${ratioSumsSql('pace', 'y', 'x')}
+      FROM (
+        SELECT game_id, period, start_sec, SUM(possessions) AS y, SUM(duration_sec) AS x
+        FROM (
+          SELECT game_id, period, start_sec, possessions, duration_sec FROM stints WHERE ${offWhere}
+          UNION ALL
+          SELECT game_id, period, start_sec, possessions, duration_sec FROM stints WHERE ${defWhere}
+        )
+        GROUP BY game_id, period, start_sec
+      )`;
+    return `${branch('a', c.offenseAWhere, c.defenseAWhere)}
+      UNION ALL${branch('b', c.offenseBWhere, c.defenseBWhere)}
     `;
   }
 

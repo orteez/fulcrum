@@ -39,36 +39,29 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 /**
- * Expected-value ("xPts") model constants (ADR-0019). None of these consume RNG, so the generated
- * shots, makes and points are bit-identical to earlier versions; only `expected_value` /
- * `expected_points` changed. The model deliberately does NOT know each shooter's true talent or
- * season luck:
- * - league zone prior: usage x zone-weight weighted mean of every player's zone make-probability;
- * - shooter talent enters only through empirical-Bayes-style shrinkage (`XPTS_TALENT_SHRINKAGE`);
- * - after the season is generated, a single league-wide intercept (mean shot residual) is folded into
- *   every shot's expected value, the way any fitted xPts model is calibrated to league totals. It is
- *   one scalar: per-shooter, per-zone and per-context luck stay free to differ from 0 (calibration is
- *   checked on those subgroups, not just on the total);
- * - the clutch make-rate penalty is a known context effect shared by actual and expected;
- * - turnovers carry 0 expected points (they score 0), and free throws use the league FT prior.
+ * Expected-value ("xPts") model (ADR-0019, amendment). The model is estimated ONLY from information
+ * that is out of sample for the shot it scores, so "luck = actual - expected" is not leaked from
+ * the generator's data-generating process:
+ * - the league zone make rate and each shooter's per-zone make rate come from every OTHER game
+ *   (leave-one-game-out), combined as a beta-binomial posterior mean with prior strength
+ *   `XPTS_PRIOR_ATTEMPTS` centred on the league zone rate;
+ * - context (clutch, garbage time, playoffs, back-to-back, rest advantage, vs top-10 defence/offence) enters
+ *   as additive shifts ESTIMATED from the other games' cross-fitted residuals (`XPTS_CONTEXT_PRIOR`
+ *   shrinkage), exactly as a fitted xPts model would learn them. They are never the generator's constants;
+ * - it never reads the generator's true talent, lineup-chemistry shifts, defender impact or the true
+ *   back-to-back / clutch penalties, and there is NO fitted intercept (the old intercept was the realised
+ *   mean residual of the very shots it scored, so pooled luck was zero by construction). Whatever
+ *   lineup / defender effects do to make rates lands in "luck", the honest reading of a
+ *   shooter-zone-context xPts model;
+ * - turnovers carry 0 expected points and free throws use `fta x league FT prior`.
+ * None of this consumes RNG: generated shots, makes and points are bit-identical to earlier versions;
+ * only `expected_value` / `expected_points` are (re)computed after the season exists.
  */
-const XPTS_TALENT_SHRINKAGE = 0.6;
+const XPTS_PRIOR_ATTEMPTS = 20;
+/** Prior strength (in shots) of the estimated context shifts (shrinks a thin flag toward 0). */
+const XPTS_CONTEXT_PRIOR = 50;
+const XPTS_CONTEXT_FLAGS = ['clutch', 'garbage_time', 'playoffs', 'b2b', 'rest_adv', 'vs_top10_def', 'vs_top10_off'] as const;
 const CLUTCH_FG_PENALTY = 0.02;
-
-const LEAGUE_ZONE_PRIOR: Record<string, number> = (() => {
-  const num: Record<string, number> = {};
-  const den: Record<string, number> = {};
-  for (const p of NBA_PLAYERS) {
-    for (const [zone, w] of Object.entries(p.zoneWeights)) {
-      const weight = p.usage * w;
-      num[zone] = (num[zone] ?? 0) + weight * (p.zoneXfg[zone] ?? 0);
-      den[zone] = (den[zone] ?? 0) + weight;
-    }
-  }
-  const out: Record<string, number> = {};
-  for (const zone of Object.keys(num)) out[zone] = (num[zone] ?? 0) / (den[zone] || 1);
-  return out;
-})();
 
 function sampleWeightedZone(weights: Record<string, number>, rng: () => number): string {
   const entries = Object.entries(weights);
@@ -249,6 +242,272 @@ function formatGameDate(gameIdx: number, totalGames: number): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+/** Gaussian elimination with partial pivoting for a small dense system (the ridge keeps it non-singular). */
+function solveLinearSystem(a: number[][], b: number[]): number[] {
+  const n = b.length;
+  const m = a.map((row, i) => [...row, b[i]!]);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) if (Math.abs(m[r]![col]!) > Math.abs(m[pivot]![col]!)) pivot = r;
+    [m[col], m[pivot]] = [m[pivot]!, m[col]!];
+    const d = m[col]![col]!;
+    if (Math.abs(d) < 1e-12) continue; // an all-zero (never observed) flag column: coefficient stays 0
+    for (let r = col + 1; r < n; r++) {
+      const f = m[r]![col]! / d;
+      for (let c = col; c <= n; c++) m[r]![c]! -= f * m[col]![c]!;
+    }
+  }
+  const x = new Array<number>(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let acc = m[i]![n]!;
+    for (let j = i + 1; j < n; j++) acc -= m[i]![j]! * x[j]!;
+    const d = m[i]![i]!;
+    x[i] = Math.abs(d) < 1e-12 ? 0 : acc / d;
+  }
+  return x;
+}
+
+interface ShotCounts {
+  zoneAtt: Map<string, number>;
+  zoneMade: Map<string, number>;
+  szAtt: Map<string, number>;
+  szMade: Map<string, number>;
+}
+
+const newShotCounts = (): ShotCounts => ({ zoneAtt: new Map(), zoneMade: new Map(), szAtt: new Map(), szMade: new Map() });
+const bumpCount = (m: Map<string, number>, k: string, by: number) => m.set(k, (m.get(k) ?? 0) + by);
+
+/** Neutral make-probability priors for a zone with no training attempts at all (tiny datasets only). */
+const NEUTRAL_MAKE_PROB = { two: 0.52, three: 0.36 };
+
+/** Number of game folds for cross-fitting (capped by the number of games). */
+const XPTS_FOLDS = 12;
+
+/**
+ * Fills `expected_value` (per shot) and `expected_points` (per stint) from out-of-sample information
+ * only; see the XPTS notes above. Mutates in place and consumes no RNG.
+ *
+ * Cross-fitted by game fold: every shot's value is computed from data in OTHER folds only, and the
+ * context regression behind it is itself fitted on residuals that were produced without that fold, so
+ * no outcome of a shot's own game (or fold) reaches its expected value, even at second order.
+ */
+export function applyOutOfSampleExpectedValues(stints: Stint[], events: SportEvent[]): void {
+  const key = (actor: string, zone: string) => `${actor}|${zone}`;
+  const total = newShotCounts();
+  const gameIds = [...new Set(events.map((e) => e.game_id))].sort();
+  const folds = Math.max(1, Math.min(XPTS_FOLDS, gameIds.length));
+  const foldOf = new Map(gameIds.map((g, i) => [g, i % folds]));
+  const gameCounts = new Map<string, ShotCounts>();
+  const foldCounts = Array.from({ length: folds }, newShotCounts);
+  const addTo = (c: ShotCounts, zone: string, k: string, made: number) => {
+    bumpCount(c.zoneAtt, zone, 1);
+    bumpCount(c.zoneMade, zone, made);
+    bumpCount(c.szAtt, k, 1);
+    bumpCount(c.szMade, k, made);
+  };
+  for (const e of events) {
+    const zone = e.shot_zone ?? '';
+    const made = e.value > 0 ? 1 : 0;
+    const k = key(e.actor_id, zone);
+    let g = gameCounts.get(e.game_id);
+    if (!g) {
+      g = newShotCounts();
+      gameCounts.set(e.game_id, g);
+    }
+    addTo(total, zone, k, made);
+    addTo(g, zone, k, made);
+    addTo(foldCounts[foldOf.get(e.game_id)!]!, zone, k, made);
+  }
+
+  /** total - sum(exclusions) for one counter; exclusions are whole folds / games that must not be seen. */
+  const held = (pick: (c: ShotCounts) => Map<string, number>, k: string, exclude: readonly ShotCounts[]): number =>
+    (pick(total).get(k) ?? 0) - exclude.reduce((acc, c) => acc + (pick(c).get(k) ?? 0), 0);
+
+  const baseline = (e: SportEvent, exclude: readonly ShotCounts[]): number => {
+    const zone = e.shot_zone ?? '';
+    const zn = held((c) => c.zoneAtt, zone, exclude);
+    const zm = held((c) => c.zoneMade, zone, exclude);
+    const league = zn > 0 ? zm / zn : e.event_type === 'shot_3' ? NEUTRAL_MAKE_PROB.three : NEUTRAL_MAKE_PROB.two;
+    const k = key(e.actor_id, zone);
+    const n = held((c) => c.szAtt, k, exclude);
+    const m = held((c) => c.szMade, k, exclude);
+    return (m + XPTS_PRIOR_ATTEMPTS * league) / (n + XPTS_PRIOR_ATTEMPTS);
+  };
+
+  const P = XPTS_CONTEXT_FLAGS.length + 1;
+  const design = (e: SportEvent): number[] => [1, ...XPTS_CONTEXT_FLAGS.map((f) => (e.context_flags.includes(f) ? 1 : 0))];
+  const eventsByFold = Array.from({ length: folds }, () => [] as number[]);
+  events.forEach((e, i) => eventsByFold[foldOf.get(e.game_id)!]!.push(i));
+
+  const expected = new Float64Array(events.length);
+  for (let f = 0; f < folds; f++) {
+    const held0 = foldCounts[f]!;
+    // Stage 2 inputs: residuals of the TRAINING shots, each scored with a baseline that excludes its own game AND fold f.
+    const A = new Float64Array(P * P);
+    const B = new Float64Array(P);
+    for (let h = 0; h < folds; h++) {
+      if (h === f) continue;
+      for (const i of eventsByFold[h]!) {
+        const e = events[i]!;
+        const r = (e.value > 0 ? 1 : 0) - baseline(e, [held0, gameCounts.get(e.game_id)!]);
+        const x = design(e);
+        for (let u = 0; u < P; u++) {
+          B[u]! += x[u]! * r;
+          for (let v = 0; v < P; v++) A[u * P + v]! += x[u]! * x[v]!;
+        }
+      }
+    }
+    // Ridge on the flag coefficients only. The intercept absorbs the baseline's overall bias and is NOT applied;
+    // flags are applied centred on their training means, so shifts redistribute value between contexts without
+    // adding an overall level (no intercept in disguise) and overlapping flags are separated jointly.
+    const a = Array.from({ length: P }, (_, u) =>
+      Array.from({ length: P }, (_, v) => A[u * P + v]! + (u === v && u > 0 ? XPTS_CONTEXT_PRIOR : 0)),
+    );
+    const coef = solveLinearSystem(a, Array.from(B));
+    const n0 = A[0]!;
+    const means = Array.from({ length: P }, (_, u) => (u === 0 || n0 <= 0 ? 0 : A[u]! / n0));
+    for (const i of eventsByFold[f]!) {
+      const e = events[i]!;
+      const x = design(e);
+      let shift = 0;
+      for (let u = 1; u < P; u++) shift += coef[u]! * (x[u]! - means[u]!);
+      const prob = Math.min(0.98, Math.max(0.02, baseline(e, [held0]) + shift));
+      expected[i] = Number((prob * (e.event_type === 'shot_3' ? 3 : 2)).toFixed(4));
+    }
+  }
+
+  const stintExp = new Map<string, number>();
+  events.forEach((e, i) => {
+    e.expected_value = expected[i]!;
+    stintExp.set(e.stint_id, (stintExp.get(e.stint_id) ?? 0) + e.expected_value);
+  });
+  for (const st of stints) {
+    st.expected_points = Number(((stintExp.get(st.stint_id) ?? 0) + st.fta * DEFAULT_LEAGUE_FT_PCT).toFixed(4));
+  }
+}
+
+export interface ExpectedValueDiagnostics {
+  shooters: Array<{
+    playerId: string;
+    shots: number;
+    /** Mean (value - expected_value) per shot, in points. */
+    meanResidual: number;
+    se: number;
+    /** The shooter's TRUE expected points per shot from the generator profile (zone mix x zone xFG). */
+    trueSkill: number;
+  }>;
+  /** Pooled mean residual per shot and its z-score (not circular: no fitted intercept). */
+  pooledMean: number;
+  pooledZ: number;
+  /** Shot-weighted regression of mean residual on (trueSkill - league mean): ~0 when nothing leaks. */
+  skillSlope: number;
+  skillSlopeSe: number;
+  /** The same slope for a zone-only control model (league zone rate, no shooter talent): ~1, so the check has power. */
+  controlSkillSlope: number;
+  /** Mean shooter z^2 of the residual (chi-square / df ~ 1 when only sampling noise remains). */
+  meanShooterZ2: number;
+  /** Shot-level regression slope of points on expected points: ~1 for a calibrated model. */
+  calibrationSlope: number;
+}
+
+/**
+ * Leakage / calibration diagnostics for `expected_value`. The generator's TRUE talent is used here only
+ * to verify its absence from the expected values (tests and `pnpm eval`), never to build them.
+ */
+export function diagnoseExpectedValues(events: readonly SportEvent[]): ExpectedValueDiagnostics {
+  const trueSkillOf = (id: string): number => {
+    const p = PLAYER_MAP.get(id);
+    if (!p) return 0;
+    let wsum = 0;
+    let acc = 0;
+    for (const [zone, w] of Object.entries(p.zoneWeights)) {
+      const isThree = NBAPlugin.getZoneById(zone)?.isThree ?? false;
+      wsum += w;
+      acc += w * (p.zoneXfg[zone] ?? 0) * (isThree ? 3 : 2);
+    }
+    return wsum > 0 ? acc / wsum : 0;
+  };
+
+  // League zone points per shot (full season) for the zone-only control.
+  const zoneSum = new Map<string, { n: number; pts: number }>();
+  for (const e of events) {
+    const z = zoneSum.get(e.shot_zone ?? '') ?? { n: 0, pts: 0 };
+    z.n++;
+    z.pts += e.value;
+    zoneSum.set(e.shot_zone ?? '', z);
+  }
+  const acc = new Map<string, { n: number; sum: number; sumSq: number; ctrlSum: number }>();
+  let sx = 0;
+  let sy = 0;
+  let sxx2 = 0;
+  let sxy2 = 0;
+  let n = 0;
+  let sum = 0;
+  let sumSq = 0;
+  for (const e of events) {
+    const r = e.value - e.expected_value;
+    const z = zoneSum.get(e.shot_zone ?? '')!;
+    const ctrl = e.value - z.pts / z.n;
+    const a = acc.get(e.actor_id) ?? { n: 0, sum: 0, sumSq: 0, ctrlSum: 0 };
+    a.n++;
+    a.sum += r;
+    a.sumSq += r * r;
+    a.ctrlSum += ctrl;
+    acc.set(e.actor_id, a);
+    n++;
+    sum += r;
+    sumSq += r * r;
+    sx += e.expected_value;
+    sy += e.value;
+    sxx2 += e.expected_value * e.expected_value;
+    sxy2 += e.expected_value * e.value;
+  }
+  const calibrationSlope = (sxy2 - (sx * sy) / n) / Math.max(sxx2 - (sx * sx) / n, 1e-12);
+  const shooters = [...acc.entries()].map(([playerId, a]) => {
+    const mean = a.sum / a.n;
+    const variance = Math.max(a.sumSq / a.n - mean * mean, 1e-12);
+    return { playerId, shots: a.n, meanResidual: mean, se: Math.sqrt(variance / a.n), trueSkill: trueSkillOf(playerId), ctrl: a.ctrlSum / a.n };
+  });
+  const totalShots = shooters.reduce((s2, x) => s2 + x.shots, 0);
+  const meanSkill = shooters.reduce((s2, x) => s2 + x.shots * x.trueSkill, 0) / totalShots;
+  const slopeOf = (ys: number[]) => {
+    let sxy = 0;
+    let sxx = 0;
+    shooters.forEach((x, i) => {
+      const dx = x.trueSkill - meanSkill;
+      sxy += x.shots * dx * ys[i]!;
+      sxx += x.shots * dx * dx;
+    });
+    return sxx > 0 ? sxy / sxx : 0;
+  };
+  const skillSlope = slopeOf(shooters.map((x) => x.meanResidual));
+  const controlSkillSlope = slopeOf(shooters.map((x) => x.ctrl));
+  // Slope SE from the WLS residual variance of the per-shooter means.
+  let sxx = 0;
+  shooters.forEach((x) => {
+    sxx += x.shots * (x.trueSkill - meanSkill) ** 2;
+  });
+  let ssr = 0;
+  shooters.forEach((x) => {
+    const e = x.meanResidual - skillSlope * (x.trueSkill - meanSkill);
+    ssr += x.shots * e * e;
+  });
+  const skillSlopeSe = sxx > 0 ? Math.sqrt(ssr / Math.max(shooters.length - 2, 1) / sxx) : 0;
+  const pooledMean = sum / n;
+  const pooledZ = pooledMean / Math.sqrt(Math.max(sumSq / n - pooledMean * pooledMean, 1e-12) / n);
+  const meanShooterZ2 = shooters.reduce((s2, x) => s2 + (x.meanResidual / x.se) ** 2, 0) / shooters.length;
+  return {
+    shooters: shooters.map(({ ctrl: _ctrl, ...rest }) => rest),
+    pooledMean,
+    pooledZ,
+    skillSlope,
+    skillSlopeSe,
+    controlSkillSlope,
+    meanShooterZ2,
+    calibrationSlope,
+  };
+}
+
 export interface GeneratedDataset {
   stints: Stint[];
   events: SportEvent[];
@@ -424,7 +683,6 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
           const ctxPenalty = (side.b2b ? -1.4 : 0) + (side.restAdv ? 1.2 : 0) + (side.vsTop10Def ? -2.1 : 0);
 
           let stintPts = 0;
-          let stintExpPts = 0;
           let fga = 0;
           let fgm = 0;
           let fg3a = 0;
@@ -468,8 +726,6 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
               const makes = (rng() < ftPct ? 1 : 0) + (rng() < ftPct ? 1 : 0);
               ftm += makes;
               stintPts += makes;
-              // Expected FT points use the league FT prior x actual attempts (not the shooter's true ftPct).
-              stintExpPts += 2 * DEFAULT_LEAGUE_FT_PCT;
               continue;
             }
 
@@ -483,18 +739,9 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
             // True make probability (drives outcomes; unchanged so the RNG stream is identical).
             const trueFgProb = clamp(baseZoneXfg + envAdj, 0.22, 0.80);
             const actualFgProb = clamp(trueFgProb + shooter.luckBias + (isClutch ? -CLUTCH_FG_PENALTY : 0), 0.18, 0.84);
-            // Modelled make probability: league zone prior + shrunk shooter talent + league calibration.
-            const zonePrior = LEAGUE_ZONE_PRIOR[zoneId] ?? baseZoneXfg;
-            const talentHat = zonePrior + XPTS_TALENT_SHRINKAGE * (baseZoneXfg - zonePrior);
-            const expectedFgProb = clamp(
-              talentHat + envAdj + (isClutch ? -CLUTCH_FG_PENALTY : 0),
-              0.22,
-              0.80,
-            );
 
             const made = rng() < actualFgProb;
             const pts = made ? (isThree ? 3 : 2) : 0;
-            const expPts = expectedFgProb * (isThree ? 3 : 2);
 
             fga++;
             if (made) fgm++;
@@ -507,7 +754,6 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
             }
 
             stintPts += pts;
-            stintExpPts += expPts;
 
             eventCounter++;
             events.push({
@@ -525,7 +771,7 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
               x: Number(coords.x.toFixed(2)),
               y: Number(coords.y.toFixed(2)),
               value: pts,
-              expected_value: Number(expPts.toFixed(4)),
+              expected_value: 0, // filled by applyOutOfSampleExpectedValues once the season exists
               shot_zone: zoneId,
               offense_ids: side.offIds,
               defense_ids: side.defIds,
@@ -552,7 +798,8 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
             defense_ids: side.defIds,
             possessions,
             points: stintPts,
-            expected_points: Number(stintExpPts.toFixed(4)),
+            expected_points: 0, // filled by applyOutOfSampleExpectedValues
+
             fga,
             fgm,
             fg3a,
@@ -570,14 +817,7 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
     }
   }
 
-  // League intercept calibration (see XPTS notes above): fold the mean shot residual into every xPts.
-  if (events.length > 0) {
-    let resid = 0;
-    for (const e of events) resid += e.value - e.expected_value;
-    const intercept = resid / events.length;
-    for (const e of events) e.expected_value = Number(Math.max(0, e.expected_value + intercept).toFixed(4));
-    for (const st of stints) st.expected_points = Number(Math.max(0, st.expected_points + intercept * st.fga).toFixed(4));
-  }
+  applyOutOfSampleExpectedValues(stints, events);
 
   return { stints, events };
 }

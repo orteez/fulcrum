@@ -32,7 +32,12 @@ export interface ZoneSplitStat {
   withoutPps: number | null;
   /** Raw difference of PPS; null when either cohort has no attempts. */
   ppsDelta: number | null;
-  /** PPS difference after shrinking each cohort toward the zone's pooled PPS (prior strength `ppsShrinkK`). */
+  /**
+   * PPS difference after empirical-Bayes shrinking each cohort toward the LEAGUE zone PPS (prior strength
+   * `ppsShrinkK`), so a thin cohort is pulled to what the league does from that zone, not toward a mean
+   * that contains both cohorts (which only attenuated the delta). Display value only: the significance
+   * test (`ppsZ`) is on the unshrunk difference.
+   */
   ppsDeltaShrunk: number | null;
   withXPps: number | null;
   withoutXPps: number | null;
@@ -101,6 +106,13 @@ export interface DeltaCourtData {
     zCrit: number;
     minZoneAttempts: number;
     ppsShrinkK: number;
+    /**
+     * Number of simultaneous z-tests the Bonferroni correction covers: a share test AND a PPS test per
+     * tested zone (`2 x zonesTested`). Both critical values use it (they used to be sized for one test).
+     */
+    familySize: number;
+    /** What per-zone PPS is shrunk toward: the league zone PPS, or the pooled cohorts if none was supplied. */
+    ppsShrinkTarget: 'league' | 'pooled_cohorts';
   };
 }
 
@@ -159,7 +171,7 @@ export function computeShiftVectors(
   return vectors.sort((a, b) => b.magnitude - a.magnitude).slice(0, maxVectors);
 }
 
-/** Prior strength (in attempts) for shrinking per-zone PPS toward the pooled zone PPS. */
+/** Prior strength (in attempts) for shrinking per-zone PPS toward the league zone PPS. */
 export const PPS_SHRINK_K = 20;
 /** Zones with fewer attempts than this in either cohort are `lowSample` and never tested. */
 export const DEFAULT_MIN_ZONE_ATTEMPTS = 30;
@@ -177,6 +189,8 @@ export function computeDeltaCourtData(params: {
   centroidB: { x: number; y: number; count: number } | null;
   shotDots?: readonly ShotDot[];
   minZoneAttempts?: number;
+  /** League points-per-shot by zone id (the EB prior for `ppsDeltaShrunk`). */
+  leagueZonePps?: Readonly<Record<string, number>>;
 }): DeltaCourtData {
   const {
     plugin,
@@ -186,6 +200,7 @@ export function computeDeltaCourtData(params: {
     centroidB,
     shotDots = [],
     minZoneAttempts = DEFAULT_MIN_ZONE_ATTEMPTS,
+    leagueZonePps,
   } = params;
 
   const mapA = new Map(cohortAZones.map((z) => [z.zoneId, z]));
@@ -198,7 +213,9 @@ export function computeDeltaCourtData(params: {
   const testable = plugin.zones.filter((def) => {
     return (mapA.get(def.id)?.attempts ?? 0) >= minZoneAttempts && (mapB.get(def.id)?.attempts ?? 0) >= minZoneAttempts;
   }).length;
-  const alphaPerZone = FAMILY_ALPHA / Math.max(1, testable);
+  // Each tested zone gets a share z-test AND a PPS z-test: the family is 2 x testable.
+  const familySize = 2 * testable;
+  const alphaPerZone = FAMILY_ALPHA / Math.max(1, familySize);
   const zCrit = zCritical(alphaPerZone);
 
   const zones: ZoneSplitStat[] = plugin.zones.map((def) => {
@@ -221,10 +238,13 @@ export function computeDeltaCourtData(params: {
     const half = (v: number | null) => (v === null ? null : v / 2);
     const diff = (x: number | null, y: number | null) => (x === null || y === null ? null : x - y);
 
-    // Empirical-Bayes style shrinkage of each cohort's PPS toward the pooled zone PPS.
+    // Empirical-Bayes shrinkage of each cohort's PPS toward the league zone PPS (pooled cohorts only
+    // when no league prior is available).
     const pooledAtt = wAtt + woAtt;
     const pooledPps = pooledAtt > 0 ? ((a?.points ?? 0) + (b?.points ?? 0)) / pooledAtt : 0;
-    const shrunk = (pts: number, att: number) => (pts + PPS_SHRINK_K * pooledPps) / (att + PPS_SHRINK_K);
+    const prior = leagueZonePps?.[def.id];
+    const priorPps = prior !== undefined && Number.isFinite(prior) ? prior : pooledPps;
+    const shrunk = (pts: number, att: number) => (pts + PPS_SHRINK_K * priorPps) / (att + PPS_SHRINK_K);
     const ppsDeltaShrunk =
       hasA && hasB ? shrunk(a?.points ?? 0, wAtt) - shrunk(b?.points ?? 0, woAtt) : null;
 
@@ -302,6 +322,8 @@ export function computeDeltaCourtData(params: {
       zCrit,
       minZoneAttempts,
       ppsShrinkK: PPS_SHRINK_K,
+      familySize,
+      ppsShrinkTarget: leagueZonePps ? 'league' : 'pooled_cohorts',
     },
   };
 }

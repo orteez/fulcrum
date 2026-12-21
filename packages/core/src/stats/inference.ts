@@ -17,10 +17,101 @@ export function normalCdf(z: number): number {
   return z >= 0 ? 0.5 * (1 + erf) : 0.5 * (1 - erf);
 }
 
-/** Two-sided p-value for a standard-normal test statistic. */
+/**
+ * Two-sided p-value for a standard-normal test statistic. A non-finite statistic (NaN from an empty
+ * cohort, +/-Infinity from a degenerate SE) carries no evidence, so it maps to `p = 1`, never to 0.
+ */
 export function twoSidedP(z: number): number {
-  if (!Number.isFinite(z)) return z === 0 ? 1 : 0;
+  if (!Number.isFinite(z)) return 1;
   return Math.min(1, Math.max(0, 2 * (1 - normalCdf(Math.abs(z)))));
+}
+
+/* ----------------------------- Student t ----------------------------- */
+
+function logGamma(x: number): number {
+  // Lanczos approximation (g = 7, n = 9): |rel err| < 1e-13 for x > 0.
+  const c = [
+    0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059,
+    12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
+  ];
+  if (x < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * x)) - logGamma(1 - x);
+  const xx = x - 1;
+  let a = c[0]!;
+  const t = xx + 7.5;
+  for (let i = 1; i < 9; i++) a += c[i]! / (xx + i);
+  return 0.5 * Math.log(2 * Math.PI) + (xx + 0.5) * Math.log(t) - t + Math.log(a);
+}
+
+/** Continued fraction for the regularised incomplete beta function (Numerical Recipes `betacf`). */
+function betaContinuedFraction(a: number, b: number, x: number): number {
+  const tiny = 1e-300;
+  let c = 1;
+  let d = 1 - ((a + b) * x) / (a + 1);
+  if (Math.abs(d) < tiny) d = tiny;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= 300; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((a + m2 - 1) * (a + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < tiny) d = tiny;
+    c = 1 + aa / c;
+    if (Math.abs(c) < tiny) c = tiny;
+    d = 1 / d;
+    h *= d * c;
+    aa = (-(a + m) * (a + b + m) * x) / ((a + m2) * (a + m2 + 1));
+    d = 1 + aa * d;
+    if (Math.abs(d) < tiny) d = tiny;
+    c = 1 + aa / c;
+    if (Math.abs(c) < tiny) c = tiny;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < 1e-14) break;
+  }
+  return h;
+}
+
+/** Regularised incomplete beta I_x(a, b). */
+function regularizedBeta(x: number, a: number, b: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const lbeta = logGamma(a + b) - logGamma(a) - logGamma(b);
+  const front = Math.exp(lbeta + a * Math.log(x) + b * Math.log(1 - x));
+  return x < (a + 1) / (a + b + 2)
+    ? (front * betaContinuedFraction(a, b, x)) / a
+    : 1 - (front * betaContinuedFraction(b, a, 1 - x)) / b;
+}
+
+/**
+ * Two-sided p-value of a Student-t statistic with `df` degrees of freedom. Falls back to the normal
+ * tail for very large `df`; non-finite statistics map to `p = 1` like `twoSidedP`.
+ */
+export function twoSidedPStudentT(t: number, df: number): number {
+  if (!Number.isFinite(t)) return 1;
+  if (!Number.isFinite(df) || df > 1e4) return twoSidedP(t);
+  if (df < 1) return 1;
+  const x = df / (df + t * t);
+  return Math.min(1, Math.max(0, regularizedBeta(x, df / 2, 0.5)));
+}
+
+/**
+ * Two-sided critical value of the Student t distribution (`alpha = 0.05` -> 12.71 at df 1, 2.365 at
+ * df 7, 2.069 at df 23, -> 1.96 as df -> infinity). Used for clustered intervals with G - 1 df.
+ */
+export function tCritical(df: number, alpha = 0.05): number {
+  if (!Number.isFinite(df) || df > 1e4) return zCritical(alpha);
+  const d = Math.max(1, df);
+  let lo = 0;
+  let hi = 1e4;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2;
+    // The two-sided p falls as |t| grows: keep the side that still brackets `alpha`.
+    if (twoSidedPStudentT(mid, d) > alpha) lo = mid;
+    else hi = mid;
+    if (hi - lo < 1e-12) break;
+  }
+  return (lo + hi) / 2;
 }
 
 /** Inverse standard normal CDF (Acklam's rational approximation, |rel err| < 1.2e-9). */
@@ -133,10 +224,13 @@ export interface BhResult {
   rejected: boolean[];
 }
 
-/** Benjamini-Hochberg step-up procedure controlling the false discovery rate at `q`. */
+/**
+ * Benjamini-Hochberg step-up procedure controlling the false discovery rate at `q`. A non-finite
+ * p-value (no data) is treated as `p = 1`, so it can never be rejected and never corrupts the sort.
+ */
 export function benjaminiHochberg(pValues: readonly number[], q = 0.05): BhResult {
   const m = pValues.length;
-  const order = pValues.map((p, i) => ({ p, i })).sort((a, b) => a.p - b.p);
+  const order = pValues.map((p, i) => ({ p: Number.isFinite(p) ? p : 1, i })).sort((a, b) => a.p - b.p);
   const adjusted = new Array<number>(m).fill(1);
   let running = 1;
   for (let k = m - 1; k >= 0; k--) {

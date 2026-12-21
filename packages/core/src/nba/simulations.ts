@@ -202,11 +202,26 @@ export interface SimSegment {
   def: { poss: number; dur: number; points: number };
 }
 
-export function simSegment(rng: () => number, game: number, shift: number): SimSegment {
+/** Probability that the defensive stint of a window has the SAME possession count as the offensive one (the generator: ~91%). */
+export const SIM_SAME_POSSESSIONS_P = 0.91;
+
+export interface SimSegmentOptions {
+  /** Make-probability shift on the defensive side (default: same as `shift`). */
+  defShift?: number;
+  /** SD of a window-level shooting shock shared by BOTH sides of the window (correlated offense/defense). */
+  windowShock?: number;
+}
+
+/**
+ * One paired offense/defense window. The defensive stint shares the window's duration and (like the real
+ * generator, 91% of the time) its possession count, so the two sides are NOT independent clusters.
+ */
+export function simSegment(rng: () => number, game: number, shift: number, options: SimSegmentOptions = {}): SimSegment {
   const offPoss = 2 + Math.floor(rng() * 3);
-  const defPoss = 2 + Math.floor(rng() * 3);
+  const defPoss = rng() < SIM_SAME_POSSESSIONS_P ? offPoss : 2 + Math.floor(rng() * 3);
   const dur = 70 + rng() * 25;
-  const side = (poss: number) => {
+  const shock = options.windowShock ? options.windowShock * gaussian(rng) : 0;
+  const side = (poss: number, sideShift: number) => {
     let fga = 0, fgm = 0, fg3a = 0, fg3m = 0, fta = 0, ftm = 0, points = 0, rim = 0;
     for (let i = 0; i < poss; i++) {
       const r = rng();
@@ -217,7 +232,7 @@ export function simSegment(rng: () => number, game: number, shift: number): SimS
         continue;
       }
       const three = rng() < 0.38;
-      const made = rng() < (three ? 0.36 : 0.52) + shift;
+      const made = rng() < (three ? 0.36 : 0.52) + sideShift + shock;
       fga++;
       if (three) fg3a++;
       else if (rng() < 0.4) rim++;
@@ -229,8 +244,8 @@ export function simSegment(rng: () => number, game: number, shift: number): SimS
     }
     return { fga, fgm, fg3a, fg3m, fta, ftm, points, rim };
   };
-  const o = side(offPoss);
-  const d = side(defPoss);
+  const o = side(offPoss, shift);
+  const d = side(defPoss, options.defShift ?? shift);
   return { game, off: { poss: offPoss, dur, ...o }, def: { poss: defPoss, dur, points: d.points } };
 }
 
@@ -260,47 +275,205 @@ export function cohortFromSegments(label: string, segs: readonly SimSegment[]) {
       ts: ratioSumsFromPairs(segs.map((s) => ({ y: s.off.points, x: 2 * (s.off.fga + 0.44 * s.off.fta) }))),
       efg: ratioSumsFromPairs(segs.map((s) => ({ y: s.off.fgm + 0.5 * s.off.fg3m, x: s.off.fga }))),
       three: ratioSumsFromPairs(segs.map((s) => ({ y: s.off.fg3a, x: s.off.fga }))),
-      pace: ratioSumsFromPairs([
-        ...segs.map((s) => ({ y: s.off.poss, x: s.off.dur })),
-        ...segs.map((s) => ({ y: s.def.poss, x: s.def.dur })),
-      ]),
+      // ONE cluster per paired window (off + def possessions over off + def seconds): the two sides of a
+      // window share duration and usually possessions, so they are not independent clusters.
+      pace: ratioSumsFromPairs(segs.map((s) => ({ y: s.off.poss + s.def.poss, x: s.off.dur + s.def.dur }))),
       gameClusters: clusters,
     },
   });
   return { metrics, clusters };
 }
 
+/** The legacy pace aggregation (offense and defense stints as separate, independent clusters), kept to prove the sim catches it. */
+export function paceVarianceIndependentSides(segs: readonly SimSegment[]) {
+  return ratioSumsFromPairs([
+    ...segs.map((s) => ({ y: s.off.poss, x: s.off.dur })),
+    ...segs.map((s) => ({ y: s.def.poss, x: s.def.dur })),
+  ]);
+}
+
+export interface SimPopulationOptions {
+  games?: number;
+  segmentsPerGame?: number;
+  /** SD of the game-level shooting shock shared by every segment of a game. */
+  gameShock?: number;
+  windowShock?: number;
+  /** Cohort-A make-probability shift relative to B (offense). */
+  shiftA?: number;
+  shiftB?: number;
+  defShiftA?: number;
+  defShiftB?: number;
+}
+
 /**
- * Global null: one population randomly split 40/60 into A/B (with shared game-level shooting shocks).
- * Returns P(any BH flag) and, per metric, how often the unadjusted 95% delta interval excludes 0.
+ * Segments for one trial. `assign(game, rng)` returns 'a' | 'b' per segment; the default is an iid 40/60 split.
  */
-export function simulateGlobalNullInference(opts: { trials: number; seed: number }) {
+function simPopulation(
+  rng: () => number,
+  o: SimPopulationOptions,
+  assign: (game: number, rng: () => number) => 'a' | 'b',
+): { a: SimSegment[]; b: SimSegment[] } {
+  const games = o.games ?? 24;
+  const per = o.segmentsPerGame ?? 12;
+  const a: SimSegment[] = [];
+  const b: SimSegment[] = [];
+  for (let g = 0; g < games; g++) {
+    const gameShift = (o.gameShock ?? 0.02) * gaussian(rng);
+    for (let i = 0; i < per; i++) {
+      const cohort = assign(g, rng);
+      const shift = gameShift + (cohort === 'a' ? o.shiftA ?? 0 : o.shiftB ?? 0);
+      const defShift = gameShift + (cohort === 'a' ? o.defShiftA ?? o.shiftA ?? 0 : o.defShiftB ?? o.shiftB ?? 0);
+      (cohort === 'a' ? a : b).push(simSegment(rng, g, shift, { defShift, windowShock: o.windowShock }));
+    }
+  }
+  return { a, b };
+}
+
+function inferenceFor(a: SimSegment[], b: SimSegment[]) {
+  const A = cohortFromSegments('A', a);
+  const B = cohortFromSegments('B', b);
+  return computeDeltaInference({
+    cohortA: A.metrics,
+    cohortB: B.metrics,
+    clustersA: A.clusters,
+    clustersB: B.clusters,
+    isOnOffSplit: true,
+  });
+}
+
+export interface NullSimResult {
+  trials: number;
+  anyFlagRate: number;
+  /** Worst per-metric rate at which the unadjusted 95% interval excludes 0 (nominal 5%). */
+  worstUnadjustedMissRate: number;
+  missByMetric: Record<string, number>;
+  /** SD of the z statistic per metric (1.0 when SEs are right). */
+  zSdByMetric: Record<string, number>;
+}
+
+function runNull(
+  opts: { trials: number; seed: number },
+  population: SimPopulationOptions,
+  assign: (game: number, rng: () => number) => 'a' | 'b',
+): NullSimResult {
   const rng = createSimRng(opts.seed);
   let anyFlag = 0;
   const miss: Record<string, number> = {};
+  const zz: Record<string, number> = {};
   for (let t = 0; t < opts.trials; t++) {
-    const segs: SimSegment[] = [];
-    for (let g = 0; g < 24; g++) {
-      const shift = 0.02 * gaussian(rng);
-      for (let i = 0; i < 12; i++) segs.push(simSegment(rng, g, shift));
-    }
-    const a: SimSegment[] = [];
-    const b: SimSegment[] = [];
-    for (const s of segs) (rng() < 0.4 ? a : b).push(s);
-    const A = cohortFromSegments('A', a);
-    const B = cohortFromSegments('B', b);
-    const { deltaHalos } = computeDeltaInference({
-      cohortA: A.metrics,
-      cohortB: B.metrics,
-      clustersA: A.clusters,
-      clustersB: B.clusters,
-      isOnOffSplit: true,
-    });
+    const { a, b } = simPopulation(rng, population, assign);
+    const { deltaHalos } = inferenceFor(a, b);
     if (Object.values(deltaHalos).some((d) => d.distinguishable)) anyFlag++;
     for (const d of Object.values(deltaHalos)) {
       if (d.ciLow > 0 || d.ciHigh < 0) miss[d.metric] = (miss[d.metric] ?? 0) + 1;
+      zz[d.metric] = (zz[d.metric] ?? 0) + d.z * d.z;
     }
   }
+  const zSdByMetric: Record<string, number> = {};
+  for (const [k, v] of Object.entries(zz)) zSdByMetric[k] = Math.sqrt(v / opts.trials);
   const worstMiss = Math.max(0, ...Object.values(miss)) / opts.trials;
-  return { trials: opts.trials, anyFlagRate: anyFlag / opts.trials, worstUnadjustedMissRate: worstMiss, missByMetric: miss };
+  return { trials: opts.trials, anyFlagRate: anyFlag / opts.trials, worstUnadjustedMissRate: worstMiss, missByMetric: miss, zSdByMetric };
+}
+
+const iidSplit = (_g: number, rng: () => number): 'a' | 'b' => (rng() < 0.4 ? 'a' : 'b');
+
+/**
+ * Global null: one population randomly split 40/60 into A/B (with shared game-level shooting shocks, and
+ * paired offense/defense windows that share possessions). Returns P(any BH flag) and, per metric, how often
+ * the unadjusted 95% delta interval excludes 0 and the SD of its z statistic.
+ */
+export function simulateGlobalNullInference(opts: { trials: number; seed: number }): NullSimResult {
+  return runNull(opts, {}, iidSplit);
+}
+
+/**
+ * Concentrated cohort: cohort A plays in only `gamesInA` games (B in all the others), the way "with X" can
+ * sit in a handful of games. Under the null there is no cohort effect at all. With fewer than
+ * `MIN_CLUSTER_GAMES` games in a cohort the SE must fall back to the (wider-than-clustered) constant sigma.
+ */
+export function simulateConcentratedNull(opts: { trials: number; seed: number; gamesInA: number; games?: number }): NullSimResult {
+  return runNull(opts, { games: opts.games ?? 24 }, (g) => (g < opts.gamesInA ? 'a' : 'b'));
+}
+
+/** Offense and defense of each window share a window-level shock (positively correlated sides) on top of game shocks. */
+export function simulateCorrelatedSidesNull(opts: { trials: number; seed: number }): NullSimResult {
+  return runNull(opts, { windowShock: 0.05 }, iidSplit);
+}
+
+/**
+ * Truth for the generator-free simulation: expected points per possession is linear in the make-probability
+ * shift (`d/ds = 0.76 * (3*0.38 + 2*0.62)`), and eFG% in `0.38*1.5 + 0.62`.
+ */
+export const SIM_RATING_SLOPE = 100 * 0.76 * (3 * 0.38 + 2 * 0.62);
+export const SIM_EFG_SLOPE = 0.38 * 1.5 + 0.62;
+
+/**
+ * Non-null coverage: cohort A truly shoots `shiftA` better on offense and `defShiftA` worse allowed on
+ * defense than B. The 95% delta interval must cover the KNOWN true delta (offRtg, defRtg, netRtg, eFG%).
+ */
+export function simulateDeltaCoverage(opts: {
+  trials: number;
+  seed: number;
+  shiftA?: number;
+  defShiftA?: number;
+  games?: number;
+}): { trials: number; coverage: Record<string, number>; truth: Record<string, number>; worstCoverage: number; meanFlagRate: Record<string, number> } {
+  const shiftA = opts.shiftA ?? 0.03;
+  const defShiftA = opts.defShiftA ?? -0.02;
+  const truth: Record<string, number> = {
+    offRtg: SIM_RATING_SLOPE * shiftA,
+    defRtg: SIM_RATING_SLOPE * defShiftA,
+    netRtg: SIM_RATING_SLOPE * (shiftA - defShiftA),
+    efgPct: SIM_EFG_SLOPE * shiftA,
+  };
+  const rng = createSimRng(opts.seed);
+  const covered: Record<string, number> = {};
+  const flagged: Record<string, number> = {};
+  for (let t = 0; t < opts.trials; t++) {
+    const { a, b } = simPopulation(rng, { games: opts.games, shiftA, defShiftA, shiftB: 0, defShiftB: 0 }, iidSplit);
+    const { deltaHalos } = inferenceFor(a, b);
+    for (const [metric, tv] of Object.entries(truth)) {
+      const h = deltaHalos[metric as keyof typeof deltaHalos];
+      if (h.ciLow <= tv && tv <= h.ciHigh) covered[metric] = (covered[metric] ?? 0) + 1;
+      if (h.distinguishable) flagged[metric] = (flagged[metric] ?? 0) + 1;
+    }
+  }
+  const coverage: Record<string, number> = {};
+  const meanFlagRate: Record<string, number> = {};
+  for (const metric of Object.keys(truth)) {
+    coverage[metric] = (covered[metric] ?? 0) / opts.trials;
+    meanFlagRate[metric] = (flagged[metric] ?? 0) / opts.trials;
+  }
+  return { trials: opts.trials, coverage, truth, worstCoverage: Math.min(...Object.values(coverage)), meanFlagRate };
+}
+
+/**
+ * Pace delta z under the null, computed two ways from the same simulated windows: one cluster per paired
+ * window (correct) and offense/defense stints as independent clusters (legacy). The legacy z has SD > 1.
+ */
+export function simulatePaceSe(opts: { trials: number; seed: number }) {
+  const rng = createSimRng(opts.seed);
+  let zz = 0;
+  let zzLegacy = 0;
+  let miss = 0;
+  let missLegacy = 0;
+  const reg = regulationDurationSec(NBAPlugin);
+  const se = (sums: ReturnType<typeof ratioSumsFromPairs>) => Math.sqrt(ratioVariance(sums)!) * reg;
+  const paceOf = (segs: SimSegment[]) => {
+    const poss = segs.reduce((x, s) => x + s.off.poss + s.def.poss, 0);
+    const dur = segs.reduce((x, s) => x + s.off.dur + s.def.dur, 0);
+    return (poss / dur) * reg;
+  };
+  for (let t = 0; t < opts.trials; t++) {
+    const { a, b } = simPopulation(rng, {}, iidSplit);
+    const pairs = (segs: SimSegment[]) => ratioSumsFromPairs(segs.map((s) => ({ y: s.off.poss + s.def.poss, x: s.off.dur + s.def.dur })));
+    const d = paceOf(a) - paceOf(b);
+    const z = d / Math.hypot(se(pairs(a)), se(pairs(b)));
+    const zl = d / Math.hypot(se(paceVarianceIndependentSides(a)), se(paceVarianceIndependentSides(b)));
+    zz += z * z;
+    zzLegacy += zl * zl;
+    if (Math.abs(z) > 1.96) miss++;
+    if (Math.abs(zl) > 1.96) missLegacy++;
+  }
+  return { trials: opts.trials, zSd: Math.sqrt(zz / opts.trials), zSdLegacy: Math.sqrt(zzLegacy / opts.trials), missRate: miss / opts.trials, missRateLegacy: missLegacy / opts.trials };
 }

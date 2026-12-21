@@ -1,5 +1,12 @@
 import { normalCdf } from '../stats/inference.js';
-import { NET_RATING_SIGMA, PACE_SIGMA_PER_SQRT_POSS, RATING_SIGMA, type MetricScope } from './split-card.js';
+import {
+  NET_RATING_SIGMA,
+  PACE_SIGMA_PER_SQRT_POSS,
+  RATING_SIGMA,
+  X_NET_RATING_SIGMA,
+  X_RATING_SIGMA,
+  type MetricScope,
+} from './split-card.js';
 
 export type FingerprintCategory = 'impact' | 'efficiency' | 'shot_diet';
 export type FingerprintFormat = 'rating' | 'signed' | 'percent' | 'pace';
@@ -79,8 +86,17 @@ export interface FingerprintMetricItem {
   zSeB: number | null;
   /** Tier from the shrunk percentile; extremes are suppressed below the possession floor. */
   tier: OutlierTier;
-  /** True when an extreme tier was downgraded for lack of possessions. */
+  /** True when an extreme tier was downgraded for lack of possessions (or an unidentified league spread). */
   suppressed: boolean;
+  /** Cohort A / B has no data behind this metric: it is NOT ranked (percentile 50 is a placeholder, tier `muted`). */
+  emptyA: boolean;
+  emptyB: boolean;
+  /**
+   * `eb`: percentile shrunk by an identified league spread (tau^2). `raw_tau_unidentified`: the league's
+   * observed spread is no larger than its sampling noise (tau^2 not identifiable from this few players), so
+   * the percentile is the raw rank, extreme tiers are capped, and the caveat says so.
+   */
+  shrinkage: 'eb' | 'raw_tau_unidentified';
 }
 
 export interface OutlierFingerprintData {
@@ -158,14 +174,16 @@ export function fingerprintMetricSe(
   const poss = Math.max(sample.possessions, 0);
   switch (id) {
     case 'netRtg':
-    case 'xNetRtg':
       return poss > 0 ? NET_RATING_SIGMA / Math.sqrt(poss) : null;
+    case 'xNetRtg':
+      return poss > 0 ? X_NET_RATING_SIGMA / Math.sqrt(poss) : null;
     case 'offRtg':
     case 'defRtg':
-    case 'xOffRtg':
-    case 'xDefRtg':
     case 'luckOffDelta':
       return poss > 0 ? RATING_SIGMA / Math.sqrt(poss) : null;
+    case 'xOffRtg':
+    case 'xDefRtg':
+      return poss > 0 ? X_RATING_SIGMA / Math.sqrt(poss) : null;
     case 'pace':
       return poss > 0 ? PACE_SIGMA_PER_SQRT_POSS / Math.sqrt(poss) : null;
     case 'tsPct':
@@ -177,12 +195,37 @@ export function fingerprintMetricSe(
   }
 }
 
+/** True when the sample has something behind this metric (no sample = unknown = assume data). */
+export function fingerprintHasData(id: FingerprintMetricId, sample: FingerprintSample | undefined): boolean {
+  if (!sample) return true;
+  switch (id) {
+    case 'tsPct':
+    case 'efgPct':
+    case 'shotShare':
+      return sample.fga > 0;
+    case 'rimFreq':
+    case 'paintFreq':
+    case 'midFreq':
+    case 'corner3Freq':
+    case 'atb3Freq':
+      return sample.shots > 0;
+    default:
+      return sample.possessions > 0;
+  }
+}
+
+/** League spread below this fraction of the observed variance is indistinguishable from sampling noise. */
+export const TAU2_IDENTIFIABLE_FRACTION = 0.05;
+
 /**
  * Builds the 16-metric Outlier Fingerprint Strip comparing Cohort A and Cohort B against league
  * baselines, with sampling-error-aware scoring (ADR-0019):
  * - the subject is left out of the baseline and low-possession players are dropped;
  * - each cohort value is shrunk toward the league mean by tau^2 / (tau^2 + se^2), where tau^2 is the
- *   league's true-talent variance (observed variance minus mean sampling variance);
+ *   league's true-talent variance (sample variance, n - 1, minus mean sampling variance). When tau^2 is
+ *   not identifiable (observed spread <= 5% above sampling noise) the percentile stays the raw rank,
+ *   extreme tiers are capped and `shrinkage` says so, instead of silently mapping everything to P50;
+ * - a cohort with no data behind a metric is never ranked (`emptyA` / `emptyB`);
  * - the tier comes from the shrunk percentile, and extreme tiers are suppressed below a possession floor.
  * A league of ~24 players is a coarse yardstick: percentiles describe rank within this synthetic
  * league, not a population norm.
@@ -204,6 +247,7 @@ export function computeOutlierFingerprint(
 
   let extremeHighCount = 0;
   let extremeLowCount = 0;
+  const unidentifiedMetrics: string[] = [];
 
   const items: FingerprintMetricItem[] = FINGERPRINT_METRICS.map((def) => {
     const useTeamDiet = SHOT_DIET_IDS.has(def.id) && shotDietScope === 'team';
@@ -216,7 +260,8 @@ export function computeOutlierFingerprint(
 
     const n = dist.length;
     const mean = n > 0 ? dist.reduce((a, v) => a + v, 0) / n : 0;
-    const obsVar = n > 1 ? dist.reduce((a, v) => a + (v - mean) ** 2, 0) / n : 0;
+    // Sample variance (n - 1): after leave-one-out the league is a small sample of true talents.
+    const obsVar = n > 1 ? dist.reduce((a, v) => a + (v - mean) ** 2, 0) / (n - 1) : 0;
     const sampVars = eligible
       .map((b, i) => {
         const se = fingerprintMetricSe(def.id, baseVals[i] ?? 0, b.sample);
@@ -224,30 +269,50 @@ export function computeOutlierFingerprint(
       })
       .filter((v): v is number => v !== null);
     const meanSampVar = sampVars.length > 0 ? sampVars.reduce((a, v) => a + v, 0) / sampVars.length : 0;
-    const tau2 = Math.max(obsVar - meanSampVar, 0);
+    const rawTau2 = obsVar - meanSampVar;
+    const tau2 = Math.max(rawTau2, 0);
+    // tau^2 is "not identifiable" when the league spread is no larger than its own sampling noise.
+    const tauIdentifiable = obsVar > 1e-18 && rawTau2 > TAU2_IDENTIFIABLE_FRACTION * obsVar;
+    if (obsVar > 1e-18 && !tauIdentifiable) unidentifiedMetrics.push(def.shortLabel);
 
     const sampleFor = (which: 'a' | 'b') => (which === 'a' ? options.sampleA : options.sampleB);
     const score = (value: number, which: 'a' | 'b') => {
+      if (!fingerprintHasData(def.id, sampleFor(which))) {
+        // No data is not a value: do not rank the placeholder 0 against the league.
+        return { se: null, zSe: null, shrunkPct: 50, empty: true };
+      }
       const se = fingerprintMetricSe(def.id, value, sampleFor(which));
       const zSe = se !== null && se > 0 ? (value - mean) / se : null;
-      if (obsVar <= 1e-18) {
-        // Degenerate (flat) league distribution: fall back to the empirical rank.
-        return { se, zSe, shrunkPct: computeEmpiricalPercentile(value, dist, def.lowerIsBetter) };
+      if (obsVar <= 1e-18 || !tauIdentifiable) {
+        // Flat league, or a spread we cannot tell from noise: the raw empirical rank (flagged in the caveat).
+        return { se, zSe, shrunkPct: computeEmpiricalPercentile(value, dist, def.lowerIsBetter), empty: false };
       }
       const s2 = se !== null ? se * se : 0;
-      const b = tau2 > 0 ? tau2 / (tau2 + s2) : 0;
-      const z = tau2 > 0 ? (b * (value - mean)) / Math.sqrt(tau2) : 0;
+      const b = tau2 / (tau2 + s2);
+      const z = (b * (value - mean)) / Math.sqrt(tau2);
       const oriented = def.lowerIsBetter ? -z : z;
       const pct = Math.max(1, Math.min(99, Math.round(normalCdf(oriented) * 100)));
-      return { se, zSe, shrunkPct: pct };
+      return { se, zSe, shrunkPct: pct, empty: false };
     };
 
     const sa = score(valueA, 'a');
     const sb = score(valueB, 'b');
+    const rawA = sa.empty ? 50 : percentileA;
+    const rawB = sb.empty ? 50 : percentileB;
 
-    let tier = classifyOutlierTier(sa.shrunkPct);
+    let tier: OutlierTier = sa.empty ? 'muted' : classifyOutlierTier(sa.shrunkPct);
     let suppressed = false;
     const possA = options.sampleA?.possessions;
+    if (obsVar > 1e-18 && !tauIdentifiable && !sa.empty) {
+      // A raw rank on an unidentified spread must not manufacture an extreme tier.
+      if (tier === 'extreme_high') {
+        tier = 'high';
+        suppressed = true;
+      } else if (tier === 'extreme_low') {
+        tier = 'low';
+        suppressed = true;
+      }
+    }
     if (possA !== undefined && possA < minExtreme) {
       if (tier === 'extreme_high') {
         tier = 'high';
@@ -269,8 +334,8 @@ export function computeOutlierFingerprint(
       scope: SHOT_DIET_IDS.has(def.id) ? shotDietScope : def.id === 'shotShare' ? 'subject' : 'team',
       valueA,
       valueB,
-      percentileA,
-      percentileB,
+      percentileA: rawA,
+      percentileB: rawB,
       shrunkPercentileA: sa.shrunkPct,
       shrunkPercentileB: sb.shrunkPct,
       seA: sa.se,
@@ -279,8 +344,16 @@ export function computeOutlierFingerprint(
       zSeB: sb.zSe,
       tier,
       suppressed,
+      emptyA: sa.empty,
+      emptyB: sb.empty,
+      shrinkage: obsVar > 1e-18 && !tauIdentifiable ? 'raw_tau_unidentified' : 'eb',
     };
   });
+
+  const emptyCohorts = [
+    ...(items.some((i) => i.emptyA) ? ['Cohort A'] : []),
+    ...(items.some((i) => i.emptyB) ? ['Cohort B'] : []),
+  ];
 
   return {
     items,
@@ -289,6 +362,11 @@ export function computeOutlierFingerprint(
     cohortSize: eligible.length,
     leagueSize: leagueBaselines.length,
     shotDietScope,
-    caveat: `Ranks are within a ${eligible.length}-player synthetic league (subject excluded), shrunk for sampling error; coarse, not a population norm.`,
+    caveat:
+      `Ranks are within a ${eligible.length}-player synthetic league (subject excluded), shrunk for sampling error; coarse, not a population norm.` +
+      (unidentifiedMetrics.length > 0
+        ? ` For ${unidentifiedMetrics.join(', ')} the league spread is not distinguishable from sampling noise, so the raw rank is shown and extreme tiers are capped.`
+        : '') +
+      (emptyCohorts.length > 0 ? ` ${emptyCohorts.join(' and ')} has no data for some metrics: those are not ranked.` : ''),
   };
 }

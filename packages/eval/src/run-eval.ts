@@ -11,17 +11,23 @@ import {
   NBAPlugin,
   QueryASTSchema,
   simulateClusterCoverage,
+  simulateConcentratedNull,
+  simulateCorrelatedSidesNull,
+  simulateDeltaCoverage,
   simulateDeltaCourtNull,
   simulateDeltaCourtPower,
   simulateGlobalNullInference,
+  simulatePaceSe,
   simulateTsCoverage,
   simulateWilsonCoverage,
   type QueryAST,
   type QueryResult,
 } from '@fulcrum/core';
 import {
+  applyOutOfSampleExpectedValues,
   compileFilterNodeToSql,
   acquireSeedLock,
+  diagnoseExpectedValues,
   ensureDataset,
   evaluateChemistryPairWithOracle,
   evaluateQueryWithOracle,
@@ -357,66 +363,92 @@ async function runEval() {
     /* ---------------------------------------------------------------------- */
     const courtNull = simulateDeltaCourtNull({ trials: 800, seed: 424242 });
     const courtPower = simulateDeltaCourtPower({ trials: 150, seed: 99 });
-    const bhNull = simulateGlobalNullInference({ trials: 250, seed: 1234 });
+    // >= 2000 trials: the SE of a 5% rate is ~0.5pp, so a 6.5% per-metric ceiling is ~3 sigma.
+    const bhNull = simulateGlobalNullInference({ trials: 2500, seed: 1234 });
+    const corrNull = simulateCorrelatedSidesNull({ trials: 2000, seed: 77 });
+    const concNull = Object.fromEntries(
+      [1, 2, 3, 5, 12].map((k) => [k, simulateConcentratedNull({ trials: 1500, seed: 600 + k, gamesInA: k })]),
+    ) as Record<number, ReturnType<typeof simulateConcentratedNull>>;
+    const nonNull = simulateDeltaCoverage({ trials: 2000, seed: 9 });
+    const paceSe = simulatePaceSe({ trials: 2000, seed: 5 });
     const tsCov = simulateTsCoverage({ trials: 1500, seed: 2718 });
     const wilsonCov = simulateWilsonCoverage({ trials: 2000, seed: 31337 });
     const clusterCov = simulateClusterCoverage({ trials: 600, seed: 8080 });
+    const pct = (v: number, d = 1) => (v * 100).toFixed(d);
+    const concOk =
+      concNull[1]!.anyFlagRate === 0 &&
+      concNull[2]!.anyFlagRate === 0 &&
+      concNull[3]!.anyFlagRate <= 0.09 &&
+      concNull[5]!.anyFlagRate <= 0.09 &&
+      concNull[12]!.anyFlagRate <= 0.07;
     gates.push({
       name: 'Null Simulation & Coverage',
       passed:
         courtNull.gatedRate <= 0.1 &&
         courtPower.powerRate >= 0.85 &&
-        bhNull.anyFlagRate <= 0.09 &&
-        bhNull.worstUnadjustedMissRate <= 0.095 &&
+        bhNull.anyFlagRate <= 0.07 &&
+        bhNull.worstUnadjustedMissRate <= 0.065 &&
+        corrNull.anyFlagRate <= 0.08 &&
+        corrNull.worstUnadjustedMissRate <= 0.07 &&
+        concOk &&
+        nonNull.worstCoverage >= 0.93 &&
+        paceSe.zSd > 0.93 &&
+        paceSe.zSd < 1.07 &&
+        paceSe.missRate <= 0.065 &&
+        paceSe.zSdLegacy > 1.2 && // the sim must still be able to catch the old independent-sides pace SE
         tsCov.coverageNew >= 0.93 &&
         tsCov.inBounds &&
         wilsonCov.worstCoverage >= 0.93 &&
         clusterCov.clusterCoverage >= 0.92,
-      metric: `court null vectors ${(courtNull.gatedRate * 100).toFixed(1)}% (legacy ${(courtNull.legacyRate * 100).toFixed(0)}%), power ${(courtPower.powerRate * 100).toFixed(0)}%, BH any-flag ${(bhNull.anyFlagRate * 100).toFixed(1)}%, TS% cover ${(tsCov.coverageNew * 100).toFixed(1)}% (legacy ${(tsCov.coverageLegacy * 100).toFixed(1)}%), cluster cover ${(clusterCov.clusterCoverage * 100).toFixed(1)}% (const ${(clusterCov.constantCoverage * 100).toFixed(1)}%)`,
-      threshold: 'null vectors <= 10%, power >= 85%, BH any-flag <= 9%, coverage >= 93%',
-      details: { courtNull, courtPower, bhNull, tsCov, wilsonCov, clusterCov },
+      metric: `court null vectors ${pct(courtNull.gatedRate)}% (legacy ${pct(courtNull.legacyRate, 0)}%), power ${pct(courtPower.powerRate, 0)}%, BH any-flag ${pct(bhNull.anyFlagRate)}% / worst per-metric miss ${pct(bhNull.worstUnadjustedMissRate)}% (${bhNull.trials} trials), correlated sides ${pct(corrNull.anyFlagRate)}% / ${pct(corrNull.worstUnadjustedMissRate)}%, concentrated any-flag 1/2/3/5/12 games ${[1, 2, 3, 5, 12].map((k) => pct(concNull[k]!.anyFlagRate)).join('/')}%, non-null coverage ${pct(nonNull.worstCoverage)}%, pace z sd ${paceSe.zSd.toFixed(2)} (legacy ${paceSe.zSdLegacy.toFixed(2)}), TS% cover ${pct(tsCov.coverageNew)}% (legacy ${pct(tsCov.coverageLegacy)}%), cluster cover ${pct(clusterCov.clusterCoverage)}% (const ${pct(clusterCov.constantCoverage)}%)`,
+      threshold:
+        'BH any-flag <= 7%, per-metric miss <= 6.5% (>= 2000 trials); correlated sides <= 8% / 7%; concentrated cohorts 0% below 3 games, <= 9% at 3-5, <= 7% at 12; non-null coverage >= 93%; pace z sd in (0.93, 1.07); null vectors <= 10%, power >= 85%; coverage >= 93%',
+      details: { courtNull, courtPower, bhNull, corrNull, concNull, nonNull, paceSe, tsCov, wilsonCov, clusterCov },
     });
 
     /* ---------------------------------------------------------------------- */
-    /* Gate 2d: Luck calibration (expected points are not tautological/biased) */
+    /* Gate 2d: Luck calibration (out-of-sample expected points, not circular) */
     /* ---------------------------------------------------------------------- */
-    let calSum = 0;
-    let calSsq = 0;
-    let calN = 0;
-    let calPoss = 0;
-    let shotSum = 0;
-    let shotSsq = 0;
-    let shotN = 0;
-    for (const seed of [11, 22, 33, 44, 55]) {
-      const d = generateNbaDataset({ games: 168, seed });
-      for (const st of d.stints) {
-        const r = st.points - st.expected_points;
-        calSum += r;
-        calSsq += r * r;
-        calN++;
-        calPoss += st.possessions;
-      }
-      for (const e of d.events) {
-        const r = e.value - e.expected_value;
-        shotSum += r;
-        shotSsq += r * r;
-        shotN++;
-      }
-    }
-    const calMean = calSum / calN;
-    const calZ = calMean / Math.sqrt((calSsq / calN - calMean * calMean) / calN);
-    const shotMean = shotSum / shotN;
-    const shotZ = shotMean / Math.sqrt((shotSsq / shotN - shotMean * shotMean) / shotN);
+    // The expected values are cross-fitted by game fold with NO fitted intercept, so this gate can fail. It
+    // checks (1) pooled shot-level calibration, (2) the shooter-level residual vs the generator's TRUE skill
+    // (used here only to prove its absence; a zone-only control must show the check has power), (3) shot-level
+    // calibration slope, and (4) the strict out-of-sample property: rewriting every outcome of one game leaves
+    // that game's expected values unchanged.
+    const diags = [11, 22, 33, 44, 55].map((seed) => diagnoseExpectedValues(generateNbaDataset({ games: 168, seed }).events));
+    const mean = (f: (d: (typeof diags)[number]) => number) => diags.reduce((a, d) => a + f(d), 0) / diags.length;
+    const pooledZ = diags.reduce((a, d) => a + d.pooledZ, 0) / Math.sqrt(diags.length);
+    const skillSlope = mean((d) => d.skillSlope);
+    const controlSlope = mean((d) => d.controlSkillSlope);
+    const calSlope = mean((d) => d.calibrationSlope);
+    const shooterZ2 = mean((d) => d.meanShooterZ2);
+    const probe = generateNbaDataset({ games: 30, seed: 5 });
+    const probeGame = probe.events[Math.floor(probe.events.length / 2)]!.game_id;
+    const flipped = {
+      stints: probe.stints.map((st) => ({ ...st })),
+      events: probe.events.map((e) => (e.game_id === probeGame ? { ...e, value: e.value > 0 ? 0 : e.event_type === 'shot_3' ? 3 : 2 } : { ...e })),
+    };
+    applyOutOfSampleExpectedValues(flipped.stints, flipped.events);
+    const ownGameLeak = probe.events.filter((e, i) => e.game_id === probeGame && flipped.events[i]!.expected_value !== e.expected_value).length;
     const fullX = oracleData.stints.reduce((a, st) => a + st.expected_points, 0);
     const fullShotX = oracleData.events.reduce((a, e) => a + e.expected_value, 0);
     const fullFta = oracleData.stints.reduce((a, st) => a + st.fta, 0);
     const identityGap = Math.abs(fullX - (fullShotX + 0.8 * fullFta));
     gates.push({
       name: 'Luck Calibration',
-      passed: Math.abs(calZ) < 2.5 && Math.abs(shotZ) < 2.5 && identityGap < 5,
-      metric: `league luck ${((calSum / calPoss) * 100).toFixed(3)} pts/100 (z=${calZ.toFixed(2)}, shot z=${shotZ.toFixed(2)}), xPts identity gap ${identityGap.toFixed(3)}`,
-      threshold: '|z| < 2.5 pooled over 5 seeds; stint xPts = shot xPts + 0.8*FTA',
-      details: { calZ, shotZ, identityGap, leaguePer100: (calSum / calPoss) * 100 },
+      passed:
+        Math.abs(pooledZ) < 2.5 &&
+        skillSlope >= -0.05 &&
+        skillSlope < 0.3 * controlSlope &&
+        controlSlope > 1 &&
+        calSlope > 0.8 &&
+        calSlope < 1.2 &&
+        shooterZ2 < 1.5 &&
+        ownGameLeak === 0 &&
+        identityGap < 5,
+      metric: `pooled shot z=${pooledZ.toFixed(2)} (5 seeds, no intercept), shooter residual-vs-true-skill slope ${skillSlope.toFixed(2)} (zone-only control ${controlSlope.toFixed(2)}), calibration slope ${calSlope.toFixed(2)}, mean shooter z^2 ${shooterZ2.toFixed(2)}, own-game leakage ${ownGameLeak} shots, xPts identity gap ${identityGap.toFixed(3)}`,
+      threshold:
+        '|pooled z| < 2.5; skill slope in [-0.05, 0.3 x control]; calibration slope in (0.8, 1.2); shooter z^2 < 1.5; 0 own-game leakage; stint xPts = shot xPts + 0.8*FTA',
+      details: { pooledZ, skillSlope, controlSlope, calSlope, shooterZ2, ownGameLeak, identityGap },
     });
 
     /* ---------------------------------------------------------------------- */
