@@ -1,5 +1,4 @@
 import type { GoldenNlCase } from '../nl/golden.js';
-import type { FilterNode } from '../ast/query-ast.js';
 import type { PlayerMeta } from '../schema/player.js';
 import type { NlNeedsReason, NlParseState } from '../nl/compiler.js';
 
