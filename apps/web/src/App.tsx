@@ -13,6 +13,7 @@ import {
   fetchChemistryGraph,
   fetchMeta,
   fetchStintRibbons,
+  type NlApiResponse,
 } from './api/client';
 import { QueryBar } from './components/QueryBar';
 import { FilterChipBar } from './components/FilterChipBar';
@@ -21,17 +22,36 @@ import { LuckSplitCard } from './components/LuckSplitCard';
 import { OutlierFingerprintStrip } from './components/OutlierFingerprintStrip';
 import { ChemistryGraph } from './components/ChemistryGraph';
 import { StintRibbons } from './components/StintRibbons';
+import { ShareButton } from './components/ShareButton';
+import { UndoToast, type ToastState } from './components/UndoToast';
+import { ViewTabs } from './components/ViewTabs';
 import { exportBroadcastPng, exportBroadcastSvg } from './components/BroadcastExport';
+import { astToNlText, cohortLabelsFromAst, describeAstChange } from './lib/ast-text';
+import {
+  canRedo,
+  canUndo,
+  createHistory,
+  historyShortcut,
+  isTextEditingTarget,
+  pushHistory,
+  redoHistory,
+  undoHistory,
+  type AstHistory,
+} from './lib/ast-history';
+import type { SuggestionAction } from './lib/nl-view';
 import { createRequestGuard, type GuardedRequest } from './lib/request-guard';
-import { buildAstShareUrl, readAstFromSearch } from './lib/url-sync';
+import { buildShareUrl, readViewStateFromSearch, type ViewTab } from './lib/url-sync';
 import { cycleChemistryTeammate } from './lib/wowy-toggle';
 
-type ActiveTab = 'wowy' | 'chemistry' | 'ribbons';
+type ActiveTab = ViewTab;
+type ChangeSource = 'chip' | 'chemistry' | 'nl' | 'preset' | 'history';
 
 export const App: React.FC = () => {
   const [meta, setMeta] = useState<MetaResponse | null>(null);
+  const [metaError, setMetaError] = useState<string | null>(null);
   const [ast, setAst] = useState<QueryAST | null>(null);
   const [nlText, setNlText] = useState('');
+  const [parse, setParse] = useState<{ result: NlApiResponse; query: string } | null>(null);
   const [result, setResult] = useState<QueryResult | null>(null);
   const [chemistry, setChemistry] = useState<ChemistryGraphData | null>(null);
   const [ribbons, setRibbons] = useState<StintRibbonData | null>(null);
@@ -40,10 +60,12 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [layoutMode, setLayoutMode] = useState<'workbench' | 'card'>('workbench');
-  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [urlNotice, setUrlNotice] = useState<string | null>(null);
+  const [welcome, setWelcome] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [history, setHistory] = useState<AstHistory>(() => createHistory());
   const [telemetry, setTelemetry] = useState<{
     mode?: string;
-    confidence?: number;
     compileTimeMs?: number;
     queryTimeMs?: number;
     stintsCount?: number;
@@ -53,6 +75,15 @@ export const App: React.FC = () => {
   const requestGuardRef = useRef(createRequestGuard());
   const activeTabRef = useRef<ActiveTab>(activeTab);
   activeTabRef.current = activeTab;
+  const astRef = useRef<QueryAST | null>(ast);
+  astRef.current = ast;
+  const selectedGameRef = useRef<string | undefined>(selectedGameId);
+  selectedGameRef.current = selectedGameId;
+  const metaRef = useRef<MetaResponse | null>(meta);
+  metaRef.current = meta;
+  const historyRef = useRef<AstHistory>(history);
+  historyRef.current = history;
+  const toastIdRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -66,13 +97,19 @@ export const App: React.FC = () => {
     return m;
   }, [meta?.players]);
 
-  const syncAstToUrl = useCallback((nextAst: QueryAST) => {
+  // Keep the address bar shareable: ast + tab + game always travel together.
+  useEffect(() => {
+    if (!ast) return;
     try {
-      window.history.replaceState({}, '', buildAstShareUrl(window.location.href, nextAst));
+      window.history.replaceState(
+        {},
+        '',
+        buildShareUrl(window.location.href, { ast, tab: activeTab, gameId: selectedGameId }),
+      );
     } catch {
       // Ignore URL update errors in constrained environments
     }
-  }, []);
+  }, [ast, activeTab, selectedGameId]);
 
   const clearInactiveTabData = useCallback((tab: ActiveTab) => {
     if (tab !== 'wowy') setResult(null);
@@ -81,14 +118,8 @@ export const App: React.FC = () => {
   }, []);
 
   const executeTabRequest = useCallback(
-    async (
-      nextAst: QueryAST,
-      tab: ActiveTab,
-      gameId: string | undefined,
-      req: GuardedRequest,
-    ) => {
+    async (nextAst: QueryAST, tab: ActiveTab, gameId: string | undefined, req: GuardedRequest) => {
       const { signal } = req;
-      syncAstToUrl(nextAst);
       if (tab === 'wowy') {
         const res = await executeQueryAst(nextAst, signal);
         if (req.isStale()) return;
@@ -107,7 +138,7 @@ export const App: React.FC = () => {
         setTelemetry((prev) => ({ ...prev, queryTimeMs: rib.queryTimeMs }));
       }
     },
-    [syncAstToUrl],
+    [],
   );
 
   const runTabQueries = useCallback(
@@ -135,8 +166,86 @@ export const App: React.FC = () => {
     [clearInactiveTabData, executeTabRequest],
   );
 
-  // Initial load: fetch metadata, hydrate AST from URL (?ast=...) or flagship preset
+  const showToast = useCallback((message: string) => {
+    toastIdRef.current += 1;
+    setToast({ id: toastIdRef.current, message });
+  }, []);
+
+  const dismissToast = useCallback(() => setToast(null), []);
+
+  /**
+   * Single entry point for every query change (chips, chemistry clicks, NL, presets). Records it in the
+   * undo history, keeps the NL input in sync with the AST and (for implicit rewrites) announces it.
+   */
+  const commitAst = useCallback(
+    (next: QueryAST, opts: { source: ChangeSource; nlText?: string }) => {
+      const players = metaRef.current?.players ?? [];
+      const prev = astRef.current;
+      const label = describeAstChange(prev, next, players);
+      const text = opts.nlText ?? astToNlText(next, players).text;
+
+      const subjectChanged = next.subjectPlayerId !== prev?.subjectPlayerId;
+      const nextGameId = subjectChanged ? undefined : selectedGameRef.current;
+      if (subjectChanged) setSelectedGameId(undefined);
+
+      const nextHistory = pushHistory(historyRef.current, { ast: next, nlText: text, label });
+      historyRef.current = nextHistory;
+      setHistory(nextHistory);
+
+      setAst(next);
+      setNlText(text);
+      if (opts.source === 'chemistry' || opts.source === 'chip') showToast(label);
+
+      const tab = activeTabRef.current;
+      void runTabQueries(next, tab, tab === 'ribbons' ? nextGameId : undefined, true);
+    },
+    [runTabQueries, showToast],
+  );
+
+  const applyHistoryStep = useCallback(
+    (direction: 'undo' | 'redo') => {
+      const step =
+        direction === 'undo' ? undoHistory(historyRef.current) : redoHistory(historyRef.current);
+      if (!step) return;
+      const leaving = historyRef.current.present;
+      historyRef.current = step.history;
+      setHistory(step.history);
+      const entry = step.entry;
+      const prev = astRef.current;
+      if (prev && entry.ast.subjectPlayerId !== prev.subjectPlayerId) setSelectedGameId(undefined);
+      setAst(entry.ast);
+      setNlText(entry.nlText);
+      setParse(null);
+      showToast(
+        direction === 'undo'
+          ? `Undid: ${leaving?.label ?? 'last change'}`
+          : `Redid: ${entry.label}`,
+      );
+      const tab = activeTabRef.current;
+      void runTabQueries(entry.ast, tab, tab === 'ribbons' ? selectedGameRef.current : undefined, true);
+    },
+    [runTabQueries, showToast],
+  );
+
+  const handleUndo = useCallback(() => applyHistoryStep('undo'), [applyHistoryStep]);
+  const handleRedo = useCallback(() => applyHistoryStep('redo'), [applyHistoryStep]);
+
+  // Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z redo, only when focus is not in a text field.
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const action = historyShortcut(e);
+      if (!action) return;
+      if (isTextEditingTarget(e.target as HTMLElement | null)) return;
+      e.preventDefault();
+      applyHistoryStep(action);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [applyHistoryStep]);
+
+  // Initial load: fetch metadata, hydrate from URL (?ast=&tab=&game=) or the flagship preset.
+  const loadMeta = useCallback(() => {
+    setMetaError(null);
     let cancelled = false;
     fetchMeta('nba')
       .then((m) => {
@@ -144,66 +253,80 @@ export const App: React.FC = () => {
         setMeta(m);
         setTelemetry((prev) => ({ ...prev, stintsCount: m.dataset.stints }));
 
-        const fromUrl = readAstFromSearch(window.location.search);
-        const initialAst = fromUrl ?? m.presets[0]?.ast;
+        const fromUrl = readViewStateFromSearch(window.location.search);
+        if (fromUrl.astStatus === 'malformed') {
+          setUrlNotice(
+            'The query in this link could not be read, so the example below was loaded instead. Ask the sender to share the link again.',
+          );
+        }
+        const preset = m.presets[0];
+        const initialAst = fromUrl.ast ?? preset?.ast;
+        const tab: ActiveTab = fromUrl.tab ?? 'wowy';
+        if (fromUrl.tab) setActiveTab(tab);
+        if (fromUrl.gameId) setSelectedGameId(fromUrl.gameId);
         if (initialAst) {
+          const text =
+            fromUrl.ast?.meta?.nlQuery ??
+            (fromUrl.ast ? astToNlText(fromUrl.ast, m.players).text : (preset?.nlQuery ?? ''));
           setAst(initialAst);
-          setNlText(initialAst.meta?.nlQuery ?? m.presets[0]?.nlQuery ?? '');
-          void runTabQueries(initialAst, 'wowy');
+          setNlText(text);
+          const h = createHistory({ ast: initialAst, nlText: text, label: 'Query loaded' });
+          historyRef.current = h;
+          setHistory(h);
+          setWelcome(fromUrl.astStatus === 'absent');
+          void runTabQueries(initialAst, tab, fromUrl.gameId ?? undefined);
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to initialize');
+        if (!cancelled) setMetaError(err instanceof Error ? err.message : 'Failed to initialize');
       });
     return () => {
       cancelled = true;
     };
   }, [runTabQueries]);
 
+  useEffect(() => loadMeta(), [loadMeta]);
+
   const handleAstChange = useCallback(
     (next: QueryAST) => {
-      const subjectChanged = next.subjectPlayerId !== ast?.subjectPlayerId;
-      const nextGameId = subjectChanged ? undefined : selectedGameId;
-      if (subjectChanged) {
-        setSelectedGameId(undefined);
-      }
-      setAst(next);
-      void runTabQueries(
-        next,
-        activeTab,
-        activeTab === 'ribbons' ? nextGameId : undefined,
-        true,
-      );
+      setWelcome(false);
+      setParse(null);
+      commitAst(next, { source: 'chip' });
     },
-    [activeTab, ast?.subjectPlayerId, runTabQueries, selectedGameId],
+    [commitAst],
   );
 
   const handleSwitchTab = useCallback(
     (tab: ActiveTab) => {
       setActiveTab(tab);
-      if (ast) {
-        void runTabQueries(ast, tab, tab === 'ribbons' ? selectedGameId : undefined);
+      activeTabRef.current = tab;
+      const current = astRef.current;
+      if (current) {
+        void runTabQueries(current, tab, tab === 'ribbons' ? selectedGameRef.current : undefined);
       }
     },
-    [ast, runTabQueries, selectedGameId],
+    [runTabQueries],
   );
 
   const handleSelectGame = useCallback(
     (gameId: string) => {
       setSelectedGameId(gameId);
-      if (ast) {
-        void runTabQueries(ast, 'ribbons', gameId);
+      const current = astRef.current;
+      if (current) {
+        void runTabQueries(current, 'ribbons', gameId);
       }
     },
-    [ast, runTabQueries],
+    [runTabQueries],
   );
 
   const handleToggleChemistryTeammate = useCallback(
     (playerId: string) => {
-      if (!ast) return;
-      handleAstChange(cycleChemistryTeammate(ast, playerId));
+      const current = astRef.current;
+      if (!current) return;
+      setParse(null);
+      commitAst(cycleChemistryTeammate(current, playerId), { source: 'chemistry' });
     },
-    [ast, handleAstChange],
+    [commitAst],
   );
 
   const handleSubmitNl = useCallback(
@@ -213,24 +336,20 @@ export const App: React.FC = () => {
       setLoading(true);
       setError(null);
       setNlText(query);
+      setWelcome(false);
       try {
         const compiled = await compileNlQuery(query, 'nba', req.signal);
         if (req.isStale()) return;
 
-        const currentTab = activeTabRef.current;
-        const subjectChanged = compiled.ast.subjectPlayerId !== ast?.subjectPlayerId;
-        if (subjectChanged) {
-          setSelectedGameId(undefined);
-        }
-        clearInactiveTabData(currentTab);
+        setParse({ result: compiled, query });
         setTelemetry((prev) => ({
           ...prev,
           mode: compiled.mode,
-          confidence: compiled.confidence,
           compileTimeMs: compiled.compileTimeMs,
         }));
-        setAst(compiled.ast);
-        await executeTabRequest(compiled.ast, currentTab, undefined, req);
+        // Never run a guessed query: with no/ambiguous subject the user must answer first.
+        if (!compiled.ast) return;
+        commitAst(compiled.ast, { source: 'nl', nlText: query });
       } catch (err) {
         if (req.shouldReportError(err)) {
           setError(err instanceof Error ? err.message : 'NL compilation failed');
@@ -241,58 +360,72 @@ export const App: React.FC = () => {
         }
       }
     },
-    [ast?.subjectPlayerId, clearInactiveTabData, executeTabRequest],
+    [commitAst],
+  );
+
+  const handlePickSuggestion = useCallback(
+    (action: SuggestionAction) => {
+      void handleSubmitNl(action.rewrittenQuery);
+    },
+    [handleSubmitNl],
   );
 
   const handleSelectPreset = useCallback(
     (preset: PresetQuery) => {
-      setNlText(preset.nlQuery);
-      setSelectedGameId(undefined);
-      setTelemetry((prev) => ({
-        ...prev,
-        mode: 'preset',
-        confidence: 1,
-        compileTimeMs: 0,
-      }));
-      setAst(preset.ast);
-      void runTabQueries(preset.ast, activeTab, undefined, true);
+      setWelcome(false);
+      setParse(null);
+      setTelemetry((prev) => ({ ...prev, mode: 'preset', compileTimeMs: 0 }));
+      commitAst(preset.ast, { source: 'preset', nlText: preset.nlQuery });
     },
-    [activeTab, runTabQueries],
+    [commitAst],
   );
 
-  const handleCopyShareUrl = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 1800);
-    } catch {
-      setCopiedUrl(false);
-    }
-  }, []);
+  const getShareUrl = useCallback(
+    () =>
+      ast
+        ? buildShareUrl(window.location.href, { ast, tab: activeTab, gameId: selectedGameId })
+        : window.location.href,
+    [ast, activeTab, selectedGameId],
+  );
+
+  const cohortLabels = useMemo(
+    () => (ast && meta ? cohortLabelsFromAst(ast, meta.players) : null),
+    [ast, meta],
+  );
+  const hasAdvancedFilters = useMemo(
+    () => (ast && meta ? !astToNlText(ast, meta.players).lossless : false),
+    [ast, meta],
+  );
+
+  const panelBusy = loading;
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        Skip to results
+      </a>
       <header className="app-header">
         <div className="brand-group">
           <div className="brand-mark">
             <span className="brand-logo" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <polygon points="8,2 14,13 2,13" stroke="#2ec4b6" strokeWidth="1.6" />
-                <circle cx="8" cy="10" r="1.5" fill="#e2a857" />
+                <polygon points="8,2 14,13 2,13" stroke="currentColor" strokeWidth="1.6" />
+                <circle cx="8" cy="10" r="1.5" fill="currentColor" />
               </svg>
             </span>
             <h1 className="brand-title">Fulcrum</h1>
           </div>
           <span className="brand-subtitle">
-            Sport-Agnostic OLAP Analytics • {meta?.sport.shortName ?? 'NBA'} Plugin
+            See how a {meta?.sport.shortName ?? 'NBA'} team plays with and without a player
           </span>
         </div>
 
         <div className="header-actions">
-          <div className="segmented" role="group" aria-label="Layout mode">
+          <div className="segmented layout-toggle" role="group" aria-label="Layout mode">
             <button
               id="mode-workbench"
               type="button"
+              aria-pressed={layoutMode === 'workbench'}
               className={layoutMode === 'workbench' ? 'active' : ''}
               onClick={() => setLayoutMode('workbench')}
             >
@@ -301,12 +434,36 @@ export const App: React.FC = () => {
             <button
               id="mode-card"
               type="button"
+              aria-pressed={layoutMode === 'card'}
               className={layoutMode === 'card' ? 'active' : ''}
               onClick={() => setLayoutMode('card')}
             >
               Card Mode
             </button>
           </div>
+          <div className="segmented" role="group" aria-label="Undo and redo">
+            <button
+              id="undo-btn"
+              type="button"
+              onClick={handleUndo}
+              disabled={!canUndo(history)}
+              aria-keyshortcuts="Control+Z Meta+Z"
+              title="Undo last query change (Ctrl/Cmd+Z)"
+            >
+              Undo
+            </button>
+            <button
+              id="redo-btn"
+              type="button"
+              onClick={handleRedo}
+              disabled={!canRedo(history)}
+              aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z"
+              title="Redo (Ctrl/Cmd+Shift+Z)"
+            >
+              Redo
+            </button>
+          </div>
+          <ShareButton getUrl={getShareUrl} disabled={!ast} />
           {result && (
             <>
               <button
@@ -330,118 +487,128 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <section className="query-panel" aria-label="Query engine">
-        {meta && (
-          <QueryBar
-            initialQuery={nlText}
-            presets={meta.presets}
-            onSubmitNl={(q) => void handleSubmitNl(q)}
-            onSelectPreset={handleSelectPreset}
-            loading={loading}
-            telemetry={telemetry}
-          />
-        )}
-        {meta && ast && (
-          <FilterChipBar
-            ast={ast}
-            meta={meta}
-            onChangeAst={handleAstChange}
-            onCopyShareUrl={() => void handleCopyShareUrl()}
-            copiedUrl={copiedUrl}
-          />
-        )}
-      </section>
-
-      {/* Analytical View Switcher */}
-      <nav className="view-tabs" aria-label="Analytics views">
-        <button
-          id="tab-wowy"
-          type="button"
-          className={`view-tab ${activeTab === 'wowy' ? 'active' : ''}`}
-          onClick={() => handleSwitchTab('wowy')}
-        >
-          WOWY Court &amp; Halos
-        </button>
-        <button
-          id="tab-chemistry"
-          type="button"
-          className={`view-tab ${activeTab === 'chemistry' ? 'active' : ''}`}
-          onClick={() => handleSwitchTab('chemistry')}
-        >
-          Chemistry Network
-        </button>
-        <button
-          id="tab-ribbons"
-          type="button"
-          className={`view-tab ${activeTab === 'ribbons' ? 'active' : ''}`}
-          onClick={() => handleSwitchTab('ribbons')}
-        >
-          Stint Ribbons
-        </button>
-      </nav>
-
-      {error && (
-        <div className="error-banner" role="alert">
-          {error}
+      {urlNotice && (
+        <div className="notice-banner" role="status">
+          <span className="banner-text">{urlNotice}</span>
+          <button type="button" className="btn btn-ghost" onClick={() => setUrlNotice(null)} aria-label="Dismiss notice">
+            Dismiss
+          </button>
         </div>
       )}
 
-      {activeTab === 'wowy' && (
-        <main
-          className={`workspace-grid ${layoutMode === 'card' ? 'layout-card' : ''} ${loading ? 'loading-shimmer' : ''}`}
+      <section className="query-panel" aria-label="Ask a question">
+        {welcome && (
+          <p className="welcome-note">
+            New here? Pick an example to see how a team’s shot mix and results change with and without a teammate, or
+            type your own question.
+          </p>
+        )}
+        <QueryBar
+          initialQuery={nlText}
+          presets={meta?.presets ?? []}
+          onSubmitNl={(q) => void handleSubmitNl(q)}
+          onSelectPreset={handleSelectPreset}
+          loading={loading}
+          disabled={!meta}
+          telemetry={telemetry}
+          parse={parse}
+          players={meta?.players ?? []}
+          onPickSuggestion={handlePickSuggestion}
+          hasAdvancedFilters={hasAdvancedFilters}
+          prominentPresets={welcome || !meta}
+        />
+        {meta && ast && <FilterChipBar ast={ast} meta={meta} onChangeAst={handleAstChange} />}
+      </section>
+
+      {metaError && (
+        <div className="error-banner" role="alert">
+          <span className="banner-text">Could not load player data ({metaError}). Check that the API is running.</span>
+          <button id="meta-retry-btn" type="button" className="btn" onClick={() => loadMeta()}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      <ViewTabs active={activeTab} onSelect={handleSwitchTab} />
+
+      {error && (
+        <div className="error-banner" role="alert">
+          <span className="banner-text">{error}</span>
+        </div>
+      )}
+
+      <div className="progress-track" aria-hidden={!loading}>
+        {loading && <div className="progress-bar" />}
+      </div>
+      {loading && (
+        <span className="loading-status" role="status">
+          Updating results…
+        </span>
+      )}
+
+      <main id="main-content" tabIndex={-1} aria-busy={panelBusy}>
+        <div
+          role="tabpanel"
+          id="panel-wowy"
+          aria-labelledby="tab-wowy"
+          hidden={activeTab !== 'wowy'}
+          className={`workspace-grid ${layoutMode === 'card' ? 'layout-card' : ''}`}
         >
-          {result ? (
-            <>
-              <WowyDeltaCourt result={result} />
-              <LuckSplitCard result={result} />
-              {result.fingerprint && (
-                <OutlierFingerprintStrip
-                  data={result.fingerprint}
-                  cohortALabel={result.cohortA.label}
-                  cohortBLabel={result.cohortB.label}
-                  subjectName={result.subject.shortName}
-                />
-              )}
-            </>
-          ) : !error ? (
-            <div className="panel" style={{ gridColumn: '1 / -1', color: 'var(--text-secondary)' }}>
-              Loading DuckDB/Parquet analytics engine…
-            </div>
-          ) : null}
-        </main>
-      )}
+          {activeTab === 'wowy' &&
+            (result ? (
+              <>
+                <WowyDeltaCourt result={result} />
+                <LuckSplitCard result={result} />
+                {result.fingerprint && (
+                  <OutlierFingerprintStrip
+                    data={result.fingerprint}
+                    cohortALabel={result.cohortA.label}
+                    cohortBLabel={result.cohortB.label}
+                    subjectName={result.subject.shortName}
+                  />
+                )}
+              </>
+            ) : !error && !metaError ? (
+              <div className="panel placeholder-panel">Loading results…</div>
+            ) : null)}
+        </div>
 
-      {activeTab === 'chemistry' && (
-        <main className={loading ? 'loading-shimmer' : ''}>
-          {chemistry && ast ? (
-            <ChemistryGraph
-              data={chemistry}
-              ast={ast}
-              onToggleTeammate={handleToggleChemistryTeammate}
-            />
-          ) : !error ? (
-            <div className="panel" style={{ color: 'var(--text-secondary)' }}>
-              Computing roster chemistry graph…
-            </div>
-          ) : null}
-        </main>
-      )}
+        <div role="tabpanel" id="panel-chemistry" aria-labelledby="tab-chemistry" hidden={activeTab !== 'chemistry'}>
+          {activeTab === 'chemistry' &&
+            (chemistry && ast ? (
+              <ChemistryGraph data={chemistry} ast={ast} onToggleTeammate={handleToggleChemistryTeammate} />
+            ) : !error && !metaError ? (
+              <div className="panel placeholder-panel">Loading teammate chemistry…</div>
+            ) : null)}
+        </div>
 
-      {activeTab === 'ribbons' && (
-        <main className={loading ? 'loading-shimmer' : ''}>
-          {ribbons ? (
-            <StintRibbons
-              data={ribbons}
-              onSelectGame={handleSelectGame}
-              playerNameMap={playerNameMap}
-            />
-          ) : !error ? (
-            <div className="panel" style={{ color: 'var(--text-secondary)' }}>
-              Loading game stint ribbons and continuity bands…
-            </div>
-          ) : null}
-        </main>
-      )}
+        <div role="tabpanel" id="panel-ribbons" aria-labelledby="tab-ribbons" hidden={activeTab !== 'ribbons'}>
+          {activeTab === 'ribbons' &&
+            (ribbons ? (
+              <StintRibbons
+                data={ribbons}
+                onSelectGame={handleSelectGame}
+                playerNameMap={playerNameMap}
+                cohortALabel={cohortLabels?.a}
+                minPossessions={ast?.minPossessions}
+              />
+            ) : !error && !metaError ? (
+              <div className="panel placeholder-panel">Loading game timeline…</div>
+            ) : null)}
+        </div>
+      </main>
+
+      <UndoToast
+        toast={toast}
+        canRedo={canRedo(history)}
+        onUndo={() => {
+          handleUndo();
+        }}
+        onRedo={() => {
+          handleRedo();
+        }}
+        onDismiss={dismissToast}
+      />
     </div>
   );
 };

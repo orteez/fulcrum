@@ -58,6 +58,10 @@ export interface SportPlugin {
   teamSize: number;
   periodLabel: string;
   periodDurationSec: number;
+  /** Number of regulation periods (NBA: 4). Periods past this are overtime. */
+  regulationPeriods: number;
+  /** Length of each overtime period in seconds (NBA: 300). */
+  overtimePeriodDurationSec: number;
   surface: SurfaceGeometry;
   zones: readonly ShotZoneDef[];
   contextFlags: readonly ContextFlagDef[];

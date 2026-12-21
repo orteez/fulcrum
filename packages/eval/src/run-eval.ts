@@ -6,6 +6,8 @@ import {
   decodeAstFromUrlParam,
   encodeAstToUrlParam,
   GOLDEN_NL_CASES,
+  NL_AMBIGUITY_FIXTURE_PLAYERS,
+  NL_TRANSPARENCY_CASES,
   NBAPlugin,
   QueryASTSchema,
   simulateClusterCoverage,
@@ -422,6 +424,10 @@ async function runEval() {
 
     for (const tc of GOLDEN_NL_CASES) {
       const compiled = compileNaturalLanguageToAst(tc.query, runner.players, NBAPlugin);
+      if (!compiled.ast || compiled.state !== 'clear') {
+        nlFailures.push(`${tc.id} (state=${compiled.state})`);
+        continue;
+      }
       if (QueryASTSchema.safeParse(compiled.ast).success) schemaValid++;
       const decoded = decodeAstFromUrlParam(encodeAstToUrlParam(compiled.ast));
       if (JSON.stringify(decoded) === JSON.stringify(compiled.ast)) urlRoundTrip++;
@@ -436,13 +442,56 @@ async function runEval() {
       else nlFailures.push(tc.id);
     }
 
+    // Transparency contract: never default a subject, report unrecognized words, ask on ambiguity.
+    let transparencyOk = 0;
+    const transparencyFailures: string[] = [];
+    for (const tc of NL_TRANSPARENCY_CASES) {
+      const roster = tc.withAmbiguityFixture
+        ? [...runner.players, ...NL_AMBIGUITY_FIXTURE_PLAYERS]
+        : runner.players;
+      const res = compileNaturalLanguageToAst(tc.query, roster, NBAPlugin);
+      const e = tc.expected;
+      const suggestionOk =
+        !e.suggestion ||
+        res.suggestions.some(
+          (s) =>
+            s.kind === e.suggestion?.kind &&
+            s.text === e.suggestion?.text &&
+            JSON.stringify(s.candidates.map((c) => c.playerId).sort()) ===
+              JSON.stringify([...e.suggestion.candidateIds].sort()),
+        );
+      const ok =
+        res.state === e.state &&
+        (res.ast !== null) === e.hasAst &&
+        (!e.needs || res.needs === e.needs) &&
+        (!e.unmatched || JSON.stringify(res.unmatched) === JSON.stringify(e.unmatched)) &&
+        (!e.warningIncludes || res.warnings.some((w) => w.includes(e.warningIncludes as string))) &&
+        (!e.withIds || JSON.stringify(res.ast?.wowy.withIds) === JSON.stringify(e.withIds)) &&
+        (!e.withoutIds || JSON.stringify(res.ast?.wowy.withoutIds) === JSON.stringify(e.withoutIds)) &&
+        (!e.defaultsUsed || JSON.stringify(res.defaultsUsed) === JSON.stringify(e.defaultsUsed)) &&
+        suggestionOk;
+      if (ok) transparencyOk++;
+      else transparencyFailures.push(tc.id);
+    }
+
     const nlAccuracy = (nlExact / GOLDEN_NL_CASES.length) * 100;
     gates.push({
       name: 'NL → AST Compiler & Codec',
-      passed: nlAccuracy >= 95 && schemaValid === GOLDEN_NL_CASES.length && urlRoundTrip === GOLDEN_NL_CASES.length,
-      metric: `${nlExact}/${GOLDEN_NL_CASES.length} (${nlAccuracy.toFixed(1)}%) exact, ${urlRoundTrip}/${GOLDEN_NL_CASES.length} codec`,
-      threshold: '>= 95% exact, 100% valid/codec',
-      details: { total: GOLDEN_NL_CASES.length, nlExact, schemaValid, urlRoundTrip, failures: nlFailures },
+      passed:
+        nlAccuracy >= 95 &&
+        schemaValid === GOLDEN_NL_CASES.length &&
+        urlRoundTrip === GOLDEN_NL_CASES.length &&
+        transparencyOk === NL_TRANSPARENCY_CASES.length,
+      metric: `${nlExact}/${GOLDEN_NL_CASES.length} (${nlAccuracy.toFixed(1)}%) exact, ${urlRoundTrip}/${GOLDEN_NL_CASES.length} codec, ${transparencyOk}/${NL_TRANSPARENCY_CASES.length} transparency`,
+      threshold: '>= 95% exact, 100% valid/codec/transparency',
+      details: {
+        total: GOLDEN_NL_CASES.length,
+        nlExact,
+        schemaValid,
+        urlRoundTrip,
+        failures: nlFailures,
+        transparencyFailures,
+      },
     });
 
     /* ---------------------------------------------------------------------- */

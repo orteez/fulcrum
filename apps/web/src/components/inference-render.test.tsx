@@ -21,15 +21,16 @@ describe('ADR-0019 rendering of the inference fields', () => {
     const pace = rows.find((r) => r.includes('>Pace<'))!;
     const off = rows.find((r) => r.includes('>OffRtg<'))!;
     expect(pace).toContain('within noise');
-    expect(pace).toContain('var(--text-muted)');
+    expect(pace).toContain('tone-neutral');
+    expect(pace).toContain('opacity:0.75');
     expect(off).not.toContain('within noise');
   });
 
   it('labels the Rim% scope from the result data and surfaces warnings', () => {
     const lineup = makeQueryResult();
-    expect(renderToStaticMarkup(<LuckSplitCard result={lineup} />)).toContain('Subject rim share');
+    expect(renderToStaticMarkup(<LuckSplitCard result={lineup} />)).toContain('Style: subject rim share');
     const onOff = makeQueryResult({ onOff: true });
-    expect(renderToStaticMarkup(<LuckSplitCard result={onOff} />)).toContain('Team rim share (ON/OFF)');
+    expect(renderToStaticMarkup(<LuckSplitCard result={onOff} />)).toContain('Style: team rim share (ON/OFF)');
     onOff.warnings = ['Luck is biased under this filter: clutch selects on the score state'];
     const html = renderToStaticMarkup(<LuckSplitCard result={onOff} />);
     expect(html).toContain('Luck is biased under this filter');
@@ -39,7 +40,7 @@ describe('ADR-0019 rendering of the inference fields', () => {
     const result = makeQueryResult();
     const html = renderToStaticMarkup(<WowyDeltaCourt result={result} />);
     expect(result.deltaCourt.zones.some((z) => z.noData)).toBe(true);
-    expect(html).toContain('stroke-dasharray="0.6 0.5"');
+    expect(html).toContain('stroke-dasharray="0.8 0.6"');
     expect(html).not.toContain('NaN');
   });
 });

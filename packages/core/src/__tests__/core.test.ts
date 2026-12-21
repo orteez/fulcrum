@@ -14,6 +14,9 @@ import {
   encodeAstToUrlParam,
   evaluateCustomMetricExpression,
   GOLDEN_NL_CASES,
+  NL_AMBIGUITY_FIXTURE_PLAYERS,
+  NL_TRANSPARENCY_CASES,
+  applyNlSuggestion,
   NBAPlugin,
   QueryASTSchema,
   validateCustomMetricExpression,
@@ -167,16 +170,20 @@ describe('@fulcrum/core', () => {
     const failures: string[] = [];
     for (const tc of GOLDEN_NL_CASES) {
       const res = compileNaturalLanguageToAst(tc.query, MOCK_PLAYERS, NBAPlugin);
+      const ast = res.ast;
       const ok =
-        res.ast.subjectPlayerId === tc.expected.subjectPlayerId &&
-        JSON.stringify(res.ast.wowy.withIds) === JSON.stringify(tc.expected.withIds) &&
-        JSON.stringify(res.ast.wowy.withoutIds) === JSON.stringify(tc.expected.withoutIds) &&
-        res.ast.minPossessions === tc.expected.minPossessions &&
-        JSON.stringify(res.ast.filter) === JSON.stringify(tc.expected.filter);
+        ast !== null &&
+        res.state === 'clear' &&
+        res.unmatched.length === 0 &&
+        ast.subjectPlayerId === tc.expected.subjectPlayerId &&
+        JSON.stringify(ast.wowy.withIds) === JSON.stringify(tc.expected.withIds) &&
+        JSON.stringify(ast.wowy.withoutIds) === JSON.stringify(tc.expected.withoutIds) &&
+        ast.minPossessions === tc.expected.minPossessions &&
+        JSON.stringify(ast.filter) === JSON.stringify(tc.expected.filter);
       if (ok) passed++;
       else {
         failures.push(
-          `${tc.id}: got ${JSON.stringify({ s: res.ast.subjectPlayerId, w: res.ast.wowy, min: res.ast.minPossessions, f: res.ast.filter })}`,
+          `${tc.id}: state=${res.state} unmatched=${JSON.stringify(res.unmatched)} got ${JSON.stringify({ s: ast?.subjectPlayerId, w: ast?.wowy, min: ast?.minPossessions, f: ast?.filter })}`,
         );
       }
     }
@@ -342,16 +349,114 @@ describe('@fulcrum/core', () => {
 
   it('handles w/ polarity after w/o and preserves conjunction inheritance', () => {
     const r1 = compileNaturalLanguageToAst('Jokic w/o Murray and w/ Gordon', MOCK_PLAYERS, NBAPlugin);
-    expect(r1.ast.wowy.withIds).toEqual(['aaron_gordon']);
-    expect(r1.ast.wowy.withoutIds).toEqual(['jamal_murray']);
+    expect(r1.ast!.wowy.withIds).toEqual(['aaron_gordon']);
+    expect(r1.ast!.wowy.withoutIds).toEqual(['jamal_murray']);
 
     const r2 = compileNaturalLanguageToAst('Jokic w/o Murray, w/ Gordon', MOCK_PLAYERS, NBAPlugin);
-    expect(r2.ast.wowy.withIds).toEqual(['aaron_gordon']);
-    expect(r2.ast.wowy.withoutIds).toEqual(['jamal_murray']);
+    expect(r2.ast!.wowy.withIds).toEqual(['aaron_gordon']);
+    expect(r2.ast!.wowy.withoutIds).toEqual(['jamal_murray']);
 
     const r3 = compileNaturalLanguageToAst('Jokic w/o Murray & Gordon', MOCK_PLAYERS, NBAPlugin);
-    expect(r3.ast.wowy.withIds).toEqual([]);
-    expect(r3.ast.wowy.withoutIds).toEqual(['jamal_murray', 'aaron_gordon']);
+    expect(r3.ast!.wowy.withIds).toEqual([]);
+    expect(r3.ast!.wowy.withoutIds).toEqual(['jamal_murray', 'aaron_gordon']);
+  });
+
+  describe('NL transparency & trust', () => {
+    for (const tc of NL_TRANSPARENCY_CASES) {
+      it(`transparency case: ${tc.id}`, () => {
+        const roster = tc.withAmbiguityFixture
+          ? [...MOCK_PLAYERS, ...NL_AMBIGUITY_FIXTURE_PLAYERS]
+          : MOCK_PLAYERS;
+        const res = compileNaturalLanguageToAst(tc.query, roster, NBAPlugin);
+        const e = tc.expected;
+        expect(res.state).toBe(e.state);
+        expect(res.ast !== null).toBe(e.hasAst);
+        if (e.needs) expect(res.needs).toBe(e.needs);
+        if (e.unmatched) expect(res.unmatched).toEqual(e.unmatched);
+        if (e.warningIncludes) {
+          expect(res.warnings.some((w) => w.includes(e.warningIncludes as string))).toBe(true);
+        }
+        if (e.suggestion) {
+          const sug = res.suggestions.find((x) => x.kind === e.suggestion?.kind && x.text === e.suggestion?.text);
+          expect(sug).toBeDefined();
+          expect(sug?.candidates.map((c) => c.playerId).sort()).toEqual([...e.suggestion.candidateIds].sort());
+        }
+        if (e.withIds) expect(res.ast?.wowy.withIds).toEqual(e.withIds);
+        if (e.withoutIds) expect(res.ast?.wowy.withoutIds).toEqual(e.withoutIds);
+        if (e.defaultsUsed) expect(res.defaultsUsed).toEqual(e.defaultsUsed);
+      });
+    }
+
+    it('never silently defaults the subject to the first roster player', () => {
+      const res = compileNaturalLanguageToAst('what about clutch splits', MOCK_PLAYERS, NBAPlugin);
+      expect(res.ast).toBeNull();
+      expect(res.state).toBe('needs_input');
+      expect(res.needs).toBe('needs_subject');
+      expect(res.matchedTokens.some((t) => t.startsWith('player:'))).toBe(false);
+    });
+
+    it('does not resolve ambiguous aliases by roster array order', () => {
+      const forward = compileNaturalLanguageToAst('Jokic with Murray', [...MOCK_PLAYERS, ...NL_AMBIGUITY_FIXTURE_PLAYERS], NBAPlugin);
+      const reversed = compileNaturalLanguageToAst('Jokic with Murray', [...NL_AMBIGUITY_FIXTURE_PLAYERS, ...MOCK_PLAYERS].reverse(), NBAPlugin);
+      for (const res of [forward, reversed]) {
+        expect(res.ast).toBeNull();
+        expect(res.state).toBe('needs_input');
+        expect(res.needs).toBe('ambiguous_player');
+      }
+    });
+
+    it('reports per-word match status for the Parsed-as highlight', () => {
+      const res = compileNaturalLanguageToAst('Jokic with Murray without Gordn clutch', MOCK_PLAYERS, NBAPlugin);
+      const byText = Object.fromEntries(res.words.map((w) => [w.text, w]));
+      expect(byText['jokic']).toMatchObject({ status: 'matched', role: 'subject' });
+      expect(byText['murray']).toMatchObject({ status: 'matched', role: 'with' });
+      expect(byText['gordn']).toMatchObject({ status: 'unmatched' });
+      expect(byText['clutch']).toMatchObject({ status: 'matched', role: 'filter' });
+      expect(res.unmatched).toEqual(['gordn']);
+    });
+
+    it('treats "and" with no earlier explicit cue as an assumption, not a silent WITH', () => {
+      const res = compileNaturalLanguageToAst('Jokic and Murray', MOCK_PLAYERS, NBAPlugin);
+      expect(res.state).toBe('check_parse');
+      expect(res.assumptions).toEqual(['Murray treated as WITH']);
+    });
+
+    it('applyNlSuggestion swaps the ambiguous text for the chosen full name', () => {
+      const roster = [...MOCK_PLAYERS, ...NL_AMBIGUITY_FIXTURE_PLAYERS];
+      const res = compileNaturalLanguageToAst('Jokic w/ Murray non-garbage', roster, NBAPlugin);
+      const sug = res.suggestions[0]!;
+      const choice = sug.candidates.find((c) => c.playerId === 'keegan_murray')!;
+      const rewritten = applyNlSuggestion('Jokic w/ Murray non-garbage', sug, choice);
+      expect(rewritten).toBe('Jokic w/ Keegan Murray non-garbage');
+      const again = compileNaturalLanguageToAst(rewritten, roster, NBAPlugin);
+      expect(again.ast?.wowy.withIds).toEqual(['keegan_murray']);
+      expect(again.state).toBe('clear');
+    });
+
+    it('LLM compiler results carry transparency fields and reject unknown players', async () => {
+      const mockAst = {
+        version: 1,
+        sport: 'nba',
+        subjectPlayerId: 'ghost_player',
+        wowy: { withIds: [], withoutIds: [] },
+        minPossessions: 100,
+        customMetrics: [],
+      };
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(mockAst) } }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+      try {
+        const res = await compileNaturalLanguageWithLlm('Jokic with Murray', MOCK_PLAYERS, NBAPlugin, { apiKey: 'k' });
+        expect(res.mode).toBe('deterministic');
+        expect(res.warnings.some((w) => w.includes('unknown player'))).toBe(true);
+        expect(res.ast?.subjectPlayerId).toBe('nikola_jokic');
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
   });
 
   it('treats empty-string LLM baseUrl and model as defaults', async () => {

@@ -23,17 +23,9 @@ interface FilterChipBarProps {
   ast: QueryAST;
   meta: MetaResponse;
   onChangeAst: (next: QueryAST) => void;
-  onCopyShareUrl: () => void;
-  copiedUrl: boolean;
 }
 
-export const FilterChipBar: React.FC<FilterChipBarProps> = ({
-  ast,
-  meta,
-  onChangeAst,
-  onCopyShareUrl,
-  copiedUrl,
-}) => {
+export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChangeAst }) => {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [jsonText, setJsonText] = useState('');
@@ -180,6 +172,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
         {chips
           .filter((c) => c.kind !== 'subject' && c.kind !== 'min_possessions')
           .map((chip) => {
+            const isPlayerChip = chip.kind === 'with_player' || chip.kind === 'without_player';
             const cls =
               chip.kind === 'with_player'
                 ? 'chip chip-with'
@@ -188,45 +181,65 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
                   : chip.kind === 'context'
                     ? 'chip chip-context'
                     : 'chip';
+            const isWith = chip.kind === 'with_player';
             return (
               <div key={chip.id} className={cls}>
-                <button
-                  type="button"
-                  className="chip-btn"
-                  title={
-                    chip.kind === 'with_player' || chip.kind === 'without_player'
-                      ? 'Click to flip WITH ↔ WITHOUT'
-                      : chip.kind === 'context'
-                        ? 'Click to invert filter'
-                        : undefined
-                  }
-                  onClick={() => {
-                    if (
-                      (chip.kind === 'with_player' || chip.kind === 'without_player') &&
-                      chip.refId
-                    ) {
-                      onChangeAst(toggleWithWithoutPlayer(ast, chip.refId));
-                    } else if (chip.kind === 'context' && chip.refId) {
-                      const nextVal = chip.flagValue === false;
-                      onChangeAst({
-                        ...ast,
-                        filter: (() => {
-                          const grp = ensureRootGroup(ast.filter);
-                          const children = grp.children.map((c) =>
-                            c.type === 'context' && c.flag === chip.refId
-                              ? { ...c, value: nextVal }
-                              : c,
-                          );
-                          return children.length === 1 && children[0]
-                            ? children[0]
-                            : { type: 'group', op: grp.op, children };
-                        })(),
-                      });
-                    }
-                  }}
-                >
-                  <span className="chip-prefix">{chip.prefix}</span> {chip.label}
-                </button>
+                {isPlayerChip && chip.refId ? (
+                  <>
+                    <span className="chip-name">{chip.label}</span>
+                    {/* Visible WITH <-> W/O switch (not tooltip-only); every flip is undoable. */}
+                    <span className="chip-toggle" role="group" aria-label={`${chip.label}: on the floor or off`}>
+                      <button
+                        type="button"
+                        className="chip-toggle-btn"
+                        aria-pressed={isWith}
+                        onClick={() => {
+                          if (!isWith && chip.refId) onChangeAst(toggleWithWithoutPlayer(ast, chip.refId));
+                        }}
+                      >
+                        WITH
+                      </button>
+                      <button
+                        type="button"
+                        className="chip-toggle-btn"
+                        aria-pressed={!isWith}
+                        onClick={() => {
+                          if (isWith && chip.refId) onChangeAst(toggleWithWithoutPlayer(ast, chip.refId));
+                        }}
+                      >
+                        W/O
+                      </button>
+                    </span>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="chip-btn"
+                    aria-pressed={chip.kind === 'context' ? chip.flagValue !== false : undefined}
+                    title={chip.kind === 'context' ? 'Click to invert this filter' : undefined}
+                    onClick={() => {
+                      if (chip.kind === 'context' && chip.refId) {
+                        const nextVal = chip.flagValue === false;
+                        onChangeAst({
+                          ...ast,
+                          filter: (() => {
+                            const grp = ensureRootGroup(ast.filter);
+                            const children = grp.children.map((c) =>
+                              c.type === 'context' && c.flag === chip.refId
+                                ? { ...c, value: nextVal }
+                                : c,
+                            );
+                            return children.length === 1 && children[0]
+                              ? children[0]
+                              : { type: 'group', op: grp.op, children };
+                          })(),
+                        });
+                      }
+                    }}
+                  >
+                    <span className="chip-prefix">{chip.prefix}</span> {chip.label}
+                  </button>
+                )}
                 {chip.removable && (
                   <button
                     type="button"
@@ -248,12 +261,14 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
               id="add-teammate-btn"
               type="button"
               className="btn"
+              aria-expanded={popoverOpen}
+              aria-haspopup="true"
               onClick={() => setPopoverOpen((v) => !v)}
             >
               + Teammate
             </button>
             {popoverOpen && (
-              <div className="popover-menu" role="menu">
+              <div className="popover-menu" role="group" aria-label="Add teammate">
                 {teammates.map((tm) => (
                   <div key={tm.id} className="popover-row">
                     <span>
@@ -263,7 +278,8 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
                     <div className="popover-actions">
                       <button
                         type="button"
-                        className="mini-pill pos"
+                        className="mini-pill with"
+                        aria-label={`Add ${tm.shortName} WITH`}
                         onClick={() => {
                           onChangeAst(addPlayerToWowy(ast, tm.id, 'with'));
                           setPopoverOpen(false);
@@ -273,7 +289,8 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
                       </button>
                       <button
                         type="button"
-                        className="mini-pill neg"
+                        className="mini-pill without"
+                        aria-label={`Add ${tm.shortName} W/O`}
                         onClick={() => {
                           onChangeAst(addPlayerToWowy(ast, tm.id, 'without'));
                           setPopoverOpen(false);
@@ -312,9 +329,11 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
           type="button"
           className={`btn ${workbenchOpen ? 'btn-primary' : ''}`}
           style={{ marginLeft: 'auto' }}
+          aria-expanded={workbenchOpen}
+          aria-controls="power-ast-drawer"
           onClick={() => setWorkbenchOpen((v) => !v)}
         >
-          {workbenchOpen ? 'Hide AST Workbench' : 'Power-User AST'}
+          {workbenchOpen ? 'Hide advanced editor' : 'Advanced editor'}
         </button>
       </div>
 
@@ -336,6 +355,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
               type="button"
               className={`ctx-toggle ${isActive ? 'active' : ''}`}
               title={flag.description}
+              aria-pressed={isActive}
               onClick={() => onChangeAst(cycleContextFlag(ast, flag.id, flag.defaultQuickValue))}
             >
               {label}
@@ -391,7 +411,8 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
                     <button
                       type="button"
                       className="mini-pill"
-                      style={isNot ? { color: 'var(--neg-text)', borderColor: 'rgba(239,91,91,0.4)' } : undefined}
+                      style={isNot ? { color: 'var(--text-primary)', borderColor: 'var(--text-primary)', borderStyle: 'dashed' } : undefined}
+                      aria-pressed={isNot}
                       onClick={() => handleToggleNotAt(idx)}
                       title="Wrap/unwrap with NOT"
                     >
@@ -545,7 +566,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
                 value={metricExpr}
                 onChange={(e) => setMetricExpr(e.target.value)}
               />
-              <button type="submit" className="mini-pill pos">
+              <button type="submit" className="mini-pill">
                 Add
               </button>
             </form>
@@ -557,7 +578,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
                 {ast.customMetrics.map((m) => (
                   <span key={m.id} className="chip" style={{ fontSize: 11 }}>
-                    {m.label}: <span className="tabular" style={{ color: 'var(--ghost)' }}>{m.expression}</span>
+                    {m.label}: <span className="tabular" style={{ color: 'var(--text-secondary)' }}>{m.expression}</span>
                     <button
                       type="button"
                       className="chip-remove"
@@ -580,10 +601,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({
             <h4 className="ast-section-title">
               <span>URL-Serializable Query AST (JSON)</span>
               <span style={{ display: 'inline-flex', gap: 6 }}>
-                <button type="button" className="mini-pill" onClick={onCopyShareUrl}>
-                  {copiedUrl ? 'Copied!' : 'Copy Share URL'}
-                </button>
-                <button type="button" className="mini-pill pos" onClick={handleApplyJson}>
+                <button type="button" className="mini-pill" onClick={handleApplyJson}>
                   Apply AST
                 </button>
               </span>

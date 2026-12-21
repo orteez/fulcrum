@@ -55,8 +55,57 @@ describe('buildBroadcastCardSvg', () => {
   it('formats signed deltas with the correct sign', () => {
     const result = makeQueryResult();
     const texts = textContents(parseStrict(buildBroadcastCardSvg(result)));
-    const expected = `${result.deltas.netRtg >= 0 ? '+' : ''}${result.deltas.netRtg.toFixed(1)}`;
-    expect(texts).toContain(expected);
+    const num = `${result.deltas.netRtg >= 0 ? '+' : ''}${result.deltas.netRtg.toFixed(1)}`;
+    // Delta cells carry a direction glyph before the signed number, so the sign is never colour-only.
+    expect(texts.some((t) => t.endsWith(num) && t.length > num.length)).toBe(true);
+  });
+
+  describe('trust and legibility content', () => {
+    const result = makeQueryResult();
+    const svg = buildBroadcastCardSvg(result);
+    const doc = parseStrict(svg);
+    const texts = textContents(doc);
+
+    it('defines the comparison direction (A minus B) with the real group labels', () => {
+      expect(texts.some((t) => t.includes('Δ = A minus B') && t.includes(result.cohortA.label))).toBe(true);
+      expect(texts.some((t) => t.includes('A − B'))).toBe(true);
+    });
+
+    it('prints n (possessions) and reliability for both groups', () => {
+      for (const c of [result.cohortA, result.cohortB]) {
+        expect(texts.some((t) => t.includes(`${c.possessions.toLocaleString()} poss`) && t.includes(`${c.reliability} reliability`))).toBe(true);
+      }
+    });
+
+    it('splits expected points and luck into separate columns', () => {
+      expect(texts).toContain('xPts (A)');
+      expect(texts).toContain('Luck (A)');
+    });
+
+    it('states shot-mix deltas in pp, never as a bare percent delta', () => {
+      expect(texts.some((t) => /−10 pp/.test(t))).toBe(true);
+      expect(texts.some((t) => /^[+-]\d+(\.\d+)?%$/.test(t))).toBe(false);
+    });
+
+    it('has a hatch pattern and a legend entry for low-sample zones', () => {
+      expect(svg).toContain('id="bc-hatch"');
+      expect(texts.some((t) => t.startsWith('Hatched zone'))).toBe(true);
+    });
+
+    it('carries no DuckDB footer and no web-font dependency', () => {
+      expect(svg).not.toMatch(/duckdb/i);
+      expect(svg).not.toMatch(/@font-face|fonts\.googleapis/);
+      expect(svg).toMatch(/font-family="[^"]*(system-ui|sans-serif|monospace)/);
+    });
+
+    it('shows a verdict about whether the gap is distinguishable from noise', () => {
+      expect(texts.some((t) => t.startsWith('Verdict:'))).toBe(true);
+    });
+
+    it('has a title for assistive tech', () => {
+      expect(doc.documentElement.getAttribute('role')).toBe('img');
+      expect(doc.documentElement.getAttribute('aria-label')).toContain(result.cohortA.label);
+    });
   });
 
   it('XML-escapes hostile player, cohort and footnote strings', () => {

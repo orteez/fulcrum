@@ -353,6 +353,8 @@ export const NBAPlugin: SportPlugin = {
   teamSize: 5,
   periodLabel: 'Q',
   periodDurationSec: 720,
+  regulationPeriods: 4,
+  overtimePeriodDurationSec: 300,
   surface: {
     kind: 'half_court',
     width: 50,

@@ -54,6 +54,21 @@ describe('@fulcrum/api', () => {
     expect(body.ast.wowy.withIds).toEqual(['jamal_murray']);
     expect(body.ast.wowy.withoutIds).toEqual(['aaron_gordon']);
     expect(body.mode).toBe('deterministic');
+    expect(body.state).toBe('clear');
+  });
+
+  it('POST /api/nl-to-ast never invents a subject: no player returns ast null and needs_input', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/nl-to-ast',
+      payload: { query: 'clutch non-garbage splits' },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.ast).toBeNull();
+    expect(body.state).toBe('needs_input');
+    expect(body.needs).toBe('needs_subject');
+    expect(body.warnings.join(' ')).toMatch(/No player name recognized/);
   });
 
   it('POST /api/query and GET /api/query?ast= return matching analytics', async () => {

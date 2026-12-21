@@ -1,5 +1,8 @@
 import React from 'react';
 import type { ConfidenceHalo, QueryResult } from '@fulcrum/core';
+import { deltaTone, directionGlyph, valenceOf } from '../lib/metric-valence';
+import { resultSampleNotices } from '../lib/sample-notice';
+import { SampleNotices } from './SampleNotices';
 
 interface LuckSplitCardProps {
   result: QueryResult;
@@ -15,7 +18,6 @@ interface HaloRowConfig {
   min: number;
   max: number;
   format: 'rating' | 'signed' | 'percent' | 'pace';
-  higherIsBetter: boolean;
 }
 
 function fmtMetric(val: number, format: HaloRowConfig['format']): string {
@@ -30,12 +32,77 @@ function fmtDelta(val: number, format: HaloRowConfig['format']): string {
   return `${s}${val.toFixed(1)}`;
 }
 
-export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
-  const { cohortA, cohortB, deltas, lowSampleWarning, ast, footnote, dateRange, deltaHalos, warnings } = result;
+/** Axis tick label: tight (no unit decoration beyond % for shares). */
+function fmtTick(val: number, format: HaloRowConfig['format']): string {
+  if (format === 'percent') return `${Math.round(val * 100)}%`;
+  return `${val}`;
+}
 
-  const netPositive = deltas.netRtg >= 0;
-  const offPositive = deltas.offRtg >= 0;
-  const defImproved = deltas.defRtg <= 0; // lower DefRtg is better
+interface Position {
+  pct: number;
+  /** Set when the true value lies outside the row's axis and was pinned to the edge. */
+  clipped: 'low' | 'high' | null;
+}
+
+function position(v: number, min: number, max: number): Position {
+  const raw = ((v - min) / (max - min)) * 100;
+  return { pct: Math.max(0, Math.min(100, raw)), clipped: raw < 0 ? 'low' : raw > 100 ? 'high' : null };
+}
+
+interface LaneProps {
+  halo: ConfidenceHalo;
+  row: HaloRowConfig;
+  cohort: 'a' | 'b';
+}
+
+/** One cohort lane: uniform-scale HTML track (no SVG stretching), CI band with clip arrowheads, ghost diamond. */
+const HaloLane: React.FC<LaneProps> = ({ halo, row, cohort }) => {
+  const actual = position(halo.actual, row.min, row.max);
+  const lo = position(halo.ciLow, row.min, row.max);
+  const hi = position(halo.ciHigh, row.min, row.max);
+  const ghost = halo.expected !== null ? position(halo.expected, row.min, row.max) : null;
+  const bandLeft = Math.min(lo.pct, hi.pct);
+  const bandWidth = Math.max(0.8, Math.abs(hi.pct - lo.pct));
+  const lowClipped = lo.clipped === 'low' || hi.clipped === 'low';
+  const highClipped = hi.clipped === 'high' || lo.clipped === 'high';
+
+  return (
+    <div className={`halo-lane lane-${cohort}`}>
+      <span className="halo-band" style={{ left: `${bandLeft}%`, width: `${bandWidth}%` }} />
+      {lowClipped && (
+        <span className="halo-clip left" aria-hidden="true" title="Interval extends below this axis">
+          ◀
+        </span>
+      )}
+      {highClipped && (
+        <span className="halo-clip right" aria-hidden="true" title="Interval extends above this axis">
+          ▶
+        </span>
+      )}
+      {ghost && (
+        <>
+          <span
+            className="halo-ghost-line"
+            style={{ left: `${Math.min(ghost.pct, actual.pct)}%`, width: `${Math.abs(ghost.pct - actual.pct)}%` }}
+          />
+          <span className="halo-ghost" style={{ left: `${ghost.pct}%` }} />
+        </>
+      )}
+      <span className="halo-point" style={{ left: `${actual.pct}%` }} />
+      {actual.clipped && (
+        <span className={`halo-clip point ${actual.clipped === 'low' ? 'left' : 'right'}`} aria-hidden="true">
+          {actual.clipped === 'low' ? '◀' : '▶'}
+        </span>
+      )}
+    </div>
+  );
+};
+
+export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
+  const { cohortA, cohortB, deltas, ast, footnote, dateRange, deltaHalos, warnings } = result;
+  const labelA = cohortA.label;
+  const labelB = cohortB.label;
+  const notices = resultSampleNotices(result);
 
   const rows: HaloRowConfig[] = [
     {
@@ -48,7 +115,6 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       min: -26,
       max: 26,
       format: 'signed',
-      higherIsBetter: true,
     },
     {
       id: 'offRtg',
@@ -60,7 +126,6 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       min: 94,
       max: 136,
       format: 'rating',
-      higherIsBetter: true,
     },
     {
       id: 'defRtg',
@@ -72,7 +137,6 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       min: 94,
       max: 136,
       format: 'rating',
-      higherIsBetter: false,
     },
     {
       id: 'tsPct',
@@ -84,7 +148,6 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       min: 0.44,
       max: 0.72,
       format: 'percent',
-      higherIsBetter: true,
     },
     {
       id: 'efgPct',
@@ -93,53 +156,52 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       haloA: cohortA.halos['efgPct']!,
       haloB: cohortB.halos['efgPct']!,
       delta: deltas.efgPct,
-      min: 0.40,
+      min: 0.4,
       max: 0.68,
       format: 'percent',
-      higherIsBetter: true,
     },
     {
       id: 'pace',
       label: 'Pace',
-      hint: 'Poss / 48m',
+      hint: 'Style: poss / 48m',
       haloA: cohortA.halos['pace']!,
       haloB: cohortB.halos['pace']!,
       delta: deltas.pace,
       min: 88,
       max: 110,
       format: 'pace',
-      higherIsBetter: true,
     },
     {
       id: 'threeFreq',
       label: '3PAr',
-      hint: 'Team 3PT share',
+      hint: 'Style: team 3PT share',
       haloA: cohortA.halos['threeFreq']!,
       haloB: cohortB.halos['threeFreq']!,
       delta: deltas.threeFreq,
       min: 0.16,
       max: 0.62,
       format: 'percent',
-      higherIsBetter: true,
     },
     {
       id: 'rimFreq',
       label: 'Rim%',
-      hint: result.metricScopes.rimFreq === 'team' ? 'Team rim share (ON/OFF)' : 'Subject rim share',
+      hint: result.metricScopes.rimFreq === 'team' ? 'Style: team rim share (ON/OFF)' : 'Style: subject rim share',
       haloA: cohortA.halos['rimFreq']!,
       haloB: cohortB.halos['rimFreq']!,
       delta: deltas.rimFreq,
       min: 0.04,
       max: 0.56,
       format: 'percent',
-      higherIsBetter: true,
     },
   ];
 
-  const toPct = (v: number, min: number, max: number) => {
-    const clamped = Math.max(min, Math.min(max, v));
-    return ((clamped - min) / (max - min)) * 100;
+  const kpi = (id: string, delta: number) => {
+    const tone = deltaTone(id, delta);
+    return { tone, glyph: directionGlyph(delta) };
   };
+  const netKpi = kpi('netRtg', deltas.netRtg);
+  const offKpi = kpi('offRtg', deltas.offRtg);
+  const defKpi = kpi('defRtg', deltas.defRtg);
 
   return (
     <section className="panel" aria-labelledby="split-card-title">
@@ -149,37 +211,29 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
             Luck-Adjusted Split Card
           </h2>
           <p className="panel-subtitle">
-            95% confidence halos &amp; shooting-luck ghosts (Actual vs Expected xPts)
+            {labelA} vs {labelB}: assumed-variance 95% bands and shooting-luck ghosts (actual vs expected points)
           </p>
         </div>
       </div>
 
-      {lowSampleWarning && (
-        <div className="warning-banner" role="status">
-          Small sample alert: one cohort falls below your {ast.minPossessions}-possession minimum. Confidence halos widen accordingly.
-        </div>
-      )}
+      <SampleNotices notices={notices} />
 
-      {/* Cohort Header Banner */}
+      {/* Cohort header: the real cohort labels are the primary text */}
       <div className="cohort-banner">
         <div className="cohort-side">
-          <span className="cohort-tag" style={{ color: 'var(--pos-text)' }}>
-            <span className="cohort-dot a" /> Cohort A
+          <span className="cohort-name">
+            <span className="cohort-dot a" aria-hidden="true" /> {labelA}
           </span>
-          <span className="cohort-name">{cohortA.label}</span>
           <span className="cohort-meta">
             {cohortA.possessions.toLocaleString()} poss{' '}
             <span className={`reliability-tag ${cohortA.reliability}`}>{cohortA.reliability}</span>
           </span>
         </div>
-        <span style={{ color: 'var(--text-muted)', fontSize: 11, fontFamily: 'var(--font-mono)' }}>
-          VS
-        </span>
+        <span className="cohort-vs">vs</span>
         <div className="cohort-side right">
-          <span className="cohort-tag" style={{ color: 'var(--neg-text)' }}>
-            Cohort B <span className="cohort-dot b" />
+          <span className="cohort-name">
+            {labelB} <span className="cohort-dot b" aria-hidden="true" />
           </span>
-          <span className="cohort-name">{cohortB.label}</span>
           <span className="cohort-meta">
             <span className={`reliability-tag ${cohortB.reliability}`}>{cohortB.reliability}</span>{' '}
             {cohortB.possessions.toLocaleString()} poss
@@ -191,10 +245,11 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       <div className="hero-kpis">
         <div className="kpi-tile">
           <div className="kpi-label">
-            <span>NetRtg Δ</span>
+            <span>NetRtg Δ ({labelA} − {labelB})</span>
             <span className="kpi-luck">xΔ {fmtMetric(deltas.xNetRtg, 'signed')}</span>
           </div>
-          <div className={`kpi-delta ${netPositive ? 'pos' : 'neg'}`}>
+          <div className={`kpi-delta ${netKpi.tone}`}>
+            <span className="dir" aria-hidden="true">{netKpi.glyph}</span>
             {fmtMetric(deltas.netRtg, 'signed')}
           </div>
           <div className="kpi-sub">
@@ -206,7 +261,8 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
             <span>OffRtg Δ</span>
             <span className="kpi-luck">luck {fmtMetric(cohortA.luckOffDelta, 'signed')}</span>
           </div>
-          <div className={`kpi-delta ${offPositive ? 'pos' : 'neg'}`}>
+          <div className={`kpi-delta ${offKpi.tone}`}>
+            <span className="dir" aria-hidden="true">{offKpi.glyph}</span>
             {fmtMetric(deltas.offRtg, 'signed')}
           </div>
           <div className="kpi-sub">
@@ -218,7 +274,8 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
             <span>DefRtg Δ</span>
             <span className="kpi-luck">xA {cohortA.xDefRtg.toFixed(1)}</span>
           </div>
-          <div className={`kpi-delta ${defImproved ? 'pos' : 'neg'}`}>
+          <div className={`kpi-delta ${defKpi.tone}`}>
+            <span className="dir" aria-hidden="true">{defKpi.glyph}</span>
             {fmtMetric(deltas.defRtg, 'signed')}
           </div>
           <div className="kpi-sub">
@@ -230,45 +287,32 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       {/* Halo Legend */}
       <div className="halo-legend">
         <span className="halo-legend-item">
-          <svg width="16" height="10" aria-hidden="true">
-            <line x1="1" y1="5" x2="15" y2="5" stroke="#2ec4b6" strokeWidth="4" strokeOpacity="0.32" strokeLinecap="round" />
-            <circle cx="8" cy="5" r="3" fill="#2ec4b6" />
-          </svg>
-          Cohort A + 95% CI
+          <span className="legend-swatch a" aria-hidden="true" />
+          {labelA} + assumed-variance 95% band
         </span>
         <span className="halo-legend-item">
-          <svg width="16" height="10" aria-hidden="true">
-            <line x1="1" y1="5" x2="15" y2="5" stroke="#ef5b5b" strokeWidth="4" strokeOpacity="0.32" strokeLinecap="round" />
-            <circle cx="8" cy="5" r="3" fill="#ef5b5b" />
-          </svg>
-          Cohort B + 95% CI
+          <span className="legend-swatch b" aria-hidden="true" />
+          {labelB} + assumed-variance 95% band
         </span>
         <span className="halo-legend-item">
-          <svg width="12" height="12" aria-hidden="true">
-            <polygon points="6,1.5 10.5,6 6,10.5 1.5,6" fill="none" stroke="#e2a857" strokeWidth="1.6" />
-          </svg>
-          Expected Ghost (xPts)
+          <span className="legend-ghost" aria-hidden="true" />
+          Expected points ghost (xPts)
+        </span>
+        <span className="halo-legend-item">
+          <span aria-hidden="true">◀ ▶</span>
+          Band runs past the axis
         </span>
       </div>
 
       {/* Luck & Noise Halo Rows */}
       <div className="halo-list">
         {rows.map((r) => {
-          const goodDelta = r.higherIsBetter ? r.delta >= 0 : r.delta <= 0;
-          // ADR-0019: deltas inside the noise (BH-adjusted) are muted, not hidden.
+          const tone = deltaTone(r.id, r.delta);
+          const neutral = valenceOf(r.id) === 'neutral';
+          // ADR-0019: deltas inside the noise (BH-adjusted) are muted, never hidden.
           const di = deltaHalos[r.id as keyof typeof deltaHalos];
           const noisy = di ? !di.distinguishable : false;
           const ciHalf = di ? 1.96 * di.se : 0;
-          const xA = toPct(r.haloA.actual, r.min, r.max);
-          const loA = toPct(r.haloA.ciLow, r.min, r.max);
-          const hiA = toPct(r.haloA.ciHigh, r.min, r.max);
-          const ghostA = r.haloA.expected !== null ? toPct(r.haloA.expected, r.min, r.max) : null;
-
-          const xB = toPct(r.haloB.actual, r.min, r.max);
-          const loB = toPct(r.haloB.ciLow, r.min, r.max);
-          const hiB = toPct(r.haloB.ciHigh, r.min, r.max);
-          const ghostB = r.haloB.expected !== null ? toPct(r.haloB.expected, r.min, r.max) : null;
-
           return (
             <div key={r.id} className="halo-row">
               <div>
@@ -276,79 +320,40 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
                 <div className="halo-metric-hint">{r.hint}</div>
               </div>
 
-              <svg
-                viewBox="0 0 100 22"
-                width="100%"
-                height="22"
-                preserveAspectRatio="none"
+              <div
+                className="halo-track"
                 role="img"
-                aria-label={`${r.label}: Cohort A ${fmtMetric(r.haloA.actual, r.format)}, Cohort B ${fmtMetric(r.haloB.actual, r.format)}`}
+                aria-label={`${r.label}: ${labelA} ${fmtMetric(r.haloA.actual, r.format)} (band ${fmtMetric(r.haloA.ciLow, r.format)} to ${fmtMetric(r.haloA.ciHigh, r.format)}), ${labelB} ${fmtMetric(r.haloB.actual, r.format)} (band ${fmtMetric(r.haloB.ciLow, r.format)} to ${fmtMetric(r.haloB.ciHigh, r.format)}); axis ${fmtTick(r.min, r.format)} to ${fmtTick(r.max, r.format)}`}
               >
-                {/* Baseline track */}
-                <line x1="0" y1="11" x2="100" y2="11" stroke="rgba(255,255,255,0.08)" strokeWidth="0.8" />
-                {r.id === 'netRtg' && (
-                  <line x1="50" y1="2" x2="50" y2="20" stroke="rgba(255,255,255,0.2)" strokeDasharray="1.5 1.5" strokeWidth="0.7" />
-                )}
-
-                {/* Cohort B (lower lane, y=15) */}
-                <line x1={loB} y1="15" x2={hiB} y2="15" stroke="#ef5b5b" strokeOpacity="0.28" strokeWidth="4.2" strokeLinecap="round" />
-                {ghostB !== null && (
-                  <>
-                    <line x1={ghostB} y1="15" x2={xB} y2="15" stroke="#e2a857" strokeWidth="0.9" strokeOpacity="0.8" />
-                    <rect
-                      x={ghostB - 1.3}
-                      y={15 - 1.8}
-                      width="2.6"
-                      height="3.6"
-                      fill="#0c0f14"
-                      stroke="#e2a857"
-                      strokeWidth="0.8"
-                      transform={`rotate(45 ${ghostB} 15)`}
-                    />
-                  </>
-                )}
-                <ellipse cx={xB} cy="15" rx="1.6" ry="2.7" fill="#ef5b5b" stroke="#0c0f14" strokeWidth="0.5" />
-
-                {/* Cohort A (upper lane, y=7) */}
-                <line x1={loA} y1="7" x2={hiA} y2="7" stroke="#2ec4b6" strokeOpacity="0.3" strokeWidth="4.2" strokeLinecap="round" />
-                {ghostA !== null && (
-                  <>
-                    <line x1={ghostA} y1="7" x2={xA} y2="7" stroke="#e2a857" strokeWidth="0.9" strokeOpacity="0.85" />
-                    <rect
-                      x={ghostA - 1.3}
-                      y={7 - 1.8}
-                      width="2.6"
-                      height="3.6"
-                      fill="#0c0f14"
-                      stroke="#e2a857"
-                      strokeWidth="0.8"
-                      transform={`rotate(45 ${ghostA} 7)`}
-                    />
-                  </>
-                )}
-                <ellipse cx={xA} cy="7" rx="1.6" ry="2.7" fill="#2ec4b6" stroke="#0c0f14" strokeWidth="0.5" />
-              </svg>
+                <HaloLane halo={r.haloA} row={r} cohort="a" />
+                <HaloLane halo={r.haloB} row={r} cohort="b" />
+                {r.id === 'netRtg' && <span className="halo-zero-line" aria-hidden="true" />}
+                <div className="halo-axis" aria-hidden="true">
+                  <span>{fmtTick(r.min, r.format)}</span>
+                  {r.id === 'netRtg' && <span>0</span>}
+                  <span>{fmtTick(r.max, r.format)}</span>
+                </div>
+              </div>
 
               <div className="halo-values">
                 <span
-                  className="val-delta"
-                  style={{
-                    color: noisy ? 'var(--text-muted)' : goodDelta ? 'var(--pos-text)' : 'var(--neg-text)',
-                    opacity: noisy ? 0.7 : 1,
-                  }}
+                  className={`val-delta tone-${noisy ? 'neutral' : tone}`}
+                  style={noisy ? { opacity: 0.75 } : undefined}
                   title={di ? `z=${di.z.toFixed(2)}, BH-adjusted p=${di.pAdj.toFixed(3)}, SE=${di.se.toFixed(3)}` : undefined}
                 >
+                  <span className="dir" aria-hidden="true">{directionGlyph(r.delta)}</span>
                   {fmtDelta(r.delta, r.format)}
                   {di && (
                     <small className="tabular">
                       {' '}
-                      ±{r.format === 'percent' ? `${(ciHalf * 100).toFixed(1)}` : ciHalf.toFixed(1)}
+                      ±{r.format === 'percent' ? (ciHalf * 100).toFixed(1) : ciHalf.toFixed(1)}
                       {noisy ? ' within noise' : ''}
                     </small>
                   )}
                 </span>
                 <span className="val-pair">
                   {fmtMetric(r.haloA.actual, r.format)} / {fmtMetric(r.haloB.actual, r.format)}
+                  {neutral ? ' (style)' : ''}
                 </span>
               </div>
             </div>
@@ -363,16 +368,12 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
           return (
             <div key={cm.id} className="halo-row">
               <div>
-                <div className="halo-metric-name" style={{ color: 'var(--ghost)' }}>
-                  {cm.label}
-                </div>
+                <div className="halo-metric-name">{cm.label}</div>
                 <div className="halo-metric-hint tabular">{cm.expression}</div>
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                custom expression
-              </div>
+              <div className="halo-custom-note">custom expression</div>
               <div className="halo-values">
-                <span className="val-delta" style={{ color: 'var(--ghost)' }}>
+                <span className="val-delta tone-neutral">
                   {d >= 0 ? '+' : ''}
                   {d.toFixed(2)}
                 </span>
