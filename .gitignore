@@ -12,3 +12,7 @@ coverage/
 data/MANIFEST.json
 data/.seed*
 data/.duckdb-tmp/
+scale-report.json
+scale-report.md
+scale-report.json
+scale-report.md

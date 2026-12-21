@@ -7,7 +7,9 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
     "adr:check": "tsx src/check-adrs.ts",
-    "eval": "tsx --tsconfig tsconfig.test.json src/run-eval.ts"
+    "eval": "tsx --tsconfig tsconfig.test.json src/run-eval.ts",
+    "bench:scale": "tsx --tsconfig tsconfig.test.json src/scale-bench.ts",
+    "eval:scale": "tsx --tsconfig tsconfig.test.json src/scale-bench.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "^2.0.1-r.2",

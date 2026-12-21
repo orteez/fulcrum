@@ -132,6 +132,8 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 28. **Data this build did not generate is validated, and real data is never replaced (ADR-0024)**
     - New sources implement `DatasetAdapter` in `packages/ingest`; publish only through `writeIngestedDataset` (ADR-0017 protocol, ingest marker, `MANIFEST.json` last). An interrupted ingest must never fall through to synthetic auto-seed.
     - Any column, id or invariant a query relies on gets a check in `packages/engine/src/dataset-validate.ts` plus a mutated-copy test; expected values come from a `ShotQualityModel` that never reads the shot's own fold.
+29. **Performance and scale claims cite a measurement (ADR-0026)**
+    - Any statement about latency, memory or "scales to N" in docs, ADRs or reviews must cite a number from `pnpm eval:scale` (`packages/eval/src/scale-bench.ts`, thresholds in `packages/eval/scale-thresholds.json`) with its hardware and load average; do not add scaling infrastructure (load modes, partitioning, a server engine) without a benchmark showing the bottleneck it removes.
 
 ## Testing & Eval Discipline
 
