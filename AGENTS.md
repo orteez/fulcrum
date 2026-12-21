@@ -64,3 +64,5 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 
 5. **Promote bug classes into `pnpm eval`**
    - When fixing a systemic bug class, add permanent cases and assertions to `packages/eval/src/run-eval.ts` so future regressions fail `pnpm check`.
+6. **Web testing without a DOM**
+   - Keep `apps/web` logic in hook-free modules (`src/lib/request-guard.ts`, `url-sync.ts`, `wowy-toggle.ts`) and test it in node; render presentational components with `react-dom/server` `renderToStaticMarkup` and validate SVG output with `@xmldom/xmldom`. Build fixtures via `apps/web/src/test/fixtures.ts` (real `@fulcrum/core` transforms), and add new async/abort flows to `createRequestGuard` rather than ad-hoc refs.

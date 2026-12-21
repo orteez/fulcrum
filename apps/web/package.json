@@ -20,6 +20,7 @@
     "@types/react": "^19.0.7",
     "@types/react-dom": "^19.0.3",
     "@vitejs/plugin-react": "^4.3.4",
+    "@xmldom/xmldom": "^0.9.12",
     "vite": "^6.0.11"
   }
 }

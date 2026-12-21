@@ -1,9 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  addPlayerToWowy,
-  decodeAstFromUrlParam,
-  encodeAstToUrlParam,
-  removePlayerFromWowy,
   type ChemistryGraphData,
   type MetaResponse,
   type PresetQuery,
@@ -26,15 +22,11 @@ import { OutlierFingerprintStrip } from './components/OutlierFingerprintStrip';
 import { ChemistryGraph } from './components/ChemistryGraph';
 import { StintRibbons } from './components/StintRibbons';
 import { exportBroadcastPng, exportBroadcastSvg } from './components/BroadcastExport';
+import { createRequestGuard, type GuardedRequest } from './lib/request-guard';
+import { buildAstShareUrl, readAstFromSearch } from './lib/url-sync';
+import { cycleChemistryTeammate } from './lib/wowy-toggle';
 
 type ActiveTab = 'wowy' | 'chemistry' | 'ribbons';
-
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof DOMException && err.name === 'AbortError') ||
-    (err instanceof Error && err.name === 'AbortError')
-  );
-}
 
 export const App: React.FC = () => {
   const [meta, setMeta] = useState<MetaResponse | null>(null);
@@ -57,14 +49,14 @@ export const App: React.FC = () => {
     stintsCount?: number;
   }>({});
 
-  const requestSeqRef = useRef(0);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  // Monotonic request sequencing + AbortController (see lib/request-guard.ts).
+  const requestGuardRef = useRef(createRequestGuard());
   const activeTabRef = useRef<ActiveTab>(activeTab);
   activeTabRef.current = activeTab;
 
   useEffect(() => {
     return () => {
-      abortControllerRef.current?.abort();
+      requestGuardRef.current.abort();
     };
   }, []);
 
@@ -76,10 +68,7 @@ export const App: React.FC = () => {
 
   const syncAstToUrl = useCallback((nextAst: QueryAST) => {
     try {
-      const encoded = encodeAstToUrlParam(nextAst);
-      const url = new URL(window.location.href);
-      url.searchParams.set('ast', encoded);
-      window.history.replaceState({}, '', url.toString());
+      window.history.replaceState({}, '', buildAstShareUrl(window.location.href, nextAst));
     } catch {
       // Ignore URL update errors in constrained environments
     }
@@ -96,23 +85,23 @@ export const App: React.FC = () => {
       nextAst: QueryAST,
       tab: ActiveTab,
       gameId: string | undefined,
-      reqId: number,
-      signal: AbortSignal,
+      req: GuardedRequest,
     ) => {
+      const { signal } = req;
       syncAstToUrl(nextAst);
       if (tab === 'wowy') {
         const res = await executeQueryAst(nextAst, signal);
-        if (requestSeqRef.current !== reqId || signal.aborted) return;
+        if (req.isStale()) return;
         setResult(res);
         setTelemetry((prev) => ({ ...prev, queryTimeMs: res.queryTimeMs }));
       } else if (tab === 'chemistry') {
         const chem = await fetchChemistryGraph(nextAst, signal);
-        if (requestSeqRef.current !== reqId || signal.aborted) return;
+        if (req.isStale()) return;
         setChemistry(chem);
         setTelemetry((prev) => ({ ...prev, queryTimeMs: chem.queryTimeMs }));
       } else {
         const rib = await fetchStintRibbons(nextAst, gameId, signal);
-        if (requestSeqRef.current !== reqId || signal.aborted) return;
+        if (req.isStale()) return;
         setRibbons(rib);
         setSelectedGameId(rib.selectedGameId ?? undefined);
         setTelemetry((prev) => ({ ...prev, queryTimeMs: rib.queryTimeMs }));
@@ -123,10 +112,7 @@ export const App: React.FC = () => {
 
   const runTabQueries = useCallback(
     async (nextAst: QueryAST, tab: ActiveTab, gameId?: string, clearInactiveTabs = false) => {
-      const reqId = ++requestSeqRef.current;
-      abortControllerRef.current?.abort();
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
+      const req = requestGuardRef.current.begin();
 
       if (clearInactiveTabs) {
         clearInactiveTabData(tab);
@@ -135,13 +121,13 @@ export const App: React.FC = () => {
       setLoading(true);
       setError(null);
       try {
-        await executeTabRequest(nextAst, tab, gameId, reqId, controller.signal);
+        await executeTabRequest(nextAst, tab, gameId, req);
       } catch (err) {
-        if (requestSeqRef.current === reqId && !isAbortError(err)) {
+        if (req.shouldReportError(err)) {
           setError(err instanceof Error ? err.message : 'Query failed');
         }
       } finally {
-        if (requestSeqRef.current === reqId) {
+        if (req.isCurrent()) {
           setLoading(false);
         }
       }
@@ -158,8 +144,7 @@ export const App: React.FC = () => {
         setMeta(m);
         setTelemetry((prev) => ({ ...prev, stintsCount: m.dataset.stints }));
 
-        const params = new URLSearchParams(window.location.search);
-        const fromUrl = decodeAstFromUrlParam(params.get('ast'));
+        const fromUrl = readAstFromSearch(window.location.search);
         const initialAst = fromUrl ?? m.presets[0]?.ast;
         if (initialAst) {
           setAst(initialAst);
@@ -216,32 +201,21 @@ export const App: React.FC = () => {
   const handleToggleChemistryTeammate = useCallback(
     (playerId: string) => {
       if (!ast) return;
-      let next: QueryAST;
-      if (ast.wowy.withIds.includes(playerId)) {
-        next = addPlayerToWowy(ast, playerId, 'without');
-      } else if (ast.wowy.withoutIds.includes(playerId)) {
-        next = removePlayerFromWowy(ast, playerId);
-      } else {
-        next = addPlayerToWowy(ast, playerId, 'with');
-      }
-      handleAstChange(next);
+      handleAstChange(cycleChemistryTeammate(ast, playerId));
     },
     [ast, handleAstChange],
   );
 
   const handleSubmitNl = useCallback(
     async (query: string) => {
-      const reqId = ++requestSeqRef.current;
-      abortControllerRef.current?.abort();
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
+      const req = requestGuardRef.current.begin();
 
       setLoading(true);
       setError(null);
       setNlText(query);
       try {
-        const compiled = await compileNlQuery(query, 'nba', controller.signal);
-        if (requestSeqRef.current !== reqId || controller.signal.aborted) return;
+        const compiled = await compileNlQuery(query, 'nba', req.signal);
+        if (req.isStale()) return;
 
         const currentTab = activeTabRef.current;
         const subjectChanged = compiled.ast.subjectPlayerId !== ast?.subjectPlayerId;
@@ -256,19 +230,13 @@ export const App: React.FC = () => {
           compileTimeMs: compiled.compileTimeMs,
         }));
         setAst(compiled.ast);
-        await executeTabRequest(
-          compiled.ast,
-          currentTab,
-          undefined,
-          reqId,
-          controller.signal,
-        );
+        await executeTabRequest(compiled.ast, currentTab, undefined, req);
       } catch (err) {
-        if (requestSeqRef.current === reqId && !isAbortError(err)) {
+        if (req.shouldReportError(err)) {
           setError(err instanceof Error ? err.message : 'NL compilation failed');
         }
       } finally {
-        if (requestSeqRef.current === reqId) {
+        if (req.isCurrent()) {
           setLoading(false);
         }
       }
