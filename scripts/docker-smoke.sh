@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Docker smoke test: build the image, run it with the HARDENED production settings (read-only root,
 # tmpfs /tmp, all capabilities dropped, no-new-privileges, memory/pids limits, named data volume),
-# prove SIGTERM during the first-boot seed leaves a recoverable (empty) data dir, then probe
-# /api/health, / and POST /api/query.
+# prove SIGTERM during the first-boot seed leaves a recoverable (empty) data dir, prove SIGKILL during the seed followed
+# by `docker start` of the SAME container (same hostname, node is pid 1) recovers instead of waiting behind its own
+# predecessor's seed lock, then probe /api/health, / and POST /api/query.
 #
 # Usage: scripts/docker-smoke.sh
 # Env:
@@ -19,13 +20,15 @@ SKIP_BUILD="${SKIP_BUILD:-0}"
 CONTAINER="fulcrum-smoke-$$"
 VOLUME="fulcrum-smoke-data-$$"
 SEED_KILL_TEST="${SEED_KILL_TEST:-1}"
-# Mirrors docker-compose.yml so the smoke test exercises what production runs.
+SEED_SIGKILL_RESTART_TEST="${SEED_SIGKILL_RESTART_TEST:-1}"
+# Mirrors docker-compose.yml so the smoke test exercises what production runs. `init: true` is deliberately NOT
+# mirrored: the SIGKILL-restart test below must run node as pid 1 (plain `docker run`), the case that used to deadlock.
 HARDENING=(
   --read-only
   --tmpfs /tmp:rw,nosuid,size=512m
   --cap-drop ALL
   --security-opt no-new-privileges
-  --memory 2g
+  --memory 3g
   --pids-limit 256
   -v "${VOLUME}:/app/data"
 )
@@ -83,6 +86,35 @@ if [ "$SEED_KILL_TEST" = "1" ]; then
   echo "OK: SIGTERM mid-seed -> clean exit 0, data dir empty (no torn Parquet, no lock, no temp dir)"
 fi
 
+if [ "$SEED_SIGKILL_RESTART_TEST" = "1" ]; then
+  echo "==> SIGKILL-during-seed, then 'docker start' of the same container (same hostname, node is pid 1)"
+  docker run -d --name "$CONTAINER" "${HARDENING[@]}" -p "127.0.0.1:0:3001" "$IMAGE_TAG" >/dev/null
+  seed_deadline=$((SECONDS + 60))
+  until docker exec "$CONTAINER" ls -A /app/data 2>/dev/null | grep -q '^\.seed-'; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo false)" = "true" ] \
+      || fail "container exited before the seed temp dir appeared"
+    [ "$SECONDS" -lt "$seed_deadline" ] || fail "seed temp dir never appeared"
+    sleep 0.2
+  done
+  docker kill --signal KILL "$CONTAINER" >/dev/null
+  timeout 60 docker wait "$CONTAINER" >/dev/null || fail "container did not stop after SIGKILL"
+  leftover="$(data_listing)"
+  echo "$leftover" | grep -q '^\.seed\.lock$' || fail "expected the killed seeder's .seed.lock to remain in the volume, found: $leftover"
+  docker start "$CONTAINER" >/dev/null
+  restart_deadline=$((SECONDS + WAIT_TIMEOUT))
+  until port_mapping="$(docker port "$CONTAINER" 3001/tcp 2>/dev/null | head -n1)" && [ -n "$port_mapping" ] \
+    && [ "$(http_code "http://127.0.0.1:${port_mapping##*:}/api/health")" = "200" ]; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo false)" = "true" ] \
+      || fail "restarted container exited instead of recovering from its predecessor's seed lock"
+    [ "$SECONDS" -lt "$restart_deadline" ] || fail "restarted container never became healthy (blocked by its own seed lock?)"
+    sleep 1
+  done
+  echo "OK: SIGKILL mid-seed + docker start -> recovered the stale lock and became healthy"
+  docker rm -f "$CONTAINER" >/dev/null
+  docker volume rm -f "$VOLUME" >/dev/null
+  docker volume create "$VOLUME" >/dev/null
+fi
+
 echo "==> Starting container $CONTAINER (hardened: read-only root, tmpfs /tmp, cap-drop ALL)"
 docker run -d --name "$CONTAINER" "${HARDENING[@]}" -p "127.0.0.1:${HOST_PORT}:3001" "$IMAGE_TAG" >/dev/null
 
@@ -105,8 +137,12 @@ echo "OK: GET /api/health -> 200"
 
 health_json="$(curl -s --max-time 10 "$base/api/health")"
 echo "$health_json" | grep -q '"source":"synthetic"' || fail "health lacks dataset.source=synthetic: $health_json"
-echo "$health_json" | grep -q '"duckdb":"ok"' || fail "health does not report duckdb ok: $health_json"
-echo "OK: /api/health reports dataset.source=synthetic and DuckDB liveness"
+echo "$health_json" | grep -q '"status":"ok"' || fail "health does not report status ok (DuckDB liveness): $health_json"
+# The default body must stay minimal: stats/manifest/cache live behind HEALTH_DETAIL=1 + ?detail=1 only.
+for leaked in uptimeSec manifest '"cache"' '"queries"'; do
+  echo "$health_json" | grep -q "$leaked" && fail "default /api/health leaks '$leaked': $health_json"
+done
+echo "OK: /api/health reports status ok + dataset.source=synthetic and nothing more"
 
 # Restart on the SAME volume: the manifest-validated dataset is reused (no reseed, fast boot).
 docker restart "$CONTAINER" >/dev/null

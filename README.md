@@ -46,10 +46,12 @@ See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are
 | --- | --- | --- |
 | `LOG_LEVEL` | `info` (`silent` under test) | Fastify/pino log level; unexpected `500`s are always logged with full detail |
 | `CORS_ORIGINS` | unset (permissive, reflects any origin) | Comma-separated exact-origin allowlist |
-| `RATE_LIMIT_PER_MIN` | `0` in code (disabled); `600` in `docker-compose.yml` | Per-IP fixed-window limit on every `/api/*` route except the exact `/api/health` route, keyed on the matched route so URL spellings cannot dodge it; `429` + `Retry-After` + CORS headers |
-| `NL_RATE_LIMIT_PER_MIN` | a tenth of `RATE_LIMIT_PER_MIN` | Stricter per-IP limit on `/api/nl-to-ast` |
-| `TRUST_PROXY` | unset (never trust `X-Forwarded-For`) | `true`, a hop count (`1`) or a CIDR list (`10.0.0.0/8`) for Fastify `trustProxy` |
-| `BODY_LIMIT_BYTES` | `262144` | Max POST body; larger returns `413` |
+| `RATE_LIMIT_PER_MIN` | `0` in code (disabled, the only value that disables it); `600` in `docker-compose.yml` | Fixed-window limit per **client bucket** (IPv4 address, or IPv6 `/64`) on every `/api/*` route except the exact `/api/health` route, keyed on the matched route so URL spellings cannot dodge it; `429` + `Retry-After` + CORS headers. **While `TRUST_PROXY` is unset, every client behind a reverse proxy arrives from the proxy's address and all users share ONE bucket** (600/min in compose): set `TRUST_PROXY` to get per-client buckets |
+| `NL_RATE_LIMIT_PER_MIN` | a tenth of `RATE_LIMIT_PER_MIN` | Stricter per-client limit on `/api/nl-to-ast`. Must be a positive integer: `0` is a startup error (it would silently un-limit the paid LLM endpoint) |
+| `TRUST_PROXY` | unset (never trust `X-Forwarded-For`) | A hop count (`1` = one proxy in front) or a CIDR list (`10.0.0.0/8`) for Fastify `trustProxy`. A bare `true` trusts every hop (any client can pick its own IP and dodge the limiter) and is **refused at startup** unless `TRUST_PROXY_UNSAFE_ALLOW_ALL=1` |
+| `TRUST_PROXY_UNSAFE_ALLOW_ALL` | unset | `1` acknowledges the risk of `TRUST_PROXY=true` |
+| `HEALTH_DETAIL` | unset | `1` serves cache/governor/manifest/warnings at `/api/health?detail=1`; the default `/api/health` body is only `{status, dataset: {source}}` and reuses one `SELECT 1` for ~2s |
+| `BODY_LIMIT_BYTES` | `262144` | Max POST body; larger returns `413`. Positive integer, at most `8388608` (8 MiB); `0`/garbage is a startup error |
 | `PORT` | `3001` | Blank is treated as unset; must be 1-65535 |
 | `LLM_BASE_URL` | OpenAI | Must be `https://` (`http://` only for localhost) |
 | `EXPOSE_SQL_PREVIEW` | unset | `1` includes `sqlPreview` in `/api/query` responses (debug) |
@@ -60,14 +62,17 @@ See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are
 | --- | --- | --- |
 | `QUERY_TIMEOUT_MS` | `10000` | Per-request wall-clock deadline; DuckDB is interrupted and the API answers `504` |
 | `MAX_CONCURRENT_QUERIES` / `MAX_QUEUED_QUERIES` | `8` / `64` | Concurrency slots and bounded wait queue; overflow answers `503` + `Retry-After` |
+| `MAX_QUEUE_WAIT_MS` | `5000` | A queued request that gets no slot in this time answers `503` + `Retry-After`; a client that disconnects while queued or running frees its slot / has its statements interrupted |
 | `DUCKDB_MEMORY_LIMIT` / `DUCKDB_THREADS` / `DUCKDB_TEMP_DIR` | `1GB` / `min(4, cores)` / `os.tmpdir()` | Explicit DuckDB instance limits (spill dir must be writable; mount a tmpfs at `/tmp` when the root fs is read-only) |
 | `QUERY_CACHE_SIZE` / `QUERY_CACHE_MAX_BYTES` | `256` / `67108864` | Result-cache entry and approximate byte bounds |
 | `AUTO_SEED` | seed only an empty data dir | `0` never seeds; a non-empty dir without a valid `MANIFEST.json` is never overwritten |
 | `FORCE_RESEED` | unset | `1` wipes dataset files and regenerates synthetic data (one boot) |
 
-AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list. `/api/health` reports `dataset.source` (`synthetic` or `external`), the manifest version and DuckDB liveness.
+**Config parsing is fail-fast and consistent.** For every numeric variable above (engine and API alike), unset or blank means "use the default"; any other value that is not a valid positive integer (or `0` where `0` is documented, i.e. `RATE_LIMIT_PER_MIN` and `QUERY_CACHE_SIZE`) stops startup with an error naming the variable. A typo never silently becomes the default.
 
-**Production data path.** Seeding inside server boot takes ~8s (default scale) to ~100s (9x) before the port opens. In production run the init step once instead (idempotent, lock-protected, atomic): `docker run --rm -v fulcrum-data:/app/data fulcrum:local node packages/engine/dist/seed.js` (`--force` to regenerate). `docker-compose.yml` uses a named volume, a read-only root filesystem, dropped capabilities, resource limits and a loopback-only port binding by default (`BIND_ADDR=0.0.0.0` to expose; if you bind-mount a host directory instead of the volume, `chown -R 1000:1000` it first).
+AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list; `sport` is at most 32 characters and is never echoed in errors or logs. `/api/health` returns `{status, dataset: {source}}` (`synthetic` or `external`) and `503 {status: "degraded"}` when DuckDB is unreachable; the manifest version, cache/governor stats and `dataset.warnings` (e.g. an external dataset without a `MANIFEST.json`, which is trusted by file magic only and never auto-migrated) need `HEALTH_DETAIL=1` and `?detail=1`.
+
+**Production data path.** Seeding inside server boot takes ~8s (default scale) to ~100s (9x) before the port opens. In production run the init step once instead (idempotent, lock-protected, atomic): `docker run --rm -v fulcrum-data:/app/data fulcrum:local node packages/engine/dist/seed.js` (`--force` to regenerate). `docker-compose.yml` uses a named volume, `init: true` and `stop_grace_period: 60s` (a SIGTERM mid-seed needs time to abort and clean up), a read-only root filesystem, dropped capabilities, resource limits (`mem_limit: 3g`: DuckDB 1 GiB + the 512 MiB `/tmp` tmpfs that the cgroup also charges + Node + headroom) and a loopback-only port binding by default (`BIND_ADDR=0.0.0.0` to expose; if you bind-mount a host directory instead of the volume, `chown -R 1000:1000` it first).
 
 ## Local Development & Verification
 
@@ -98,7 +103,7 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:
 
 - **`check`**: Node 22 + the pnpm version pinned in `package.json` (`packageManager`), `pnpm install --frozen-lockfile`, then `pnpm check` (build, typecheck, lint, test, eval, ADR governance). `eval-report.json` is uploaded as a build artifact on every run.
-- **`docker-smoke`**: builds the `Dockerfile`, starts the container with the hardened production flags (read-only root, `cap-drop ALL`, named volume), proves `SIGTERM` during the first-boot seed leaves a recoverable empty data dir, then waits for `GET /api/health`, then verifies `GET /` and `POST /api/query` return `200` and tears the container down.
+- **`docker-smoke`**: builds the `Dockerfile`, starts the container with the hardened production flags (read-only root, `cap-drop ALL`, named volume), proves `SIGTERM` during the first-boot seed leaves a recoverable empty data dir, proves `SIGKILL` during the seed followed by `docker start` of the same container (same hostname, node as pid 1) recovers from the dead seeder's lock instead of waiting behind it, then waits for `GET /api/health`, then verifies `GET /` and `POST /api/query` return `200` and tears the container down.
 
 Run the Docker smoke test locally (requires Docker; first boot generates the Parquet dataset, so allow a minute or two):
 

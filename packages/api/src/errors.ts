@@ -68,6 +68,10 @@ export function classifyError(err: unknown): HttpErrorPayload {
         headers: { 'retry-after': String(err.retryAfterSec ?? 1) },
       };
     }
+    if (err.kind === 'aborted') {
+      // The client is gone (disconnect) or a sibling statement failed first; 499 is nginx's "client closed request".
+      return { statusCode: 499, body: { error: 'Request cancelled' }, isServerFault: false };
+    }
     return { statusCode: 400, body: { error: 'Query rejected as invalid' }, isServerFault: false };
   }
   if (err instanceof UnknownEntityError && err.kind === 'player') {

@@ -109,6 +109,12 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Fetching, abort, URL hydration order and the NL compile flow live in `lib/session-controller.ts` with an injected `SessionApi` (test races with deferred fakes). `hooks/useQuerySession.ts` only binds lifecycle (subscribe, unmount abort, address-bar sync, keyboard shortcut).
     - Every HTTP call goes through `request<T>()` in `apps/web/src/api/client.ts` (typed `ApiError` with `status`, `body`, `requestId`; `AbortError` propagates untouched); do not call `fetch` directly from components or the controller.
 
+24. **Every limit fails fast, every wait is bounded, every cancel reaches DuckDB (ADR-0017/0018 amendments)**
+    - Parse numeric env/options with one policy: blank/unset = default, anything else invalid or non-positive = startup error naming the variable (`resolvePositiveInt`, `parsePositiveInt`); never `?? default` on a bad value.
+    - Bound every wait: queue wait (`MAX_QUEUE_WAIT_MS`), lock wait, health probes (cached `SELECT 1`). Pass the request's `AbortSignal` into `executeQuery`/`executeChemistryQuery`/`executeRibbonQuery`; `QueryGovernor.run` must interrupt every connection in scope however the request ends.
+    - Identify lock owners by `{pid, host, nonce, token}` plus a heartbeat, never by pid/host alone (pid 1 and the hostname survive a container restart); take over stale locks atomically and release only a lock whose token is yours. Auto-wipe only when the seed marker is present AND the manifest is absent.
+    - Never trust a hop count or `X-Forwarded-For` blindly: reject bare `TRUST_PROXY=true`, key limiters on `rateLimitKey` (IPv6 `/64`), and never log or echo caller-controlled free text (`sport`, query strings).
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**

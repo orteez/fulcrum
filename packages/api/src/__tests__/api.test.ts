@@ -16,7 +16,7 @@ describe('@fulcrum/api', () => {
   let app: Awaited<ReturnType<typeof createServer>>['app'];
 
   beforeAll(async () => {
-    const ctx = await createServer({ dataDir: tmpDir, autoSeed: true });
+    const ctx = await createServer({ dataDir: tmpDir, autoSeed: true, healthDetail: true });
     app = ctx.app;
   });
 
@@ -26,7 +26,7 @@ describe('@fulcrum/api', () => {
   });
 
   it('GET /api/health returns ok with dataset metrics', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/health' });
+    const res = await app.inject({ method: 'GET', url: '/api/health?detail=1' });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.status).toBe('ok');
@@ -154,9 +154,9 @@ describe('@fulcrum/api', () => {
   });
 
   it('disables LLM compiler when llmApiKey is whitespace only', async () => {
-    const ctx = await createServer({ dataDir: tmpDir, autoSeed: false, llmApiKey: '   ' });
+    const ctx = await createServer({ dataDir: tmpDir, autoSeed: false, llmApiKey: '   ', healthDetail: true });
     try {
-      const res = await ctx.app.inject({ method: 'GET', url: '/api/health' });
+      const res = await ctx.app.inject({ method: 'GET', url: '/api/health?detail=1' });
       expect(res.statusCode).toBe(200);
       expect(res.json().llmCompilerEnabled).toBe(false);
     } finally {

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DuckDBInstance } from '@duckdb/node-api';
+import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { DEFAULT_LEAGUE_FT_PCT, NBAPlugin, regulationDurationSec, type SportEvent, type Stint } from '@fulcrum/core';
 import { NBA_PLAYERS, NBA_TEAMS, PLAYER_MAP, type PlayerSimProfile } from './roster-data.js';
 import {
@@ -11,6 +11,7 @@ import {
   MANIFEST_FILE,
   SeedAbortedError,
   clearSeedInProgress,
+  fsyncDir,
   fsyncFile,
   markSeedInProgress,
   sha256File,
@@ -619,13 +620,15 @@ export async function writeDatasetToParquet(
   checkAbort();
   const tmpDir = path.join(dataDir, `.seed-${process.pid}-${randomBytes(4).toString('hex')}`);
   fs.mkdirSync(tmpDir);
-  const { stints, events } = generateNbaDataset(options);
-  checkAbort();
-
-  const instance = await DuckDBInstance.create(':memory:');
-  const conn = await instance.connect();
+  // Everything after the temp dir exists (including DuckDB startup) lives inside the try so the dir is always removed.
+  let instance: DuckDBInstance | undefined;
+  let conn: DuckDBConnection | undefined;
 
   try {
+    const { stints, events } = generateNbaDataset(options);
+    checkAbort();
+    instance = await DuckDBInstance.create(':memory:');
+    conn = await instance.connect();
     await conn.run(`
       CREATE TABLE teams (
         id VARCHAR, sport VARCHAR, abbr VARCHAR, name VARCHAR, city VARCHAR,
@@ -729,6 +732,8 @@ export async function writeDatasetToParquet(
     for (const name of DATASET_FILES) {
       fs.renameSync(path.join(tmpDir, name), path.join(dataDir, name));
     }
+    // Persist the renames BEFORE the manifest names them (and the manifest write fsyncs the dir again).
+    fsyncDir(dataDir);
     writeManifest(dataDir, manifest);
     clearSeedInProgress(dataDir);
 
@@ -742,8 +747,8 @@ export async function writeDatasetToParquet(
       manifest,
     };
   } finally {
-    conn.closeSync();
-    instance.closeSync();
+    conn?.closeSync();
+    instance?.closeSync();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Writable } from 'node:stream';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
@@ -15,34 +15,43 @@ import {
   exceedsJsonDepth,
   findAstContradiction,
   getSportPlugin,
+  listSportPlugins,
   QueryASTSchema,
   summarizeZodIssues,
   type MetaResponse,
   type QueryAST,
 } from '@fulcrum/core';
-import { ensureDataset, FulcrumQueryRunner, LruCache, UnknownEntityError } from '@fulcrum/engine';
+import {
+  ensureDataset,
+  FulcrumQueryRunner,
+  LruCache,
+  UnknownEntityError,
+  type FulcrumQueryRunnerOptions,
+} from '@fulcrum/engine';
 import { presetsForSport } from './presets.js';
 import {
-  DEFAULT_BODY_LIMIT_BYTES,
   parseCorsOrigins,
+  resolveBodyLimit,
   resolveLogLevel,
   validateLlmBaseUrl,
   type TrustProxySetting,
 } from './config.js';
 import { BadRequestError, classifyError } from './errors.js';
-import { FixedWindowRateLimiter } from './rate-limit.js';
+import { FixedWindowRateLimiter, rateLimitKey } from './rate-limit.js';
 
 const HEALTH_ROUTE = '/api/health';
 const NL_ROUTE = '/api/nl-to-ast';
 /** Raw request bodies nested deeper than this are rejected before any schema recursion. */
 const MAX_BODY_JSON_DEPTH = 32;
 const NL_CACHE_SIZE = 256;
+/** `/api/health` re-runs its `SELECT 1` at most this often, however many probes arrive. */
+export const DEFAULT_HEALTH_PROBE_TTL_MS = 2_000;
 
 const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 const NlRequestSchema = z.object({
   query: z.string().min(1).max(300),
-  sport: z.string().default(DEFAULT_SPORT_ID),
+  sport: z.string().max(32).default(DEFAULT_SPORT_ID),
 });
 
 export interface CreateServerOptions {
@@ -64,19 +73,29 @@ export interface CreateServerOptions {
   logLevel?: string;
   /** Comma-separated CORS origin allowlist; unset/blank/`*` -> permissive. Env: CORS_ORIGINS. */
   corsOrigins?: string | readonly string[];
-  /** Max requests per client IP per minute on /api/* (except /api/health); 0/unset disables. Env: RATE_LIMIT_PER_MIN. */
+  /** Max requests per client (IPv4 address / IPv6 /64) per minute on /api/* (except /api/health); 0/unset disables. Env: RATE_LIMIT_PER_MIN. */
   rateLimitPerMin?: number;
   /**
-   * Stricter per-IP/min cap for /api/nl-to-ast (it can fan out to a paid LLM). Defaults to a tenth of
-   * `rateLimitPerMin` (min 1) when the global limiter is on; 0 with the global limiter off disables it.
+   * Stricter per-client/min cap for /api/nl-to-ast (it can fan out to a paid LLM). Defaults to a tenth of
+   * `rateLimitPerMin` (min 1) when the global limiter is on. `0` while the global limiter is on is a startup
+   * error (it would silently un-limit the paid endpoint); with the global limiter off, unset/0 disables it.
    */
   nlRateLimitPerMin?: number;
   /** Fastify `trustProxy` (hop count / CIDR list / boolean). Default false. Env: TRUST_PROXY. */
   trustProxy?: TrustProxySetting;
   /** Include `sqlPreview` in /api/query responses (debug aid; off by default). Env: EXPOSE_SQL_PREVIEW=1. */
   exposeSqlPreview?: boolean;
-  /** Max request body size in bytes (default 256 KiB); larger bodies get HTTP 413. Env: BODY_LIMIT_BYTES. */
+  /**
+   * Max request body size in bytes (default 256 KiB, hard cap 8 MiB); larger bodies get HTTP 413. `0`, negative
+   * or over-cap values are a startup error. Env: BODY_LIMIT_BYTES.
+   */
   bodyLimitBytes?: number;
+  /** Serve cache/governor/manifest/warning details at `/api/health?detail=1`. Default false. Env: HEALTH_DETAIL=1. */
+  healthDetail?: boolean;
+  /** How long a `/api/health` DuckDB liveness result is reused (default 2000 ms; `0` disables reuse). */
+  healthProbeTtlMs?: number;
+  /** Passed to `FulcrumQueryRunner.create` (governor limits, cache size, DuckDB settings). */
+  runnerOptions?: FulcrumQueryRunnerOptions;
   /** Destination for log lines (tests); defaults to stdout. */
   logStream?: Writable;
 }
@@ -84,6 +103,14 @@ export interface CreateServerOptions {
 export interface FulcrumServerContext {
   app: FastifyInstance;
   runner: FulcrumQueryRunner;
+}
+
+function resolveRateLimit(name: string, value: number | undefined): number {
+  if (value === undefined) return 0;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Invalid ${name} ${String(value)}; expected a non-negative integer`);
+  }
+  return value;
 }
 
 export async function createServer(options: CreateServerOptions): Promise<FulcrumServerContext> {
@@ -98,26 +125,47 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     signal: options.signal,
   });
 
-  const runner = await FulcrumQueryRunner.create(dataDir);
+  const runner = await FulcrumQueryRunner.create(dataDir, options.runnerOptions);
   const bootedAt = Date.now();
   const knownPlayerIds = new Set(runner.players.map((p) => p.id));
 
   const logLevel = resolveLogLevel(options.logLevel);
   const corsOrigins = parseCorsOrigins(options.corsOrigins);
-  const rateLimitPerMin = options.rateLimitPerMin && options.rateLimitPerMin > 0 ? options.rateLimitPerMin : 0;
+  const rateLimitPerMin = resolveRateLimit('RATE_LIMIT_PER_MIN', options.rateLimitPerMin);
+  const nlOption = resolveRateLimit('NL_RATE_LIMIT_PER_MIN', options.nlRateLimitPerMin);
+  if (options.nlRateLimitPerMin === 0 && rateLimitPerMin > 0) {
+    throw new Error(
+      'Invalid NL_RATE_LIMIT_PER_MIN 0: it would disable the /api/nl-to-ast limiter while RATE_LIMIT_PER_MIN is on. ' +
+        'Unset it to use a tenth of the global limit, or set a positive value.',
+    );
+  }
   const nlRateLimitPerMin =
-    options.nlRateLimitPerMin !== undefined
-      ? options.nlRateLimitPerMin
-      : rateLimitPerMin > 0
-        ? Math.max(1, Math.floor(rateLimitPerMin / 10))
-        : 0;
-  const bodyLimit = options.bodyLimitBytes && options.bodyLimitBytes > 0 ? options.bodyLimitBytes : DEFAULT_BODY_LIMIT_BYTES;
+    nlOption > 0 ? nlOption : rateLimitPerMin > 0 ? Math.max(1, Math.floor(rateLimitPerMin / 10)) : 0;
+  const bodyLimit = resolveBodyLimit(options.bodyLimitBytes);
+  const healthDetailEnabled = options.healthDetail === true;
+  const healthProbeTtlMs = options.healthProbeTtlMs ?? DEFAULT_HEALTH_PROBE_TTL_MS;
 
+  const loggerOptions = {
+    level: logLevel,
+    serializers: {
+      // Log the path only: query strings carry client-controlled free text (`sport`, `ast`, `gameId`) that must
+      // never reach the logs raw. The request id still correlates a 4xx/5xx to its client.
+      req: (req: { method?: string; url?: string; host?: string; remoteAddress?: string; socket?: { remoteAddress?: string } }) => ({
+        method: req.method,
+        url: (req.url ?? '').split('?')[0],
+        host: req.host,
+        remoteAddress: req.remoteAddress ?? req.socket?.remoteAddress,
+      }),
+    },
+  };
+  const trustProxy = options.trustProxy ?? false;
   const app = Fastify({
-    logger: options.logStream ? { level: logLevel, stream: options.logStream } : { level: logLevel },
+    logger: options.logStream ? { ...loggerOptions, stream: options.logStream } : loggerOptions,
     bodyLimit,
-    // Fastify accepts a hop count at runtime (proxy-addr) though its typings omit `number`.
-    trustProxy: (options.trustProxy ?? false) as boolean | string | string[],
+    // Fastify (>= 5.x) fails CLOSED on a numeric hop count (it trusts nothing), which would make `TRUST_PROXY=1`
+    // a silent no-op behind a proxy. Implement the documented proxy-addr semantics ourselves: trust the
+    // `n` hops nearest to this server (hop 0 is the socket peer).
+    trustProxy: typeof trustProxy === 'number' ? (_address: string, hop: number) => hop < trustProxy : trustProxy,
     // Honor a sane caller-supplied correlation id; otherwise mint one.
     genReqId: (req) => {
       const incoming = req.headers['x-request-id'];
@@ -156,8 +204,10 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
       if (route === HEALTH_ROUTE) return;
       const isApiRoute = route === undefined || route.startsWith('/api/');
       if (!isApiRoute) return;
-      const decisions = [limiter?.check(req.ip)];
-      if (route === NL_ROUTE) decisions.push(nlLimiter?.check(`nl:${req.ip}`));
+      // IPv6 clients are bucketed by /64 so one network cannot mint unlimited keys by rotating addresses.
+      const clientKey = rateLimitKey(req.ip);
+      const decisions = [limiter?.check(clientKey)];
+      if (route === NL_ROUTE) decisions.push(nlLimiter?.check(`nl:${clientKey}`));
       const blocked = decisions.find((d) => d && !d.allowed);
       if (blocked) {
         return reply
@@ -168,11 +218,13 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     });
   }
 
-  const resolvePlugin = (sportId: string) => {
+  const resolvePlugin = (sportId: unknown) => {
     try {
+      if (typeof sportId !== 'string') throw new Error('not a string');
       return getSportPlugin(sportId);
-    } catch (err) {
-      throw new BadRequestError(err instanceof Error ? err.message : 'Unknown sport plugin');
+    } catch {
+      // Never echo (or log) the caller-supplied value: it is attacker-controlled free text.
+      throw new BadRequestError(`Unknown sport; supported: ${listSportPlugins().map((p) => p.id).join(', ')}`);
     }
   };
 
@@ -206,7 +258,9 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     return assertQueryable(parsed.data);
   };
 
-  const parseAstParam = (raw: string | undefined): QueryAST => {
+  const parseAstParam = (raw: unknown): QueryAST => {
+    // Repeated (`?ast=a&ast=b`) or bracketed (`?ast[x]=1`) parameters arrive as arrays/objects: a client fault.
+    if (typeof raw !== 'string') throw new BadRequestError('Missing or invalid URL-encoded "ast" query parameter');
     const decoded = decodeAstFromUrlParam(raw);
     if (!decoded) throw new BadRequestError('Missing or invalid URL-encoded "ast" query parameter');
     return assertQueryable(decoded);
@@ -218,16 +272,50 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     return result;
   };
 
+  /**
+   * Aborts when the client goes away before the response finished (socket closed mid-request), so a queued
+   * request frees its slot and a running one is interrupted instead of burning DuckDB CPU for nobody.
+   */
+  const clientAbortSignal = (reply: FastifyReply): AbortSignal => {
+    const controller = new AbortController();
+    reply.raw.once('close', () => {
+      if (!reply.raw.writableFinished) controller.abort();
+    });
+    return controller.signal;
+  };
+
+  /** Reuses one DuckDB liveness probe for `healthProbeTtlMs` and collapses concurrent probes into one. */
+  let lastProbe: { at: number; ok: boolean } | undefined;
+  let probing: Promise<boolean> | undefined;
+  const probeDuckDb = (): Promise<boolean> => {
+    if (lastProbe && healthProbeTtlMs > 0 && Date.now() - lastProbe.at < healthProbeTtlMs) {
+      return Promise.resolve(lastProbe.ok);
+    }
+    probing ??= (async () => {
+      let ok = false;
+      try {
+        // `SELECT 1` through the isolated-connection path: reflects DuckDB liveness, not just Node's.
+        ok = await runner.ping();
+      } catch (err) {
+        app.log.error({ err }, 'health check query failed');
+      }
+      lastProbe = { at: Date.now(), ok };
+      return ok;
+    })().finally(() => {
+      probing = undefined;
+    });
+    return probing;
+  };
+
   app.get(HEALTH_ROUTE, async (req, reply) => {
-    // `SELECT 1` through the isolated-connection path: reflects DuckDB liveness, not just Node's.
-    let duckdbOk = false;
-    try {
-      duckdbOk = await runner.ping();
-    } catch (err) {
-      req.log.error({ err }, 'health check query failed');
+    const duckdbOk = await probeDuckDb();
+    if (!duckdbOk) reply.status(503);
+    // Default: cheap and minimal, because this route is exempt from rate limiting (orchestrators need it).
+    const wantsDetail = healthDetailEnabled && (req.query as { detail?: unknown } | undefined)?.detail === '1';
+    if (!wantsDetail) {
+      return { status: duckdbOk ? 'ok' : 'degraded', dataset: { source: dataset.source } };
     }
     const manifest = dataset.manifest;
-    if (!duckdbOk) reply.status(503);
     return {
       status: duckdbOk ? 'ok' : 'degraded',
       engine: 'duckdb-parquet',
@@ -236,6 +324,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
       dataset: {
         ...runner.stats,
         source: dataset.source,
+        warnings: dataset.warnings,
         manifest: manifest
           ? {
               schemaVersion: manifest.schemaVersion,
@@ -290,6 +379,9 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
       : compileNaturalLanguageToAst(query, runner.players, plugin);
   };
 
+  // Identical concurrent compiles share ONE in-flight call (each miss can cost a paid LLM request).
+  const nlInflight = new Map<string, Promise<Awaited<ReturnType<typeof compileNl>>>>();
+
   const runNlCompile = async (query: string, sport: string) => {
     const start = performance.now();
     resolvePlugin(sport);
@@ -298,10 +390,18 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     if (result) {
       result = structuredClone(result);
     } else {
-      result = await compileNl(query, sport);
-      // A transient LLM failure falls back to the deterministic compiler; never pin that fallback.
-      const degraded = Boolean(llmApiKey) && result.mode !== 'llm';
-      if (!degraded) nlCache.set(cacheKey, structuredClone(result));
+      let pending = nlInflight.get(cacheKey);
+      if (!pending) {
+        pending = (async () => {
+          const compiled = await compileNl(query, sport);
+          // A transient LLM failure falls back to the deterministic compiler; never pin that fallback.
+          const degraded = Boolean(llmApiKey) && compiled.mode !== 'llm';
+          if (!degraded) nlCache.set(cacheKey, structuredClone(compiled));
+          return compiled;
+        })().finally(() => nlInflight.delete(cacheKey));
+        nlInflight.set(cacheKey, pending);
+      }
+      result = structuredClone(await pending);
     }
     return {
       ...result,
@@ -326,21 +426,25 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     return runNlCompile(parsed.data.query, parsed.data.sport);
   });
 
-  app.post('/api/query', async (req) => shapeQueryResult(await runner.executeQuery(parseAstBody(req.body))));
+  app.post('/api/query', async (req, reply) =>
+    shapeQueryResult(await runner.executeQuery(parseAstBody(req.body), { signal: clientAbortSignal(reply) })),
+  );
 
-  app.get('/api/query', async (req) => {
-    const query = req.query as { ast?: string };
-    return shapeQueryResult(await runner.executeQuery(parseAstParam(query.ast)));
+  app.get('/api/query', async (req, reply) => {
+    const query = req.query as { ast?: unknown };
+    return shapeQueryResult(await runner.executeQuery(parseAstParam(query.ast), { signal: clientAbortSignal(reply) }));
   });
 
-  app.post('/api/chemistry', async (req) => runner.executeChemistryQuery(parseAstBody(req.body)));
+  app.post('/api/chemistry', async (req, reply) =>
+    runner.executeChemistryQuery(parseAstBody(req.body), { signal: clientAbortSignal(reply) }),
+  );
 
-  app.get('/api/chemistry', async (req) => {
-    const query = req.query as { ast?: string };
-    return runner.executeChemistryQuery(parseAstParam(query.ast));
+  app.get('/api/chemistry', async (req, reply) => {
+    const query = req.query as { ast?: unknown };
+    return runner.executeChemistryQuery(parseAstParam(query.ast), { signal: clientAbortSignal(reply) });
   });
 
-  app.post('/api/ribbons', async (req) => {
+  app.post('/api/ribbons', async (req, reply) => {
     const body = req.body;
     const isObj = body !== null && typeof body === 'object';
     const rawAst = isObj && 'ast' in body ? (body as { ast?: unknown }).ast : body;
@@ -348,12 +452,15 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
       isObj && typeof (body as { gameId?: unknown }).gameId === 'string'
         ? (body as { gameId: string }).gameId
         : undefined;
-    return runner.executeRibbonQuery(parseAstBody(rawAst), gameId);
+    return runner.executeRibbonQuery(parseAstBody(rawAst), gameId, { signal: clientAbortSignal(reply) });
   });
 
-  app.get('/api/ribbons', async (req) => {
-    const query = req.query as { ast?: string; gameId?: string };
-    return runner.executeRibbonQuery(parseAstParam(query.ast), query.gameId);
+  app.get('/api/ribbons', async (req, reply) => {
+    const query = req.query as { ast?: unknown; gameId?: unknown };
+    if (query.gameId !== undefined && typeof query.gameId !== 'string') {
+      throw new BadRequestError('Invalid "gameId" query parameter');
+    }
+    return runner.executeRibbonQuery(parseAstParam(query.ast), query.gameId, { signal: clientAbortSignal(reply) });
   });
 
   if (staticDir && fs.existsSync(staticDir)) {
