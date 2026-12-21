@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { restoreFocusTarget } from '../lib/toast-focus';
+import { isPausedFor, restoreFocusTarget } from '../lib/toast-focus';
 
 export interface ToastState {
   id: number;
@@ -28,15 +28,17 @@ export const UndoToast: React.FC<UndoToastProps> = ({
   onDismiss,
   durationMs = 9000,
 }) => {
-  const [paused, setPaused] = useState(false);
+  // Pause is keyed to the toast it was set for: a dismissed or replaced toast never fires mouseleave/blur,
+  // so a bare boolean stayed true and froze the next toast's auto-dismiss.
+  const [pausedFor, setPausedFor] = useState<number | null>(null);
   const toastId = toast?.id ?? null;
+  const paused = isPausedFor(pausedFor, toastId);
+  const setPaused = useCallback(
+    (v: boolean) => setPausedFor(v ? toastId : null),
+    [toastId],
+  );
   const cameFrom = useRef<HTMLElement | null>(null);
   const hadFocus = useRef(false);
-
-  // A dismissed (or replaced) toast never fires mouseleave/blur, so the pause must not outlive it.
-  useEffect(() => {
-    setPaused(false);
-  }, [toastId]);
 
   useEffect(() => {
     if (!toast || paused) return;
@@ -59,7 +61,7 @@ export const UndoToast: React.FC<UndoToastProps> = ({
       const from = e.relatedTarget;
       cameFrom.current = from instanceof HTMLElement && !e.currentTarget.contains(from) ? from : null;
     }
-  }, []);
+  }, [setPaused]);
   const handleBlur = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
     setPaused(false);
@@ -68,7 +70,7 @@ export const UndoToast: React.FC<UndoToastProps> = ({
     setTimeout(() => {
       if (node.isConnected) hadFocus.current = false;
     }, 0);
-  }, []);
+  }, [setPaused]);
 
   return (
     <div className="toast-region" aria-live="polite" aria-atomic="true">

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChemistryGraphData, PresetQuery, QueryAST, QueryResult, StintRibbonData } from '@fulcrum/core';
-import type { NlApiResponse } from '../api/client';
+import { ApiError, type NlApiResponse } from '../api/client';
 import { makeAst, makeChemistryData, makeMeta, makeQueryResult, makeRibbonData } from '../test/fixtures';
 import { selectCanRedo, selectCanUndo } from './query-session';
 import { createSessionController, type SessionApi } from './session-controller';
@@ -465,5 +465,26 @@ describe('createSessionController: failure clears stale results (finding 7)', ()
     await flush();
     expect(c.getState().error).toBe('504 timeout');
     expect(c.getState().results.wowy).toBeNull();
+  });
+});
+
+describe('createSessionController: request ids on failures', () => {
+  it('carries the API x-request-id of a failed query and NL compile into state, and clears it on the next run', async () => {
+    const { api } = makeApi();
+    const c = await boot(api);
+    (api.executeQueryAst as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new ApiError('boom (500)', 500, null, 'req-77'));
+    c.changeAst(withoutMurray);
+    await flush();
+    expect(c.getState()).toMatchObject({ error: 'boom (500)', errorRequestId: 'req-77' });
+    c.changeAst(withMurray);
+    expect(c.getState().errorRequestId).toBeNull();
+    await flush();
+
+    (api.compileNlQuery as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new ApiError('LLM down (502)', 502, null, 'req-78'));
+    await c.submitNl('x');
+    expect(c.getState()).toMatchObject({ error: 'LLM down (502)', errorRequestId: 'req-78' });
+    (api.compileNlQuery as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('plain'));
+    await c.submitNl('y');
+    expect(c.getState().errorRequestId).toBeNull();
   });
 });

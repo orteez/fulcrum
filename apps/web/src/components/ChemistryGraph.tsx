@@ -3,6 +3,7 @@ import * as d3 from 'd3';
 import type { ChemistryEdge, ChemistryGraphData, ChemistryNode, QueryAST } from '@fulcrum/core';
 import { blend } from '../lib/contrast';
 import { edgeStyle, pairLegendSamples } from '../lib/chemistry-style';
+import { edgeDeltaText, edgeView, nodeNetRtgText, signed } from '../lib/chemistry-view';
 import { TOKENS } from '../lib/design-tokens';
 import { pairSampleNotices } from '../lib/sample-notice';
 import { fontUnits } from '../lib/viewbox-text';
@@ -25,8 +26,7 @@ interface PositionedNode extends ChemistryNode {
 const WIDTH = 640;
 const HEIGHT = 420;
 
-const formatSigned = (v: number | null, digits = 1) =>
-  v === null ? 'n/a' : `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}`;
+const formatSigned = signed;
 
 const ROLE_WORD: Record<ChemistryNode['role'], string> = {
   subject: 'SUBJECT',
@@ -45,7 +45,7 @@ function nodeAriaLabel(node: ChemistryNode): string {
         : 'currently not part of the query';
   const next =
     node.role === 'neutral' ? 'require WITH' : node.role === 'with' ? 'switch to W/O' : 'clear it';
-  return `${node.name}, ${state}. Press Enter or Space to ${next}. ${node.possessions.toLocaleString()} possessions, net rating ${formatSigned(node.netRtg)}.`;
+  return `${node.name}, ${state}. Press Enter or Space to ${next}. ${node.possessions.toLocaleString()} possessions, net rating ${nodeNetRtgText(node)}.`;
 }
 
 export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onToggleTeammate, widthPx }) => {
@@ -135,10 +135,14 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
   const fsStat = fontUnits(10, width, WIDTH);
   const fsBadge = fontUnits(8.5, width, WIDTH);
 
+  // The same sentence for the graph edge, its focus state and the sidebar row (interval + low sample included).
+  const edgeDetail = (e: ChemistryEdge) =>
+    `${nameOf(e.source)} + ${nameOf(e.target)}: ${e.sharedPossessions.toLocaleString()} shared possessions • NetRtg ${formatSigned(e.netRtg)} • ${edgeDeltaText(edgeView(e))} vs team without pair`;
+
   const detail = hoveredEdge
-    ? `${nameOf(hoveredEdge.source)} + ${nameOf(hoveredEdge.target)}: ${hoveredEdge.sharedPossessions.toLocaleString()} shared possessions • NetRtg ${formatSigned(hoveredEdge.netRtg)} (${formatSigned(hoveredEdge.netRtgDelta)} vs team without pair${hoveredEdge.lowSample ? ', low sample' : ''})`
+    ? edgeDetail(hoveredEdge)
     : activeNode
-      ? `${activeNode.name} (${activeNode.position}): ${activeNode.possessions.toLocaleString()} possessions • Off ${activeNode.offRtg?.toFixed(1) ?? 'n/a'} • Def ${activeNode.defRtg?.toFixed(1) ?? 'n/a'} • Shot share ${(activeNode.shotShare * 100).toFixed(1)}%`
+      ? `${activeNode.name} (${activeNode.position}): ${activeNode.possessions.toLocaleString()} possessions • Off ${activeNode.possessions > 0 ? (activeNode.offRtg?.toFixed(1) ?? 'n/a') : 'n/a'} • Def ${activeNode.possessions > 0 ? (activeNode.defRtg?.toFixed(1) ?? 'n/a') : 'n/a'} • Shot share ${(activeNode.shotShare * 100).toFixed(1)}%`
       : 'Hover, focus or tap a player or a line for details.';
 
   const samples = pairLegendSamples(maxPoss);
@@ -156,9 +160,9 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
             </p>
           </div>
           <div className="diverging-scale" aria-label="Line colour scale: red worse, grey no change, teal better than team average">
-            <span className="tabular">−8 net</span>
+            <span className="tabular">worse</span>
             <span className="scale-ramp" />
-            <span className="tabular">+8 net</span>
+            <span className="tabular">better</span>
           </div>
         </div>
 
@@ -202,7 +206,9 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
                 {s.possessions.toLocaleString()}
               </span>
             ))}
-            <span className="chem-legend-note">Fainter = fewer shared possessions.</span>
+            <span className="chem-legend-note">
+              Dashed grey line = low sample, within noise or n/a (never coloured by sign).
+            </span>
           </div>
         </div>
 
@@ -236,11 +242,24 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
                   y2={t.y}
                   stroke={style.color}
                   strokeWidth={isHighlighted ? style.width + 1.5 : style.width}
-                  strokeLinecap="round"
+                  strokeDasharray={style.dash}
+                  strokeLinecap={style.muted ? 'butt' : 'round'}
+                  data-muted={style.muted ? 'true' : undefined}
+                  className="svg-focusable chem-edge"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={edgeDetail(edge)}
                   style={{ cursor: 'pointer' }}
                   onMouseEnter={() => setHoveredEdge(edge)}
                   onMouseLeave={() => setHoveredEdge(null)}
+                  onFocus={() => setHoveredEdge(edge)}
                   onPointerDown={() => setHoveredEdge(edge)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setHoveredEdge(edge);
+                    }
+                  }}
                 />
               );
             })}
@@ -314,11 +333,11 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
                   <text
                     y={12 + (fsStat - 10) * 0.6}
                     textAnchor="middle"
-                    fill={(node.netRtg ?? 0) >= 0 ? TOKENS.divPosText : TOKENS.divNegText}
+                    fill={TOKENS.textSecondary}
                     fontSize={fsStat}
                     fontWeight="600"
                   >
-                    {node.netRtg === null ? '' : node.netRtg >= 0 ? '▲' : '▼'} {formatSigned(node.netRtg)}
+                    {`Net ${nodeNetRtgText(node)}`}
                   </text>
                   {node.role !== 'neutral' && (
                     <g transform={`translate(0, ${-r - 4})`}>
@@ -361,7 +380,7 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
                     </th>
                     <td>{e.sharedPossessions.toLocaleString()}</td>
                     <td>{formatSigned(e.netRtg)}</td>
-                    <td>{formatSigned(e.netRtgDelta)}</td>
+                    <td>{edgeDeltaText(edgeView(e))}</td>
                   </tr>
                 ))}
             </tbody>
@@ -384,7 +403,7 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
             const mateId = edge.source === data.subjectPlayerId ? edge.target : edge.source;
             const mate = data.nodes.find((n) => n.playerId === mateId);
             if (!mate) return null;
-            const tone = (edge.netRtgDelta ?? 0) >= 0 ? 'pos' : 'neg';
+            const view = edgeView(edge);
             return (
               <li key={mateId}>
                 <button
@@ -393,6 +412,7 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
                   aria-pressed={mate.role !== 'neutral'}
                   aria-label={nodeAriaLabel(mate)}
                   onClick={() => onToggleTeammate(mateId)}
+                  onFocus={() => setHoveredEdge(edge)}
                 >
                   <div style={{ textAlign: 'left' }}>
                     <div className="halo-metric-name">
@@ -406,9 +426,9 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
                     </div>
                   </div>
                   <div className="halo-values">
-                    <span className={`val-delta tone-${tone}`}>
-                      <span className="dir" aria-hidden="true">{(edge.netRtgDelta ?? 0) >= 0 ? '▲' : '▼'}</span>
-                      {formatSigned(edge.netRtgDelta)}{edge.netRtgDeltaSE !== null ? ` ±${(1.96 * edge.netRtgDeltaSE).toFixed(1)}` : ''} vs team without pair
+                    <span className={`val-delta tone-${view.tone}${view.muted ? ' noise-muted' : ''}`}>
+                      <span className="dir" aria-hidden="true">{view.glyph}</span>
+                      {edgeDeltaText(view)} vs team without pair
                     </span>
                     <span className="val-pair">Net {formatSigned(edge.netRtg)}</span>
                   </div>

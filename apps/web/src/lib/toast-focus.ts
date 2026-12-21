@@ -12,3 +12,8 @@ export function restoreFocusTarget<T extends FocusLike>(previous: T | null, fall
   if (previous?.isConnected) return previous;
   return fallback?.isConnected ? fallback : null;
 }
+
+/** Auto-dismiss is paused only for the toast the pause was set on; a different or absent toast is never paused. */
+export function isPausedFor(pausedFor: number | null, toastId: number | null): boolean {
+  return pausedFor !== null && pausedFor === toastId;
+}

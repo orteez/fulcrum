@@ -149,7 +149,7 @@ const HeroKpi: React.FC<HeroKpiProps> = ({ result, id, label, side, pair }) => {
 };
 
 export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
-  const { cohortA, cohortB, deltas, ast, footnote, dateRange, deltaHalos, warnings } = result;
+  const { cohortA, cohortB, deltas, ast, footnote, dateRange, warnings } = result;
   const labelA = cohortA.label;
   const labelB = cohortB.label;
   const notices = resultSampleNotices(result);
@@ -464,6 +464,7 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
           </tbody>
         </table>
         {result.inference?.note && <p className="interval-note">{result.inference.note}</p>}
+        {result.balance?.note && <p className="interval-note">{result.balance.note}</p>}
       </details>
 
       {warnings.length > 0 && (

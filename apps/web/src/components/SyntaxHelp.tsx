@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useId } from 'react';
+import { usePopover } from './usePopover';
 
 export const SYNTAX_EXAMPLES: ReadonlyArray<{ query: string; meaning: string }> = [
   { query: 'Jokic w/ Murray', meaning: 'Jokic with Murray on the floor, compared with Jokic without Murray' },
@@ -17,29 +18,8 @@ interface SyntaxHelpProps {
 
 /** "?" popover with copy-ready examples of the natural-language syntax. Closes on Escape/outside click. */
 export const SyntaxHelp: React.FC<SyntaxHelpProps> = ({ onUseExample }) => {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, close, wrapRef, triggerRef } = usePopover();
   const panelId = useId();
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('keydown', onKey);
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown);
-    };
-  }, [open]);
 
   return (
     <div className="syntax-help" ref={wrapRef}>
@@ -56,7 +36,7 @@ export const SyntaxHelp: React.FC<SyntaxHelpProps> = ({ onUseExample }) => {
         ?
       </button>
       {open && (
-        <div id={panelId} className="popover-menu syntax-popover" role="dialog" aria-label="Query syntax examples">
+        <div id={panelId} data-popover-panel className="popover-menu syntax-popover" role="dialog" aria-label="Query syntax examples">
           <p className="syntax-intro">
             Name a player first, then add <strong>w/</strong> (with) or <strong>w/o</strong> (without) teammates and
             optional filters. Click an example to use it.
@@ -69,7 +49,7 @@ export const SyntaxHelp: React.FC<SyntaxHelpProps> = ({ onUseExample }) => {
                   className="syntax-example"
                   onClick={() => {
                     onUseExample(ex.query);
-                    setOpen(false);
+                    close(true);
                   }}
                 >
                   <code>{ex.query}</code>

@@ -41,7 +41,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - Never use `\b` around non-word punctuation (`/`, `&`, `,`). Use `(?<![a-z0-9])...(?![a-z0-9])` boundaries in `packages/core/src/nl/compiler.ts` and ensure `normalizeText` preserves required delimiters (`,`, `&`, `/`).
 
 9. **Race-free React queries**
-   - Route every async fetch and multi-step NL compile through the one `createRequestGuard()` owned by `createSessionController` (`apps/web/src/lib/session-controller.ts`, built on `lib/request-guard.ts`). `guard.begin()` bumps a monotonic id, aborts the previous request and returns `{ signal, isCurrent, isStale, shouldReportError }`.
+   - Route every async fetch and multi-step NL compile through the `createRequestGuard()` instances owned by `createSessionController` (one for tab queries, a separate one for NL compiles so neither aborts the other) (`apps/web/src/lib/session-controller.ts`, built on `lib/request-guard.ts`). `guard.begin()` bumps a monotonic id, aborts the previous request and returns `{ signal, isCurrent, isStale, shouldReportError }`.
    - Check `req.isStale()` (superseded OR aborted) after every `await` before dispatching a result; settle `loading` only when `req.isCurrent()`; report errors only when `req.shouldReportError(err)` (never `AbortError`, never from a superseded request). Call `guard.abort()` on unmount (`useQuerySession` cleanup). Clear inactive tab results when the AST changes (`query/started` with `clearInactiveFor`).
    - Read the live tab, game and AST from the controller state, never from a closure captured before an `await`. Create the controller once (stable identity) so initial metadata hydration does not re-run on tab/game switches. Add new async flows to the controller and its tests rather than ad-hoc refs in components.
 
@@ -108,6 +108,10 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - The reducer is pure (no fetches, timers, `window`, or `Date`); derived values belong in selectors (`selectActiveTabQuery`, `selectShareView`, ...). `history/step` must return the identical state object when there is nothing to undo/redo.
     - Fetching, abort, URL hydration order and the NL compile flow live in `lib/session-controller.ts` with an injected `SessionApi` (test races with deferred fakes). `hooks/useQuerySession.ts` only binds lifecycle (subscribe, unmount abort, address-bar sync, keyboard shortcut).
     - Every HTTP call goes through `request<T>()` in `apps/web/src/api/client.ts` (typed `ApiError` with `status`, `body`, `requestId`; `AbortError` propagates untouched); do not call `fetch` directly from components or the controller.
+
+24. **One delta display decision, shared by screen and export**
+    - Decide how an A-B delta is shown only through `deltaView` (`apps/web/src/lib/delta-display.ts`): a cohort with no possessions or shot attempts is `n/a` (no number, tone, glyph or interval), a non-`distinguishable` delta is muted, and the headline, hero KPIs, rows, export, fingerprint and chemistry read the same result. Wording of interval bands comes from `seMethod` in the data (`bandWording`), never a hard-coded "assumed-variance".
+    - Mute with a dashed outline, hatch, or text label (`noise-muted`, `zoneLook`, `edgeView`), never opacity; `design-tokens.test.ts` scans components for `opacity`/`fill-opacity`.
 
 ## Testing & Eval Discipline
 
