@@ -350,10 +350,14 @@ describe('seed lock (ADR-0017)', () => {
   });
 });
 
+/** Child processes run under plain node + tsx (no vitest alias): map `@fulcrum/core` to source via tsconfig paths. */
+const childEnv = { ...process.env, TSX_TSCONFIG_PATH: path.join(repoRoot, 'packages/engine/tsconfig.test.json') };
+
 describe('kill during seed: real child process (ADR-0017)', () => {
   function startChild(dir: string) {
     const child = spawn(process.execPath, ['--import', 'tsx', path.join(here, 'fixtures/seed-child.ts'), dir], {
       cwd: repoRoot,
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     let out = '';
@@ -411,6 +415,7 @@ describe('seed lock across real processes (ADR-0017 amendment)', () => {
   function run(script: string, args: string[]) {
     const child = spawn(process.execPath, ['--import', 'tsx', path.join(here, 'fixtures', script), ...args], {
       cwd: repoRoot,
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     let out = '';
