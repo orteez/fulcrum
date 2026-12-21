@@ -43,6 +43,7 @@ import {
 } from '@fulcrum/engine';
 import { createServer, NBA_PRESET_QUERIES, rateLimitKey, readEdgeEnv, FixedWindowRateLimiter } from '@fulcrum/api';
 import { validateAdrs } from './adr-validator.js';
+import { runIngestGate } from './gates/ingest.js';
 
 function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -849,6 +850,8 @@ async function runEval() {
     } finally {
       await app.close();
     }
+
+    gates.push(await runIngestGate());
 
     const report = {
       timestamp: new Date().toISOString(),

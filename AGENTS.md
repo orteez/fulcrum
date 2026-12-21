@@ -124,6 +124,10 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Decide how an A-B delta is shown only through `deltaView` (`apps/web/src/lib/delta-display.ts`): a cohort with no possessions or shot attempts is `n/a` (no number, tone, glyph or interval), a non-`distinguishable` delta is muted, and the headline, hero KPIs, rows, export, fingerprint and chemistry read the same result. Wording of interval bands comes from `seMethod` in the data (`bandWording`), never a hard-coded "assumed-variance".
     - Mute with a dashed outline, hatch, or text label (`noise-muted`, `zoneLook`, `edgeView`), never opacity; `design-tokens.test.ts` scans components for `opacity`/`fill-opacity`.
 
+28. **Data this build did not generate is validated, and real data is never replaced (ADR-0024)**
+    - New sources implement `DatasetAdapter` in `packages/ingest`; publish only through `writeIngestedDataset` (ADR-0017 protocol, ingest marker, `MANIFEST.json` last). An interrupted ingest must never fall through to synthetic auto-seed.
+    - Any column, id or invariant a query relies on gets a check in `packages/engine/src/dataset-validate.ts` plus a mutated-copy test; expected values come from a `ShotQualityModel` that never reads the shot's own fold.
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**
