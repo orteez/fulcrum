@@ -10,6 +10,7 @@ Monorepo built with **pnpm**, strict **TypeScript**, **DuckDB + Parquet**, **Fas
 | --- | --- |
 | `@fulcrum/core` | Universal sport-agnostic `Stint` / `SportEvent` Zod schemas, `SportPlugin` interface + `NBAPlugin`, URL-serializable `QueryAST` (v1), safe custom metric expression parser (no `eval()`), chart data transforms, and dual NL → AST semantic compiler. |
 | `@fulcrum/engine` | DuckDB + Parquet OLAP engine (`@duckdb/node-api`), deterministic synthetic NBA dataset generator (with causal teammate chemistry effects), safe AST → SQL compiler (`list_has_all`, `list_has_any`), and independent brute-force TypeScript reference oracle. |
+| `@fulcrum/ingest` | Real-data ingestion: `DatasetAdapter` interface, lineup/stint builder, reference NBA play-by-play CSV adapter, shot-quality prior and the `pnpm ingest` CLI (ADR-0024). |
 | `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query`, `/api/chemistry`, and `/api/ribbons` (`GET` & `POST`), plus optional static SPA hosting for single-container self-hosting. |
 | `@fulcrum/web` | Responsive Desktop **Workbench Mode** & Mobile **Card Mode** UI featuring the NL → Filter Chip bar, expandable Power-User AST Workbench, **WOWY Delta Court**, **Luck-Adjusted Split Card**, **Outlier Fingerprint Strip** (16-metric percentile strip), **Interactive Chemistry Graph** (force-directed click-to-toggle network), **Stint Ribbons** (game/season timeline + lineup continuity bands), and 1-click SVG / 2× PNG Broadcast Card export. |
 | `@fulcrum/eval` | Automated self-evaluation suite producing quantitative measurables (`eval-report.json`) for OLAP latency, oracle accuracy, NL compiler accuracy, API health, Chemistry/Ribbons parity, and **ADR governance**. |
@@ -73,9 +74,40 @@ See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are
 
 **Config parsing is fail-fast and consistent.** For every numeric variable above (engine and API alike), unset or blank means "use the default"; any other value that is not a valid positive integer (or `0` where `0` is documented, i.e. `RATE_LIMIT_PER_MIN` and `QUERY_CACHE_SIZE`) stops startup with an error naming the variable. A typo never silently becomes the default.
 
-AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list; `sport` is at most 32 characters and is never echoed in errors or logs. `/api/health` returns `{status, dataset: {source}}` (`synthetic` or `external`) and `503 {status: "degraded"}` when DuckDB is unreachable; the manifest version, cache/governor stats and `dataset.warnings` (e.g. an external dataset without a `MANIFEST.json`, which is trusted by file magic only and never auto-migrated) need `HEALTH_DETAIL=1` and `?detail=1`.
+AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list; `sport` is at most 32 characters and is never echoed in errors or logs. `/api/health` returns `{status, dataset: {source}}` (`synthetic`, `external` or `ingested`) and `503 {status: "degraded"}` when DuckDB is unreachable; the manifest version, cache/governor stats and `dataset.warnings` (e.g. an external dataset without a `MANIFEST.json`, which is trusted by file magic only and never auto-migrated) need `HEALTH_DETAIL=1` and `?detail=1`.
 
 **Production data path.** Seeding inside server boot takes roughly 10-25 s at the default scale (measured 9-27 s on a 12-core machine under load; ~8 s idle) before the port opens, and about 10x that at 9x scale (~100 s measured once). There is no environment or CLI scale knob: scale is the `games` option of the generator (default `168` games, seed `20260421`), reachable only programmatically (`ensureDataset(dir, { generate: { games, seed } })` / `writeDatasetToParquet(dir, { games, seed })`); the default is the dataset pinned by the content golden (ADR-0010). In production run the init step once instead (idempotent, lock-protected, atomic): `docker run --rm -v fulcrum-data:/app/data fulcrum:local node packages/engine/dist/seed.js` (`--force` to regenerate). `docker-compose.yml` uses a named volume, `init: true` and `stop_grace_period: 60s` (a SIGTERM mid-seed needs time to abort and clean up), a read-only root filesystem, dropped capabilities, resource limits (`mem_limit: 3g`: DuckDB 1 GiB + the 512 MiB `/tmp` tmpfs that the cgroup also charges + Node + headroom) and a loopback-only port binding by default (`BIND_ADDR=0.0.0.0` to expose; if you bind-mount a host directory instead of the volume, `chown -R 1000:1000` it first).
+
+## Using real data
+
+No real data ships with Fulcrum and nothing is downloaded or scraped. You supply files you are entitled to use (see [ADR-0024](docs/adr/0024-real-data-ingestion-and-external-dataset-validation.md), which also lists the limits).
+
+```bash
+pnpm ingest nba-csv path/to/source-dir --out ./data --force
+# then restart the server: a running one keeps the old data in memory
+```
+
+`--out` defaults to `DATA_DIR`, then `./data`. Without `--force` a non-empty directory is left alone. The write is atomic with a `MANIFEST.json` (`source: "ingested"`); if it is interrupted mid-commit the server refuses to boot until you re-run it.
+
+### The `nba-csv` layout
+
+A directory of five CSV files with header rows (a complete fabricated example is in `packages/ingest/fixtures/mini-league`). Ids use `A-Z a-z 0-9 _ -`.
+
+| File | Columns |
+| --- | --- |
+| `teams.csv` | `id,abbr,name,city,primary_color,secondary_color` (colors `#rrggbb`) |
+| `players.csv` | `id,name,short_name,team_id,position,jersey,aliases,archetype` (`aliases` are `;`-separated) |
+| `games.csv` | `game_id,date,season,game_type,home_team_id,away_team_id` (`date` `YYYY-MM-DD`, `game_type` `regular` or `playoffs`) |
+| `starters.csv` | `game_id,period,team_id,player_ids` (five `;`-separated ids; period 1 required, later periods carry over if omitted) |
+| `pbp.csv` | `game_id,seq,period,clock,event_type,team_id,player_id,player_in_id,made,points,x,y` |
+
+`seq` orders rows within a game. `clock` is time remaining (`M:SS` or `M:SS.f`; periods past 4 are 5-minute overtimes). `event_type` is `shot` (`made` 0/1, `points` 2/3, `x` -25..25 and `y` 0..47 in half-court feet with the hoop at `0,4.75`), `free_throw` (`made`), `turnover`, `rebound` (`player_id` may be empty), or `substitution` (`player_id` leaves, `player_in_id` enters).
+
+Other layouts need their own `DatasetAdapter` (`packages/ingest/src/types.ts`).
+
+### Bringing your own Parquet
+
+A directory with the four Parquet files and no manifest (or a manifest with `source: "external"`) is validated at boot (columns, ids, lineup sizes, overlaps, dates, flags). Errors stop the boot; warnings appear in `/api/health?detail=1`. `EXTERNAL_DATASET_UNSAFE_SKIP_VALIDATION=1` serves it anyway.
 
 ## Local Development & Verification
 
@@ -109,6 +141,7 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 - **API End-to-End Audit**: Fastify route tests (incl. 400/500 split and request ids) on an uncached runner, 4 passes - gate: `100%` pass on every pass and `p95 < 100ms`
 - **ADR Governance Audit**: sequential ADRs, metadata, sections, `INDEX.md` parity, and every concrete `packages/...` / `apps/...` path in an ADR, `AGENTS.md`, `README.md`, `CLAUDE.md`, `GEMINI.md` or the Copilot instructions exists - gate: `100%`
 - **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency and pair oracle parity - gate: `p95 < 100ms` (10 samples after warm-up) and exact match
+- **Real-data Ingestion Audit**: ingest the fabricated fixture, raw-total oracle parity, validator rejects damaged copies (ADR-0024) — gate: `100%`
 - **Integrity & Governance Audit**: dataset integrity, AST/body limits, bounded errors, cache cardinality and limiter-bypass invariants (ADR-0017, ADR-0018) - gate: `100%` of invariants hold
 
 Unit-level companions (vitest): `oracle-independence.test.ts` (the oracle and `oracle-helpers.ts` import no SQL compiler, runner, DuckDB or metric layer), `dataset-golden.test.ts` (content digest and SE calibration), and literal-value assertions for the rating-SE constants.

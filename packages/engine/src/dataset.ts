@@ -17,8 +17,10 @@ export const GENERATOR_VERSION = '1.2.0';
 
 const SEED_MARKER = '.seed-in-progress';
 const SEED_LOCK = '.seed.lock';
+/** Brackets the commit phase of `pnpm ingest` (ADR-0024). Deliberately NOT the seed marker: real data is never auto-reseeded. */
+const INGEST_MARKER = '.ingest-in-progress';
 
-export type DatasetSource = 'synthetic' | 'external';
+export type DatasetSource = 'synthetic' | 'external' | 'ingested';
 
 export interface DatasetManifest {
   schemaVersion: number;
@@ -29,6 +31,12 @@ export interface DatasetManifest {
   createdAt: string;
   counts: { teams: number; players: number; stints: number; events: number };
   files: Record<string, { bytes: number; sha256: string }>;
+  /** `source: 'ingested'` only (ADR-0024). */
+  sport?: string;
+  adapter?: { name: string; version: string };
+  /** sha256 over the adapter's source file names and contents. */
+  sourceDigest?: string;
+  shotQualityModel?: { name: string; version: string };
 }
 
 export class DatasetError extends Error {
@@ -138,7 +146,7 @@ export function readManifest(dataDir: string): DatasetManifest | null {
     typeof m !== 'object' ||
     typeof m.schemaVersion !== 'number' ||
     typeof m.generatorVersion !== 'string' ||
-    (m.source !== 'synthetic' && m.source !== 'external') ||
+    (m.source !== 'synthetic' && m.source !== 'external' && m.source !== 'ingested') ||
     !m.files ||
     typeof m.files !== 'object' ||
     !m.counts
@@ -197,6 +205,8 @@ export type DatasetState =
   | 'external'
   /** The seed-in-progress marker is present AND the manifest is absent: a previous seed died mid-commit. Safe to reseed. */
   | 'interrupted'
+  /** The ingest marker is present AND the manifest is absent: `pnpm ingest` died mid-commit. Never auto-seeded. */
+  | 'ingest-interrupted'
   /** Non-empty and not recognisable as any of the above. Refused unless FORCE_RESEED=1. */
   | 'invalid';
 
@@ -216,6 +226,9 @@ export function inspectDataset(dataDir: string): DatasetInspection {
   const meaningful = entries.filter((e) => !isIgnorableEntry(e));
   const interrupted = entries.includes(SEED_MARKER);
 
+  if (entries.includes(INGEST_MARKER) && !entries.includes(MANIFEST_FILE)) {
+    return { state: 'ingest-interrupted', manifest: null, reason: 'a previous `pnpm ingest` was interrupted while committing' };
+  }
   if (meaningful.length === 0) return { state: 'empty', manifest: null };
 
   let manifest: DatasetManifest | null = null;
@@ -269,11 +282,22 @@ export function clearSeedInProgress(dataDir: string): void {
   fsyncDir(dataDir);
 }
 
+export function markIngestInProgress(dataDir: string): void {
+  fs.writeFileSync(path.join(dataDir, INGEST_MARKER), `${process.pid}\n`);
+  fsyncDir(dataDir);
+}
+
+export function clearIngestInProgress(dataDir: string): void {
+  fs.rmSync(path.join(dataDir, INGEST_MARKER), { force: true });
+  fsyncDir(dataDir);
+}
+
 /** Removes dataset files + manifest + marker (not unrelated user files). Used by FORCE_RESEED and recovery. */
 export function removeDatasetFiles(dataDir: string): void {
   fs.rmSync(path.join(dataDir, MANIFEST_FILE), { force: true });
   for (const f of DATASET_FILES) fs.rmSync(path.join(dataDir, f), { force: true });
   clearSeedInProgress(dataDir);
+  clearIngestInProgress(dataDir);
 }
 
 /** Deletes `.seed-*` temp dirs left by crashed seeders. Only call while holding the seed lock. */

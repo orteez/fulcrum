@@ -4,12 +4,15 @@ import {
   cleanStaleSeedTempDirs,
   inspectDataset,
   removeDatasetFiles,
+  verifyManifestChecksums,
   type DatasetInspection,
   type DatasetManifest,
   type DatasetSource,
   type SeedLockOptions,
 } from './dataset.js';
 import { writeDatasetToParquet, type GenerateOptions } from './generator.js';
+import { formatIssue, validateExternalDataset } from './dataset-validate.js';
+import { DEFAULT_SPORT_ID, getSportPlugin, type SportPlugin } from '@fulcrum/core';
 
 export interface EnsureDatasetOptions {
   /**
@@ -23,6 +26,10 @@ export interface EnsureDatasetOptions {
   signal?: AbortSignal;
   lock?: SeedLockOptions;
   generate?: GenerateOptions;
+  /** Sport used to validate an external dataset (default: the manifest's sport, else the default plugin). */
+  plugin?: SportPlugin;
+  /** Serve an external dataset despite validation errors. Defaults to env EXTERNAL_DATASET_UNSAFE_SKIP_VALIDATION. */
+  skipExternalValidation?: boolean;
   log?: (message: string) => void;
   /** Receives operator-facing warnings (logged once per `ensureDataset` call). Defaults to `console.warn`. */
   warn?: (message: string) => void;
@@ -61,6 +68,46 @@ function usable(i: DatasetInspection): EnsureDatasetResult | undefined {
 }
 
 /**
+ * Content checks for data this process did not generate (ADR-0024): 'external' datasets are validated
+ * and refused on errors; 'ingested' datasets (validated at ingest time) are only re-hashed.
+ */
+async function vet(
+  dataDir: string,
+  ready: EnsureDatasetResult,
+  options: EnsureDatasetOptions,
+): Promise<EnsureDatasetResult> {
+  if (ready.source === 'ingested' && !verifyManifestChecksums(dataDir)) {
+    throw new DatasetError(
+      `Ingested dataset in ${dataDir} does not match its MANIFEST.json checksums. Re-run \`pnpm ingest ... --force\`.`,
+    );
+  }
+  if (ready.source !== 'external') return ready;
+  const plugin = options.plugin ?? getSportPlugin(ready.manifest?.sport ?? DEFAULT_SPORT_ID);
+  const skip =
+    options.skipExternalValidation ??
+    parseBooleanEnv('EXTERNAL_DATASET_UNSAFE_SKIP_VALIDATION', process.env['EXTERNAL_DATASET_UNSAFE_SKIP_VALIDATION']) ??
+    false;
+  if (skip) {
+    return {
+      ...ready,
+      warnings: [
+        ...ready.warnings,
+        'EXTERNAL_DATASET_UNSAFE_SKIP_VALIDATION is set: the external dataset was NOT validated and results may be wrong.',
+      ],
+    };
+  }
+  const report = await validateExternalDataset(dataDir, plugin);
+  if (!report.ok) {
+    throw new DatasetError(
+      `External dataset in ${dataDir} failed validation with ${report.errors.length} error(s):\n` +
+        report.errors.slice(0, 10).map((i) => `  - ${formatIssue(i)}`).join('\n') +
+        '\nFix the data, or set EXTERNAL_DATASET_UNSAFE_SKIP_VALIDATION=1 to serve it anyway.',
+    );
+  }
+  return { ...ready, warnings: [...ready.warnings, ...report.warnings.map(formatIssue)] };
+}
+
+/**
  * Guarantees `dataDir` holds a servable dataset, seeding it exactly once across replicas
  * (exclusive lock + manifest wait) when policy allows. See ADR-0017.
  */
@@ -73,16 +120,22 @@ export async function ensureDataset(
   const { autoSeed, forceReseed = false } = options;
 
   const initial = inspectDataset(dataDir);
-  const ready = forceReseed ? undefined : usable(initial);
-  if (ready) {
+  const found = forceReseed ? undefined : usable(initial);
+  if (found) {
+    const ready = await vet(dataDir, found, options);
     if (ready.source === 'external') {
-      log(`Serving external dataset in ${dataDir} (no MANIFEST.json; it will never be overwritten without FORCE_RESEED=1).`);
-      for (const w of ready.warnings) warn(`WARN ${w}`);
+      log(`Serving external dataset in ${dataDir}; it will never be overwritten without FORCE_RESEED=1.`);
     }
+    for (const w of ready.warnings) warn(`WARN ${w}`);
     return ready;
   }
 
   if (!forceReseed) {
+    if (initial.state === 'ingest-interrupted') {
+      throw new DatasetError(
+        `Dataset in ${dataDir} is unusable: ${initial.reason}. Re-run \`pnpm ingest\` (or set FORCE_RESEED=1 to replace it with synthetic data).`,
+      );
+    }
     if (initial.state === 'version-mismatch') {
       throw new DatasetError(
         `${initial.reason}. Refusing to serve it. Re-seed explicitly (FORCE_RESEED=1 or \`pnpm seed\` after deleting ${dataDir}) or run a matching build.`,
@@ -110,7 +163,7 @@ export async function ensureDataset(
 
   if (!lock) {
     // Another replica seeded while we waited.
-    const done = usable(inspectDataset(dataDir)) as EnsureDatasetResult;
+    const done = await vet(dataDir, usable(inspectDataset(dataDir)) as EnsureDatasetResult, options);
     log(`Dataset in ${dataDir} was seeded by another process; using it.`);
     for (const w of done.warnings) warn(`WARN ${w}`);
     return done;

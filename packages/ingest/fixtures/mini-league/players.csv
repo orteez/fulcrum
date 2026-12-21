@@ -1,0 +1,13 @@
+id,name,short_name,team_id,position,jersey,aliases,archetype
+ada_arlo,Ada Arlo,Arlo,gul,G,1,arlo,guard
+ben_brook,Ben Brook,Brook,gul,G,2,brook,guard
+cal_crane,Cal Crane,Crane,gul,F,3,crane,wing
+dov_dune,Dov Dune,Dune,gul,F,4,dune,wing
+eli_elm,Eli Elm,Elm,gul,C,5,elm,big
+fin_frost,Fin Frost,Frost,gul,G,6,frost,bench
+gus_gale,Gus Gale,Gale,pin,G,11,gale,guard
+hal_heath,Hal Heath,Heath,pin,G,12,heath,guard
+ivy_ives,Ivy Ives,Ives,pin,F,13,ives,wing
+jon_juno,Jon Juno,Juno,pin,F,14,juno,wing
+kit_keel,Kit Keel,Keel,pin,C,15,keel,big
+lou_lark,Lou Lark,Lark,pin,G,16,lark,bench

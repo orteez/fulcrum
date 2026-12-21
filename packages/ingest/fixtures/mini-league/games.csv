@@ -1,0 +1,4 @@
+game_id,date,season,game_type,home_team_id,away_team_id
+mini_001,2025-11-03,2025-26,regular,gul,pin
+mini_002,2025-11-04,2025-26,regular,pin,gul
+mini_003,2026-04-20,2025-26,playoffs,gul,pin
