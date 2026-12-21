@@ -39,7 +39,10 @@ export interface FulcrumServerContext {
 }
 
 export async function createServer(options: CreateServerOptions): Promise<FulcrumServerContext> {
-  const { dataDir, staticDir, autoSeed = true, llmApiKey, llmBaseUrl, llmModel } = options;
+  const { dataDir, staticDir, autoSeed = true } = options;
+  const llmApiKey = options.llmApiKey?.trim() || undefined;
+  const llmBaseUrl = options.llmBaseUrl?.trim() || undefined;
+  const llmModel = options.llmModel?.trim() || undefined;
 
   if (!hasParquetDataset(dataDir)) {
     if (!autoSeed) {
@@ -214,14 +217,19 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
   });
 
   app.post('/api/ribbons', async (req, reply) => {
-    const body = req.body as { ast?: unknown; gameId?: string } | undefined;
-    const rawAst = body && 'ast' in body ? body.ast : req.body;
+    const body = req.body;
+    const isObj = body !== null && typeof body === 'object';
+    const rawAst = isObj && 'ast' in body ? (body as { ast?: unknown }).ast : body;
+    const gameId =
+      isObj && typeof (body as { gameId?: unknown }).gameId === 'string'
+        ? (body as { gameId: string }).gameId
+        : undefined;
     const parsed = QueryASTSchema.safeParse(rawAst);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Invalid QueryAST payload', issues: parsed.error.issues });
     }
     try {
-      return await runner.executeRibbonQuery(parsed.data, body?.gameId);
+      return await runner.executeRibbonQuery(parsed.data, gameId);
     } catch (err) {
       return reply.status(400).send({
         error: err instanceof Error ? err.message : 'Ribbons query failed',

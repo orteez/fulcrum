@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   astToFilterChips,
   classifyNbaShotZone,
   compileNaturalLanguageToAst,
+  compileNaturalLanguageWithLlm,
   computeChemistryGraphData,
   computeConfidenceHalo,
   computeDeltaCourtData,
@@ -325,5 +326,53 @@ describe('@fulcrum/core', () => {
     expect(jokic?.spans[1]).toEqual({ startSec: 165, endSec: 250, matchesCohortA: false });
     expect(murray?.spans.length).toBe(1);
     expect(murray?.totalSec).toBe(165);
+  });
+
+  it('handles w/ polarity after w/o and preserves conjunction inheritance', () => {
+    const r1 = compileNaturalLanguageToAst('Jokic w/o Murray and w/ Gordon', MOCK_PLAYERS, NBAPlugin);
+    expect(r1.ast.wowy.withIds).toEqual(['aaron_gordon']);
+    expect(r1.ast.wowy.withoutIds).toEqual(['jamal_murray']);
+
+    const r2 = compileNaturalLanguageToAst('Jokic w/o Murray, w/ Gordon', MOCK_PLAYERS, NBAPlugin);
+    expect(r2.ast.wowy.withIds).toEqual(['aaron_gordon']);
+    expect(r2.ast.wowy.withoutIds).toEqual(['jamal_murray']);
+
+    const r3 = compileNaturalLanguageToAst('Jokic w/o Murray & Gordon', MOCK_PLAYERS, NBAPlugin);
+    expect(r3.ast.wowy.withIds).toEqual([]);
+    expect(r3.ast.wowy.withoutIds).toEqual(['jamal_murray', 'aaron_gordon']);
+  });
+
+  it('treats empty-string LLM baseUrl and model as defaults', async () => {
+    const mockAst = {
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: ['jamal_murray'], withoutIds: [] },
+      minPossessions: 100,
+      customMetrics: [],
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify(mockAst) } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    try {
+      const res = await compileNaturalLanguageWithLlm('Jokic with Murray', MOCK_PLAYERS, NBAPlugin, {
+        apiKey: 'test-key',
+        baseUrl: '',
+        model: '',
+      });
+      expect(res.mode).toBe('llm');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0]!;
+      expect(url).toBe('https://api.openai.com/v1/chat/completions');
+      const sentBody = JSON.parse(String(init?.body)) as { model: string };
+      expect(sentBody.model).toBe('gpt-4o-mini');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

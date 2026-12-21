@@ -12,9 +12,9 @@ async function start() {
     dataDir,
     staticDir,
     autoSeed: true,
-    llmApiKey: process.env['LLM_API_KEY'],
-    llmBaseUrl: process.env['LLM_BASE_URL'],
-    llmModel: process.env['LLM_MODEL'],
+    llmApiKey: process.env['LLM_API_KEY']?.trim() || undefined,
+    llmBaseUrl: process.env['LLM_BASE_URL']?.trim() || undefined,
+    llmModel: process.env['LLM_MODEL']?.trim() || undefined,
   });
 
   const shutdown = async (signal: string) => {

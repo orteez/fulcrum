@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
+import { DuckDBInstance } from '@duckdb/node-api';
 import {
   buildCohortMetrics,
   computeChemistryGraphData,
@@ -42,6 +42,15 @@ function str(v: unknown): string {
 
 function sqlEscape(value: string): string {
   return value.replace(/'/g, "''");
+}
+
+async function runQueryAll(instance: DuckDBInstance, sql: string) {
+  const conn = await instance.connect();
+  try {
+    return await conn.runAndReadAll(sql);
+  } finally {
+    conn.closeSync();
+  }
 }
 
 function emptyTotals(): RawTeamTotals {
@@ -116,7 +125,6 @@ export class FulcrumQueryRunner {
 
   private constructor(
     private readonly instance: DuckDBInstance,
-    private readonly conn: DuckDBConnection,
     public readonly players: PlayerMeta[],
     public readonly teams: TeamMeta[],
     public readonly stats: DatasetStats,
@@ -126,70 +134,127 @@ export class FulcrumQueryRunner {
     this.teamMap = new Map(teams.map((t) => [t.id, t]));
   }
 
+  private queryAll(sql: string) {
+    return runQueryAll(this.instance, sql);
+  }
+
   static async create(dataDir: string): Promise<FulcrumQueryRunner> {
     const instance = await DuckDBInstance.create(':memory:');
-    const conn = await instance.connect();
+    const setupConn = await instance.connect();
 
-    const loadTable = async (name: string, file: string) => {
-      const p = sqlEscape(path.resolve(dataDir, file));
-      await conn.run(`CREATE TABLE ${name} AS SELECT * FROM read_parquet('${p}')`);
-    };
+    let teams: TeamMeta[];
+    let players: PlayerMeta[];
+    let stats: DatasetStats;
 
-    await loadTable('teams', 'teams.parquet');
-    await loadTable('players', 'players.parquet');
-    await loadTable('stints', 'stints.parquet');
-    await loadTable('events', 'events.parquet');
+    try {
+      const loadTable = async (name: string, file: string) => {
+        const p = sqlEscape(path.resolve(dataDir, file));
+        await setupConn.run(`CREATE TABLE ${name} AS SELECT * FROM read_parquet('${p}')`);
+      };
 
-    const teamsRes = await conn.runAndReadAll('SELECT * FROM teams ORDER BY abbr');
-    const teams: TeamMeta[] = teamsRes.getRowObjects().map((r) => ({
-      id: str(r['id']),
-      sport: str(r['sport']),
-      abbr: str(r['abbr']),
-      name: str(r['name']),
-      city: str(r['city']),
-      primaryColor: str(r['primaryColor']),
-      secondaryColor: str(r['secondaryColor']),
-    }));
+      await loadTable('teams', 'teams.parquet');
+      await loadTable('players', 'players.parquet');
+      await loadTable('stints', 'stints.parquet');
 
-    const playersRes = await conn.runAndReadAll('SELECT * FROM players ORDER BY teamId, jersey');
-    const players: PlayerMeta[] = playersRes.getRowObjects().map((r) => {
-      const aliasesRaw = r['aliases'];
-      const aliases = Array.isArray(aliasesRaw)
-        ? aliasesRaw.map(str)
-        : aliasesRaw && typeof aliasesRaw === 'object' && 'items' in aliasesRaw
-          ? ((aliasesRaw as { items: unknown[] }).items ?? []).map(str)
-          : [];
-      return {
+      const stintColsRes = await setupConn.runAndReadAll('DESCRIBE stints');
+      const stintCols = new Set(stintColsRes.getRowObjects().map((r) => str(r['column_name'])));
+      if (!stintCols.has('defense_context_flags')) {
+        await setupConn.run(`
+          CREATE OR REPLACE TABLE stints AS
+          SELECT s.*, COALESCE(opp.context_flags, s.context_flags) AS defense_context_flags
+          FROM stints s
+          LEFT JOIN (
+            SELECT game_id, period, start_sec, offense_team_id, defense_team_id,
+              ANY_VALUE(context_flags) AS context_flags
+            FROM stints
+            GROUP BY game_id, period, start_sec, offense_team_id, defense_team_id
+          ) opp
+            ON opp.game_id = s.game_id
+            AND opp.period = s.period
+            AND opp.start_sec = s.start_sec
+            AND opp.offense_team_id = s.defense_team_id
+            AND opp.defense_team_id = s.offense_team_id
+        `);
+      }
+
+      const eventsPath = sqlEscape(path.resolve(dataDir, 'events.parquet'));
+      const eventColsRes = await setupConn.runAndReadAll(
+        `DESCRIBE SELECT * FROM read_parquet('${eventsPath}')`,
+      );
+      const eventCols = new Set(eventColsRes.getRowObjects().map((r) => str(r['column_name'])));
+      if (!eventCols.has('duration_sec') || !eventCols.has('possessions')) {
+        const extraCols: string[] = [];
+        if (!eventCols.has('duration_sec')) extraCols.push('COALESCE(s.duration_sec, 0) AS duration_sec');
+        if (!eventCols.has('possessions')) extraCols.push('COALESCE(s.possessions, 0) AS possessions');
+        await setupConn.run(`
+          CREATE TABLE events AS
+          SELECT e.*, ${extraCols.join(', ')}
+          FROM read_parquet('${eventsPath}') e
+          LEFT JOIN (
+            SELECT stint_id, ANY_VALUE(duration_sec) AS duration_sec, ANY_VALUE(possessions) AS possessions
+            FROM stints
+            GROUP BY stint_id
+          ) s ON s.stint_id = e.stint_id
+        `);
+      } else {
+        await loadTable('events', 'events.parquet');
+      }
+
+      const teamsRes = await setupConn.runAndReadAll('SELECT * FROM teams ORDER BY abbr');
+      teams = teamsRes.getRowObjects().map((r) => ({
         id: str(r['id']),
         sport: str(r['sport']),
+        abbr: str(r['abbr']),
         name: str(r['name']),
-        shortName: str(r['shortName']),
-        teamId: str(r['teamId']),
-        position: str(r['position']),
-        jersey: num(r['jersey']),
-        aliases,
-        archetype: str(r['archetype']),
+        city: str(r['city']),
+        primaryColor: str(r['primaryColor']),
+        secondaryColor: str(r['secondaryColor']),
+      }));
+
+      const playersRes = await setupConn.runAndReadAll('SELECT * FROM players ORDER BY teamId, jersey');
+      players = playersRes.getRowObjects().map((r) => {
+        const aliasesRaw = r['aliases'];
+        const aliases = Array.isArray(aliasesRaw)
+          ? aliasesRaw.map(str)
+          : aliasesRaw && typeof aliasesRaw === 'object' && 'items' in aliasesRaw
+            ? ((aliasesRaw as { items: unknown[] }).items ?? []).map(str)
+            : [];
+        return {
+          id: str(r['id']),
+          sport: str(r['sport']),
+          name: str(r['name']),
+          shortName: str(r['shortName']),
+          teamId: str(r['teamId']),
+          position: str(r['position']),
+          jersey: num(r['jersey']),
+          aliases,
+          archetype: str(r['archetype']),
+        };
+      });
+
+      const statsRes = await setupConn.runAndReadAll(`
+        SELECT
+          (SELECT COUNT(*) FROM stints) AS stints_cnt,
+          (SELECT COUNT(*) FROM events) AS events_cnt,
+          (SELECT MIN(game_date) FROM stints) AS min_date,
+          (SELECT MAX(game_date) FROM stints) AS max_date
+      `);
+      const statsRow = statsRes.getRowObjects()[0];
+      stats = {
+        stints: num(statsRow?.['stints_cnt']),
+        events: num(statsRow?.['events_cnt']),
+        dateMin: str(statsRow?.['min_date']),
+        dateMax: str(statsRow?.['max_date']),
       };
-    });
+    } finally {
+      setupConn.closeSync();
+    }
 
-    const statsRes = await conn.runAndReadAll(`
-      SELECT
-        (SELECT COUNT(*) FROM stints) AS stints_cnt,
-        (SELECT COUNT(*) FROM events) AS events_cnt,
-        (SELECT MIN(game_date) FROM stints) AS min_date,
-        (SELECT MAX(game_date) FROM stints) AS max_date
-    `);
-    const statsRow = statsRes.getRowObjects()[0];
-    const stats: DatasetStats = {
-      stints: num(statsRow?.['stints_cnt']),
-      events: num(statsRow?.['events_cnt']),
-      dateMin: str(statsRow?.['min_date']),
-      dateMax: str(statsRow?.['max_date']),
-    };
-
-    // Pre-compute league-wide player percentile baselines once on boot (2 fast DuckDB scans)
+    // Pre-compute league-wide player percentile baselines once on boot (3 isolated DuckDB scans)
     const [offBaseRes, defBaseRes, shotBaseRes] = await Promise.all([
-      conn.runAndReadAll(`
+      runQueryAll(
+        instance,
+        `
         SELECT pid AS player_id,
           SUM(possessions) AS poss,
           SUM(duration_sec) AS dur,
@@ -201,8 +266,11 @@ export class FulcrumQueryRunner {
           SUM(fta) AS fta
         FROM (SELECT UNNEST(offense_ids) AS pid, possessions, duration_sec, points, expected_points, fga, fgm, fg3m, fta FROM stints)
         GROUP BY pid
-      `),
-      conn.runAndReadAll(`
+      `,
+      ),
+      runQueryAll(
+        instance,
+        `
         SELECT pid AS player_id,
           SUM(possessions) AS poss,
           SUM(duration_sec) AS dur,
@@ -210,8 +278,11 @@ export class FulcrumQueryRunner {
           SUM(expected_points) AS xpts
         FROM (SELECT UNNEST(defense_ids) AS pid, possessions, duration_sec, points, expected_points FROM stints)
         GROUP BY pid
-      `),
-      conn.runAndReadAll(`
+      `,
+      ),
+      runQueryAll(
+        instance,
+        `
         SELECT actor_id AS player_id,
           COUNT(*) AS shots,
           SUM(CASE WHEN shot_zone = 'rim' THEN 1 ELSE 0 END) AS rim,
@@ -222,7 +293,8 @@ export class FulcrumQueryRunner {
         FROM events
         WHERE event_type IN ('shot_2', 'shot_3')
         GROUP BY actor_id
-      `),
+      `,
+      ),
     ]);
 
     const offMap = new Map(offBaseRes.getRowObjects().map((r) => [str(r['player_id']), r]));
@@ -274,7 +346,7 @@ export class FulcrumQueryRunner {
       return { playerId: p.id, metrics };
     });
 
-    return new FulcrumQueryRunner(instance, conn, players, teams, stats, leagueBaselines);
+    return new FulcrumQueryRunner(instance, players, teams, stats, leagueBaselines);
   }
 
   async executeQuery(rawAst: QueryAST): Promise<QueryResult> {
@@ -326,9 +398,11 @@ export class FulcrumQueryRunner {
       SELECT 'b' AS cohort, ${aggSelect} FROM stints WHERE ${compiled.defenseBWhere}
     `;
 
+    const safeSubjectId = sqlEscape(subject.id);
     const zoneSql = `
       SELECT 'a' AS cohort, shot_zone,
         COUNT(*) AS attempts,
+        SUM(CASE WHEN actor_id = '${safeSubjectId}' THEN 1 ELSE 0 END) AS subject_attempts,
         SUM(CASE WHEN value > 0 THEN 1 ELSE 0 END) AS makes,
         SUM(value) AS points,
         SUM(expected_value) AS expected_points,
@@ -340,6 +414,7 @@ export class FulcrumQueryRunner {
       UNION ALL
       SELECT 'b' AS cohort, shot_zone,
         COUNT(*) AS attempts,
+        SUM(CASE WHEN actor_id = '${safeSubjectId}' THEN 1 ELSE 0 END) AS subject_attempts,
         SUM(CASE WHEN value > 0 THEN 1 ELSE 0 END) AS makes,
         SUM(value) AS points,
         SUM(expected_value) AS expected_points,
@@ -351,20 +426,28 @@ export class FulcrumQueryRunner {
     `;
 
     const dotsSql = `
-      (SELECT 'a' AS cohort, x, y, value, expected_value, shot_zone FROM events
-       WHERE (${compiled.eventAWhere}) AND event_type IN ('shot_2', 'shot_3')
-       USING SAMPLE 260 ROWS)
+      SELECT cohort, x, y, value, expected_value, shot_zone FROM (
+        SELECT 'a' AS cohort, x, y, value, expected_value, shot_zone
+        FROM events
+        WHERE (${compiled.eventAWhere}) AND event_type IN ('shot_2', 'shot_3')
+        ORDER BY hash(event_id)
+        LIMIT 260
+      )
       UNION ALL
-      (SELECT 'b' AS cohort, x, y, value, expected_value, shot_zone FROM events
-       WHERE (${compiled.eventBWhere}) AND event_type IN ('shot_2', 'shot_3')
-       USING SAMPLE 260 ROWS)
+      SELECT cohort, x, y, value, expected_value, shot_zone FROM (
+        SELECT 'b' AS cohort, x, y, value, expected_value, shot_zone
+        FROM events
+        WHERE (${compiled.eventBWhere}) AND event_type IN ('shot_2', 'shot_3')
+        ORDER BY hash(event_id)
+        LIMIT 260
+      )
     `;
 
     const [offRes, defRes, zoneRes, dotsRes] = await Promise.all([
-      this.conn.runAndReadAll(stintOffSql),
-      this.conn.runAndReadAll(stintDefSql),
-      this.conn.runAndReadAll(zoneSql),
-      this.conn.runAndReadAll(dotsSql),
+      this.queryAll(stintOffSql),
+      this.queryAll(stintDefSql),
+      this.queryAll(zoneSql),
+      this.queryAll(dotsSql),
     ]);
 
     const offRows = offRes.getRowObjects();
@@ -382,6 +465,8 @@ export class FulcrumQueryRunner {
     let sumXB = 0;
     let sumYB = 0;
     let cntB = 0;
+    let subjectShotsA = 0;
+    let subjectShotsB = 0;
     let rimA = 0;
     let rimB = 0;
 
@@ -389,6 +474,7 @@ export class FulcrumQueryRunner {
       const cohort = str(r['cohort']);
       const zoneId = str(r['shot_zone']);
       const attempts = num(r['attempts']);
+      const subjectAttempts = num(r['subject_attempts']);
       const item: ZoneRawAggregate = {
         zoneId,
         attempts,
@@ -402,12 +488,14 @@ export class FulcrumQueryRunner {
         sumXA += num(r['sum_x']);
         sumYA += num(r['sum_y']);
         cntA += attempts;
+        subjectShotsA += subjectAttempts;
         if (zoneId === 'rim') rimA += attempts;
       } else {
         zonesB.push(item);
         sumXB += num(r['sum_x']);
         sumYB += num(r['sum_y']);
         cntB += attempts;
+        subjectShotsB += subjectAttempts;
         if (zoneId === 'rim') rimB += attempts;
       }
     }
@@ -492,7 +580,7 @@ export class FulcrumQueryRunner {
         tsPct: cohortA.tsPct,
         efgPct: cohortA.efgPct,
         luckOffDelta: cohortA.luckOffDelta,
-        shotShare: offAFga > 0 ? cntA / offAFga : 0,
+        shotShare: offAFga > 0 ? subjectShotsA / offAFga : 0,
         rimFreq: zoneFreq(deltaCourt.zones, ['rim'], 'a'),
         paintFreq: zoneFreq(deltaCourt.zones, ['paint'], 'a'),
         midFreq: zoneFreq(deltaCourt.zones, ['mid_left', 'mid_right'], 'a'),
@@ -510,7 +598,7 @@ export class FulcrumQueryRunner {
         tsPct: cohortB.tsPct,
         efgPct: cohortB.efgPct,
         luckOffDelta: cohortB.luckOffDelta,
-        shotShare: offBFga > 0 ? cntB / offBFga : 0,
+        shotShare: offBFga > 0 ? subjectShotsB / offBFga : 0,
         rimFreq: zoneFreq(deltaCourt.zones, ['rim'], 'b'),
         paintFreq: zoneFreq(deltaCourt.zones, ['paint'], 'b'),
         midFreq: zoneFreq(deltaCourt.zones, ['mid_left', 'mid_right'], 'b'),
@@ -576,22 +664,22 @@ export class FulcrumQueryRunner {
     const safeTeam = sqlEscape(team.id);
 
     const nodeSelectCols = teamPlayers
-      .map((p) => {
+      .map((p, idx) => {
         const pid = sqlEscape(p.id);
         return `
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${pid}_op,
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${pid}_opt,
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN fga ELSE 0 END), 0) AS n_${pid}_fga
+          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${idx}_op,
+          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${idx}_opt,
+          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN fga ELSE 0 END), 0) AS n_${idx}_fga
         `;
       })
       .join(',');
 
     const nodeDefCols = teamPlayers
-      .map((p) => {
+      .map((p, idx) => {
         const pid = sqlEscape(p.id);
         return `
-          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${pid}_dp,
-          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${pid}_dpt
+          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${idx}_dp,
+          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${idx}_dpt
         `;
       })
       .join(',');
@@ -628,19 +716,19 @@ export class FulcrumQueryRunner {
       .join(',');
 
     const [offRes, defRes, shotsRes] = await Promise.all([
-      this.conn.runAndReadAll(`
+      this.queryAll(`
         SELECT COALESCE(SUM(possessions), 0) AS base_op, COALESCE(SUM(points), 0) AS base_opt,
           ${nodeSelectCols}, ${pairOffCols}
         FROM stints
         WHERE offense_team_id = '${safeTeam}'${offFilter}
       `),
-      this.conn.runAndReadAll(`
+      this.queryAll(`
         SELECT COALESCE(SUM(possessions), 0) AS base_dp, COALESCE(SUM(points), 0) AS base_dpt,
           ${nodeDefCols}, ${pairDefCols}
         FROM stints
         WHERE defense_team_id = '${safeTeam}'${defFilter}
       `),
-      this.conn.runAndReadAll(`
+      this.queryAll(`
         SELECT actor_id, COUNT(*) AS shots
         FROM events
         WHERE team_id = '${safeTeam}' AND event_type IN ('shot_2', 'shot_3')${evtFilter}
@@ -654,14 +742,14 @@ export class FulcrumQueryRunner {
       shotsRes.getRowObjects().map((r) => [str(r['actor_id']), num(r['shots'])]),
     );
 
-    const nodeStats: RawChemistryNodeStat[] = teamPlayers.map((p) => ({
+    const nodeStats: RawChemistryNodeStat[] = teamPlayers.map((p, idx) => ({
       playerId: p.id,
-      offPoss: num(oRow[`n_${p.id}_op`]),
-      offPts: num(oRow[`n_${p.id}_opt`]),
-      defPoss: num(dRow[`n_${p.id}_dp`]),
-      defPts: num(dRow[`n_${p.id}_dpt`]),
+      offPoss: num(oRow[`n_${idx}_op`]),
+      offPts: num(oRow[`n_${idx}_opt`]),
+      defPoss: num(dRow[`n_${idx}_dp`]),
+      defPts: num(dRow[`n_${idx}_dpt`]),
       playerShots: shotCounts.get(p.id) ?? 0,
-      teamShotsWithPlayer: num(oRow[`n_${p.id}_fga`]),
+      teamShotsWithPlayer: num(oRow[`n_${idx}_fga`]),
     }));
 
     const edgeStats: RawChemistryEdgeStat[] = pairs.map(([playerA, playerB], idx) => ({
@@ -719,7 +807,7 @@ export class FulcrumQueryRunner {
     const safeTeam = sqlEscape(team.id);
 
     // Fetch last 24 games for the team with Cohort A breakdown
-    const seasonRes = await this.conn.runAndReadAll(`
+    const seasonRes = await this.queryAll(`
       WITH off_g AS (
         SELECT game_id, game_date, defense_team_id AS opp_id,
           MAX(CASE WHEN list_has(context_flags, 'playoffs') THEN 1 ELSE 0 END) AS is_playoffs,
@@ -800,11 +888,17 @@ export class FulcrumQueryRunner {
     let gameSegments: StintRibbonSegment[] = [];
     if (selectedGameId) {
       const safeGid = sqlEscape(selectedGameId);
-      const segRes = await this.conn.runAndReadAll(`
+      const compiledO = compileQueryAstToSql(
+        ast,
+        team.id,
+        (id) => this.playerMap.get(id)?.shortName ?? id,
+        'o',
+      );
+      const segRes = await this.queryAll(`
         SELECT o.stint_id, o.game_id, o.game_date, o.period, o.start_sec, o.duration_sec,
           o.offense_ids, o.possessions AS off_poss, o.points AS off_pts,
           o.score_diff, o.context_flags,
-          (CASE WHEN ${compiled.offenseAWhere.replace(/\b(offense_ids|defense_ids|offense_team_id|defense_team_id|context_flags|score_diff|period|duration_sec|possessions|game_date)\b/g, 'o.$1')} THEN 1 ELSE 0 END) AS match_a,
+          (CASE WHEN ${compiledO.offenseAWhere} THEN 1 ELSE 0 END) AS match_a,
           d.possessions AS def_poss, d.points AS def_pts
         FROM stints o
         LEFT JOIN stints d
@@ -871,7 +965,6 @@ export class FulcrumQueryRunner {
   }
 
   close(): void {
-    this.conn.closeSync();
     this.instance.closeSync();
   }
 }

@@ -8,7 +8,7 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "dev": "pnpm --filter @fulcrum/api --filter @fulcrum/web --parallel dev",
+    "dev": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/api --filter @fulcrum/web --parallel dev",
     "build": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/api build && pnpm --filter @fulcrum/web build && pnpm --filter @fulcrum/eval build",
     "test": "vitest run",
     "lint": "eslint .",

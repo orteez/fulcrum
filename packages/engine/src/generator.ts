@@ -285,6 +285,10 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
           restAdv: boolean;
           vsTop10Def: boolean;
           vsTop10Off: boolean;
+          defB2b: boolean;
+          defRestAdv: boolean;
+          defVsTop10Def: boolean;
+          defVsTop10Off: boolean;
         }> = [
           {
             offTeamId: homeTeam.id,
@@ -297,6 +301,10 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
             restAdv: homeRestAdv,
             vsTop10Def: awayTier.top10Def,
             vsTop10Off: awayTier.top10Off,
+            defB2b: awayB2b,
+            defRestAdv: awayRestAdv,
+            defVsTop10Def: homeTier.top10Def,
+            defVsTop10Off: homeTier.top10Off,
           },
           {
             offTeamId: awayTeam.id,
@@ -309,6 +317,10 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
             restAdv: awayRestAdv,
             vsTop10Def: homeTier.top10Def,
             vsTop10Off: homeTier.top10Off,
+            defB2b: homeB2b,
+            defRestAdv: homeRestAdv,
+            defVsTop10Def: awayTier.top10Def,
+            defVsTop10Off: awayTier.top10Off,
           },
         ];
 
@@ -324,6 +336,15 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
           if (side.restAdv) contextFlags.push('rest_adv');
           if (side.vsTop10Def) contextFlags.push('vs_top10_def');
           if (side.vsTop10Off) contextFlags.push('vs_top10_off');
+
+          const defenseContextFlags: string[] = [];
+          if (isPlayoffs) defenseContextFlags.push('playoffs');
+          if (isClutch) defenseContextFlags.push('clutch');
+          if (isGarbage) defenseContextFlags.push('garbage_time');
+          if (side.defB2b) defenseContextFlags.push('b2b');
+          if (side.defRestAdv) defenseContextFlags.push('rest_adv');
+          if (side.defVsTop10Def) defenseContextFlags.push('vs_top10_def');
+          if (side.defVsTop10Off) defenseContextFlags.push('vs_top10_off');
 
           const offSet = new Set(side.offIds);
           const offProfiles = side.offIds
@@ -474,6 +495,7 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
             oreb,
             score_diff: side.scoreDiff,
             context_flags: contextFlags,
+            defense_context_flags: defenseContextFlags,
           });
         }
       }
@@ -531,7 +553,7 @@ export async function writeDatasetToParquet(
         possessions DOUBLE, points DOUBLE, expected_points DOUBLE,
         fga INTEGER, fgm INTEGER, fg3a INTEGER, fg3m INTEGER,
         fta INTEGER, ftm INTEGER, tov INTEGER, oreb INTEGER,
-        score_diff INTEGER, context_flags VARCHAR[]
+        score_diff INTEGER, context_flags VARCHAR[], defense_context_flags VARCHAR[]
       );
       CREATE TABLE events (
         event_id VARCHAR, stint_id VARCHAR, sport VARCHAR, game_id VARCHAR, game_date VARCHAR,
@@ -561,7 +583,7 @@ export async function writeDatasetToParquet(
       const rows = slice
         .map(
           (s) =>
-            `('${s.stint_id}','${s.sport}','${s.game_id}','${s.game_date}','${s.season}',${s.period},${s.start_sec},${s.duration_sec},'${s.offense_team_id}','${s.defense_team_id}',${sqlStringArray(s.offense_ids)},${sqlStringArray(s.defense_ids)},${s.possessions},${s.points},${s.expected_points},${s.fga},${s.fgm},${s.fg3a},${s.fg3m},${s.fta},${s.ftm},${s.tov},${s.oreb},${s.score_diff},${sqlStringArray(s.context_flags)})`,
+            `('${s.stint_id}','${s.sport}','${s.game_id}','${s.game_date}','${s.season}',${s.period},${s.start_sec},${s.duration_sec},'${s.offense_team_id}','${s.defense_team_id}',${sqlStringArray(s.offense_ids)},${sqlStringArray(s.defense_ids)},${s.possessions},${s.points},${s.expected_points},${s.fga},${s.fgm},${s.fg3a},${s.fg3m},${s.fta},${s.ftm},${s.tov},${s.oreb},${s.score_diff},${sqlStringArray(s.context_flags)},${sqlStringArray(s.defense_context_flags ?? s.context_flags)})`,
         )
         .join(',');
       await conn.run(`INSERT INTO stints VALUES ${rows}`);

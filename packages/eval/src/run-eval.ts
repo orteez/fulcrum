@@ -191,6 +191,32 @@ async function runEval() {
           customMetrics: [],
         }),
       },
+      {
+        id: 'oracle_def_vs_top10',
+        teamId: 'den',
+        ast: QueryASTSchema.parse({
+          version: 1,
+          sport: 'nba',
+          subjectPlayerId: 'nikola_jokic',
+          wowy: { withIds: [], withoutIds: [] },
+          filter: { type: 'context', flag: 'vs_top10_def', value: true },
+          minPossessions: 10,
+          customMetrics: [],
+        }),
+      },
+      {
+        id: 'oracle_duration_range',
+        teamId: 'den',
+        ast: QueryASTSchema.parse({
+          version: 1,
+          sport: 'nba',
+          subjectPlayerId: 'nikola_jokic',
+          wowy: { withIds: ['jamal_murray'], withoutIds: [] },
+          filter: { type: 'range', field: 'duration_sec', min: 80 },
+          minPossessions: 10,
+          customMetrics: [],
+        }),
+      },
     ];
 
     let oracleMatches = 0;
@@ -206,7 +232,9 @@ async function runEval() {
         approxEq(actual.cohortB.offRtg, expected.cohortB.offRtg) &&
         approxEq(actual.cohortB.defRtg, expected.cohortB.defRtg) &&
         approxEq(actual.cohortA.xOffRtg, expected.cohortA.xOffRtg) &&
-        approxEq(actual.cohortA.tsPct, expected.cohortA.tsPct);
+        approxEq(actual.cohortA.tsPct, expected.cohortA.tsPct) &&
+        approxEq(actual.cohortA.rimFreq, expected.cohortA.rimFreq) &&
+        approxEq(actual.cohortB.rimFreq, expected.cohortB.rimFreq);
       if (ok) oracleMatches++;
       else oracleMismatches.push(c.id);
     }

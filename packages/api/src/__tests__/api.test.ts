@@ -110,4 +110,37 @@ describe('@fulcrum/api', () => {
     expect(qRes.statusCode).toBe(200);
     expect(qRes.json().fingerprint.items.length).toBe(16);
   });
+
+  it('supports duration_sec range filters on query and chemistry routes', async () => {
+    const ast = {
+      ...NBA_PRESET_QUERIES[0]!.ast,
+      filter: { type: 'range', field: 'duration_sec', min: 80 },
+    };
+    const qRes = await app.inject({ method: 'POST', url: '/api/query', payload: ast });
+    expect(qRes.statusCode).toBe(200);
+
+    const cRes = await app.inject({ method: 'POST', url: '/api/chemistry', payload: ast });
+    expect(cRes.statusCode).toBe(200);
+  });
+
+  it('returns HTTP 400 for malformed non-object POST /api/ribbons body', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/ribbons',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify('bad'),
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('disables LLM compiler when llmApiKey is whitespace only', async () => {
+    const ctx = await createServer({ dataDir: tmpDir, autoSeed: false, llmApiKey: '   ' });
+    try {
+      const res = await ctx.app.inject({ method: 'GET', url: '/api/health' });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().llmCompilerEnabled).toBe(false);
+    } finally {
+      await ctx.app.close();
+    }
+  });
 });

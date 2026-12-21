@@ -31,19 +31,25 @@ export type QueryPerspective = 'offense' | 'defense' | 'event';
 export function compileFilterNodeToSql(
   node: FilterNode,
   perspective: QueryPerspective,
+  tableAlias?: string,
 ): string {
-  const teamCol = perspective === 'defense' ? 'defense_ids' : 'offense_ids';
-  const oppCol = perspective === 'defense' ? 'offense_ids' : 'defense_ids';
-  const scoreExpr = perspective === 'defense' ? '(-score_diff)' : 'score_diff';
+  const alias = tableAlias ? assertSafeId(tableAlias) : undefined;
+  const colRef = (name: string) => (alias ? `${alias}.${name}` : name);
+
+  const teamCol = colRef(perspective === 'defense' ? 'defense_ids' : 'offense_ids');
+  const oppCol = colRef(perspective === 'defense' ? 'offense_ids' : 'defense_ids');
+  const scoreCol = colRef('score_diff');
+  const scoreExpr = perspective === 'defense' ? `(-${scoreCol})` : scoreCol;
+  const flagsCol = colRef(perspective === 'defense' ? 'defense_context_flags' : 'context_flags');
 
   switch (node.type) {
     case 'group': {
       if (node.children.length === 0) return 'TRUE';
-      const compiled = node.children.map((c) => compileFilterNodeToSql(c, perspective));
+      const compiled = node.children.map((c) => compileFilterNodeToSql(c, perspective, alias));
       return `(${compiled.join(` ${node.op} `)})`;
     }
     case 'not':
-      return `(NOT (${compileFilterNodeToSql(node.child, perspective)}))`;
+      return `(NOT (${compileFilterNodeToSql(node.child, perspective, alias)}))`;
     case 'lineup': {
       const col = node.side === 'opponent' ? oppCol : teamCol;
       const list = sqlIdList(node.playerIds);
@@ -54,11 +60,11 @@ export function compileFilterNodeToSql(
     case 'context': {
       const flag = assertSafeId(node.flag);
       return node.value
-        ? `list_has(context_flags, '${flag}')`
-        : `(NOT list_has(context_flags, '${flag}'))`;
+        ? `list_has(${flagsCol}, '${flag}')`
+        : `(NOT list_has(${flagsCol}, '${flag}'))`;
     }
     case 'range': {
-      const col = node.field === 'score_diff' ? scoreExpr : node.field;
+      const col = node.field === 'score_diff' ? scoreExpr : colRef(node.field);
       const clauses: string[] = [];
       if (node.min !== undefined) {
         if (!Number.isFinite(node.min)) throw new Error('Non-finite range min');
@@ -71,9 +77,10 @@ export function compileFilterNodeToSql(
       return clauses.length > 0 ? `(${clauses.join(' AND ')})` : 'TRUE';
     }
     case 'date_range': {
+      const dateCol = colRef('game_date');
       const clauses: string[] = [];
-      if (node.start) clauses.push(`game_date >= '${assertSafeDate(node.start)}'`);
-      if (node.end) clauses.push(`game_date <= '${assertSafeDate(node.end)}'`);
+      if (node.start) clauses.push(`${dateCol} >= '${assertSafeDate(node.start)}'`);
+      if (node.end) clauses.push(`${dateCol} <= '${assertSafeDate(node.end)}'`);
       return clauses.length > 0 ? `(${clauses.join(' AND ')})` : 'TRUE';
     }
   }
@@ -105,7 +112,11 @@ export function compileQueryAstToSql(
   ast: QueryAST,
   subjectTeamId: string,
   shortNameLookup: (id: string) => string,
+  tableAlias?: string,
 ): CompiledWowySql {
+  const alias = tableAlias ? assertSafeId(tableAlias) : undefined;
+  const colRef = (name: string) => (alias ? `${alias}.${name}` : name);
+
   const subject = assertSafeId(ast.subjectPlayerId);
   const teamId = assertSafeId(subjectTeamId);
   const withIds = ast.wowy.withIds.filter((id) => id !== subject).map(assertSafeId);
@@ -114,12 +125,13 @@ export function compileQueryAstToSql(
   const buildCohortPredicates = (col: string, teamCol: string, isEvent: boolean) => {
     const subjOn = `list_has(${col}, '${subject}')`;
     const subjOff = `(${teamCol} = '${teamId}' AND NOT list_has(${col}, '${subject}'))`;
-    const actorGuard = isEvent ? `actor_id = '${subject}' AND ` : '';
+    const actorCol = colRef('actor_id');
+    const actorGuard = isEvent ? `${actorCol} = '${subject}' AND ` : '';
 
     if (withIds.length > 0 && withoutIds.length > 0) {
       const a = `${actorGuard}${subjOn} AND list_has_all(${col}, ${sqlIdList(withIds)}) AND NOT list_has_any(${col}, ${sqlIdList(withoutIds)})`;
       const b = isEvent
-        ? `actor_id = '${subject}' AND ${subjOn} AND NOT (list_has_all(${col}, ${sqlIdList(withIds)}) AND NOT list_has_any(${col}, ${sqlIdList(withoutIds)}))`
+        ? `${actorCol} = '${subject}' AND ${subjOn} AND NOT (list_has_all(${col}, ${sqlIdList(withIds)}) AND NOT list_has_any(${col}, ${sqlIdList(withoutIds)}))`
         : `${subjOn} AND NOT (list_has_all(${col}, ${sqlIdList(withIds)}) AND NOT list_has_any(${col}, ${sqlIdList(withoutIds)}))`;
       return { a, b };
     }
@@ -133,20 +145,20 @@ export function compileQueryAstToSql(
       const b = `${actorGuard}${subjOn} AND list_has_any(${col}, ${sqlIdList(withoutIds)})`;
       return { a, b };
     }
-    // Subject ON vs OFF split
+    // Subject ON vs OFF split (compare team shots apples-to-apples for events)
     return {
-      a: `${actorGuard}${subjOn}`,
+      a: isEvent ? `${teamCol} = '${teamId}' AND ${subjOn}` : subjOn,
       b: isEvent ? `${teamCol} = '${teamId}' AND NOT list_has(${col}, '${subject}')` : subjOff,
     };
   };
 
-  const offPreds = buildCohortPredicates('offense_ids', 'offense_team_id', false);
-  const defPreds = buildCohortPredicates('defense_ids', 'defense_team_id', false);
-  const evtPreds = buildCohortPredicates('offense_ids', 'team_id', true);
+  const offPreds = buildCohortPredicates(colRef('offense_ids'), colRef('offense_team_id'), false);
+  const defPreds = buildCohortPredicates(colRef('defense_ids'), colRef('defense_team_id'), false);
+  const evtPreds = buildCohortPredicates(colRef('offense_ids'), colRef('team_id'), true);
 
-  const offFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'offense')}` : '';
-  const defFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'defense')}` : '';
-  const evtFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'event')}` : '';
+  const offFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'offense', alias)}` : '';
+  const defFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'defense', alias)}` : '';
+  const evtFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'event', alias)}` : '';
 
   const sName = shortNameLookup(subject);
   const wNames = withIds.map(shortNameLookup).join(' & ');

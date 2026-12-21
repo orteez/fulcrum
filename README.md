@@ -16,7 +16,7 @@ Monorepo built with **pnpm**, strict **TypeScript**, **DuckDB + Parquet**, **Fas
 
 ## Architecture Decision Records (ADRs)
 
-All key architectural decisions are tracked in [`docs/adr/INDEX.md`](./docs/adr/INDEX.md) and machine-verified for sequential IDs, required sections, and index parity:
+All key architectural decisions are tracked in [`docs/adr/INDEX.md`](./docs/adr/INDEX.md) and machine-verified for sequential IDs, required sections, and index parity (with repository building patterns and testing invariants documented in [`AGENTS.md`](./AGENTS.md)):
 
 ```bash
 pnpm adr:check
@@ -51,7 +51,7 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 ### Evaluation Gates (`pnpm eval`)
 
 - **OLAP Latency**: 50 diverse WOWY + context queries — gate: `p95 < 100ms`
-- **Oracle Accuracy Audit**: 12 complex queries comparing DuckDB SQL vs brute-force TypeScript oracle — gate: `100%` exact parity
+- **Oracle Accuracy Audit**: 14 complex queries comparing DuckDB SQL vs brute-force TypeScript oracle (including defensive `vs_top10_def`, `duration_sec`, and `rimFreq`) — gate: `100%` exact parity
 - **NL → AST Compiler & URL Codec**: 26 golden queries — gate: `>= 95%` exact match, `100%` Zod valid & lossless codec round-trip
 - **API End-to-End Audit**: Fastify route tests — gate: `100%` pass & `< 100ms`
 - **ADR Governance Audit**: Validates sequential ADRs, metadata, sections, and `INDEX.md` parity — gate: `100%`

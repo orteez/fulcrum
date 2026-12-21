@@ -2,8 +2,10 @@ import { describe, expect, it, afterAll, beforeAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DuckDBInstance } from '@duckdb/node-api';
 import { QueryASTSchema, type QueryAST } from '@fulcrum/core';
 import {
+  evaluateChemistryPairWithOracle,
   evaluateQueryWithOracle,
   FulcrumQueryRunner,
   generateNbaDataset,
@@ -108,8 +110,237 @@ describe('@fulcrum/engine', () => {
       expect(sqlRes.cohortB.defRtg, `${q.name} B defRtg`).toBeCloseTo(oracle.cohortB.defRtg, 5);
       expect(sqlRes.cohortA.xOffRtg, `${q.name} A xOffRtg`).toBeCloseTo(oracle.cohortA.xOffRtg, 4);
       expect(sqlRes.cohortA.tsPct, `${q.name} A tsPct`).toBeCloseTo(oracle.cohortA.tsPct, 5);
+      expect(sqlRes.cohortA.rimFreq, `${q.name} A rimFreq`).toBeCloseTo(oracle.cohortA.rimFreq, 5);
+      expect(sqlRes.cohortB.rimFreq, `${q.name} B rimFreq`).toBeCloseTo(oracle.cohortB.rimFreq, 5);
+      const expectedTotalA = Object.values(oracle.zoneCountsA).reduce((a, b) => a + b, 0);
+      const expectedTotalB = Object.values(oracle.zoneCountsB).reduce((a, b) => a + b, 0);
+      expect(sqlRes.deltaCourt.totalWithShots, `${q.name} totalWithShots`).toBe(expectedTotalA);
+      expect(sqlRes.deltaCourt.totalWithoutShots, `${q.name} totalWithoutShots`).toBe(expectedTotalB);
       expect(sqlRes.fingerprint?.items.length).toBe(16);
       expect(sqlRes.queryTimeMs, `${q.name} latency`).toBeLessThan(100);
+    }
+  });
+
+  it('supports duration_sec and possessions range filters across query, chemistry, and ribbons', async () => {
+    const asts: QueryAST[] = [
+      QueryASTSchema.parse({
+        version: 1,
+        sport: 'nba',
+        subjectPlayerId: 'nikola_jokic',
+        wowy: { withIds: ['jamal_murray'], withoutIds: [] },
+        filter: { type: 'range', field: 'duration_sec', min: 80 },
+        minPossessions: 10,
+        customMetrics: [],
+      }),
+      QueryASTSchema.parse({
+        version: 1,
+        sport: 'nba',
+        subjectPlayerId: 'nikola_jokic',
+        wowy: { withIds: ['jamal_murray'], withoutIds: [] },
+        filter: { type: 'range', field: 'possessions', min: 3 },
+        minPossessions: 10,
+        customMetrics: [],
+      }),
+    ];
+
+    for (const ast of asts) {
+      const sqlRes = await runner.executeQuery(ast);
+      const oracle = evaluateQueryWithOracle(ast, 'den', raw.stints, raw.events);
+      expect(sqlRes.cohortA.possessions).toBe(oracle.cohortA.possessions);
+      expect(sqlRes.cohortB.possessions).toBe(oracle.cohortB.possessions);
+      const expectedTotalA = Object.values(oracle.zoneCountsA).reduce((a, b) => a + b, 0);
+      expect(sqlRes.deltaCourt.totalWithShots).toBe(expectedTotalA);
+
+      const chem = await runner.executeChemistryQuery(ast);
+      const edge = chem.edges.find(
+        (e) =>
+          (e.source === 'nikola_jokic' && e.target === 'jamal_murray') ||
+          (e.source === 'jamal_murray' && e.target === 'nikola_jokic'),
+      );
+      const pairOracle = evaluateChemistryPairWithOracle(
+        'den',
+        'nikola_jokic',
+        'jamal_murray',
+        ast.filter,
+        raw.stints,
+      );
+      expect(edge?.sharedPossessions).toBe(pairOracle.sharedPossessions);
+      expect(edge?.netRtg).toBeCloseTo(pairOracle.netRtg, 4);
+
+      const rib = await runner.executeRibbonQuery(ast);
+      expect(rib.gameSegments.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('evaluates asymmetric defensive context flags accurately (and supports legacy parquet)', async () => {
+    // Verify generated raw stints assign defense_context_flags from the defender's perspective
+    const denDefVsBos = raw.stints.filter(
+      (s) => s.defense_team_id === 'den' && s.offense_team_id === 'bos',
+    );
+    const denDefVsGsw = raw.stints.filter(
+      (s) => s.defense_team_id === 'den' && s.offense_team_id === 'gsw',
+    );
+    expect(denDefVsBos.length).toBeGreaterThan(0);
+    expect(denDefVsGsw.length).toBeGreaterThan(0);
+    expect(denDefVsBos.every((s) => s.defense_context_flags?.includes('vs_top10_def'))).toBe(true);
+    expect(denDefVsGsw.every((s) => !s.defense_context_flags?.includes('vs_top10_def'))).toBe(true);
+
+    const vsTop10Ast = QueryASTSchema.parse({
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: [], withoutIds: [] },
+      filter: { type: 'context', flag: 'vs_top10_def', value: true },
+      minPossessions: 10,
+      customMetrics: [],
+    });
+    const top10Res = await runner.executeQuery(vsTop10Ast);
+    const top10Oracle = evaluateQueryWithOracle(vsTop10Ast, 'den', raw.stints, raw.events);
+    expect(top10Res.cohortA.defPossessions).toBeGreaterThan(0);
+    expect(top10Res.cohortA.defRtg).toBeGreaterThan(0);
+    expect(top10Res.cohortA.defPossessions).toBe(top10Oracle.cohortA.defPossessions);
+    expect(top10Res.cohortA.defRtg).toBeCloseTo(top10Oracle.cohortA.defRtg, 5);
+    expect(top10Res.cohortB.defRtg).toBeCloseTo(top10Oracle.cohortB.defRtg, 5);
+
+    const chemTop10 = await runner.executeChemistryQuery(vsTop10Ast);
+    const pairTop10 = evaluateChemistryPairWithOracle(
+      'den',
+      'nikola_jokic',
+      'jamal_murray',
+      vsTop10Ast.filter,
+      raw.stints,
+    );
+    const edgeTop10 = chemTop10.edges.find(
+      (e) =>
+        (e.source === 'nikola_jokic' && e.target === 'jamal_murray') ||
+        (e.source === 'jamal_murray' && e.target === 'nikola_jokic'),
+    );
+    expect(edgeTop10?.defRtg).toBeCloseTo(pairTop10.defRtg, 4);
+
+    const b2bAst = QueryASTSchema.parse({
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: ['jamal_murray'], withoutIds: [] },
+      filter: { type: 'context', flag: 'b2b', value: true },
+      minPossessions: 10,
+      customMetrics: [],
+    });
+    const b2bRes = await runner.executeQuery(b2bAst);
+    const b2bOracle = evaluateQueryWithOracle(b2bAst, 'den', raw.stints, raw.events);
+    expect(b2bRes.cohortA.defPossessions).toBe(b2bOracle.cohortA.defPossessions);
+    expect(b2bRes.cohortA.defRtg).toBeCloseTo(b2bOracle.cohortA.defRtg, 5);
+
+    // Legacy stints.parquet compatibility (no defense_context_flags column)
+    const legacyDir = path.join(os.tmpdir(), `fulcrum-legacy-test-${Date.now()}`);
+    fs.mkdirSync(legacyDir, { recursive: true });
+    let legacyRunner: FulcrumQueryRunner | undefined;
+    try {
+      for (const f of ['teams.parquet', 'players.parquet', 'events.parquet']) {
+        fs.copyFileSync(path.join(tmpDir, f), path.join(legacyDir, f));
+      }
+      const inst = await DuckDBInstance.create(':memory:');
+      const conn = await inst.connect();
+      try {
+        const src = path.join(tmpDir, 'stints.parquet').replace(/'/g, "''");
+        const dst = path.join(legacyDir, 'stints.parquet').replace(/'/g, "''");
+        await conn.run(
+          `COPY (SELECT * EXCLUDE (defense_context_flags) FROM read_parquet('${src}')) TO '${dst}' (FORMAT PARQUET, COMPRESSION ZSTD)`,
+        );
+      } finally {
+        conn.closeSync();
+        inst.closeSync();
+      }
+      legacyRunner = await FulcrumQueryRunner.create(legacyDir);
+      const legacyRes = await legacyRunner.executeQuery(vsTop10Ast);
+      expect(legacyRes.cohortA.defPossessions).toBe(top10Oracle.cohortA.defPossessions);
+      expect(legacyRes.cohortA.defRtg).toBeCloseTo(top10Oracle.cohortA.defRtg, 5);
+    } finally {
+      legacyRunner?.close();
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
+  });
+
+  it('compares team shots apples-to-apples for ON/OFF splits and preserves subject shotShare', async () => {
+    const ast = QueryASTSchema.parse({
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: [], withoutIds: [] },
+      minPossessions: 20,
+      customMetrics: [],
+    });
+    const sqlRes = await runner.executeQuery(ast);
+    const oracle = evaluateQueryWithOracle(ast, 'den', raw.stints, raw.events);
+    const expectedTotalA = Object.values(oracle.zoneCountsA).reduce((a, b) => a + b, 0);
+    const expectedTotalB = Object.values(oracle.zoneCountsB).reduce((a, b) => a + b, 0);
+
+    expect(sqlRes.deltaCourt.totalWithShots).toBe(expectedTotalA);
+    expect(sqlRes.deltaCourt.totalWithoutShots).toBe(expectedTotalB);
+    expect(sqlRes.cohortA.rimFreq).toBeCloseTo(oracle.cohortA.rimFreq, 5);
+    expect(sqlRes.cohortB.rimFreq).toBeCloseTo(oracle.cohortB.rimFreq, 5);
+
+    const shotShareItem = sqlRes.fingerprint?.items.find((x) => x.metricId === 'shotShare');
+    expect(shotShareItem).toBeDefined();
+    expect(shotShareItem!.valueA).toBeGreaterThan(0);
+    expect(shotShareItem!.valueA).toBeLessThan(0.5);
+    expect(shotShareItem!.valueB).toBe(0);
+  });
+
+  it('samples up to 260 shot chart dots after applying cohort filters', async () => {
+    const ast = QueryASTSchema.parse({
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: [], withoutIds: [] },
+      minPossessions: 20,
+      customMetrics: [],
+    });
+    const sqlRes = await runner.executeQuery(ast);
+    const dotsA = sqlRes.deltaCourt.shotDots.filter((d) => d.cohort === 'a');
+    const dotsB = sqlRes.deltaCourt.shotDots.filter((d) => d.cohort === 'b');
+    expect(sqlRes.deltaCourt.totalWithShots).toBeGreaterThan(260);
+    expect(dotsA.length).toBe(260);
+    expect(dotsB.length).toBe(Math.min(260, sqlRes.deltaCourt.totalWithoutShots));
+  });
+
+  it('handles 12 overlapping concurrent queries safely via isolated DuckDB connections', async () => {
+    const baseAst = QueryASTSchema.parse({
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: ['jamal_murray'], withoutIds: ['aaron_gordon'] },
+      filter: { type: 'context', flag: 'garbage_time', value: false },
+      minPossessions: 20,
+      customMetrics: [],
+    });
+    const seqQuery = await runner.executeQuery(baseAst);
+    const seqChem = await runner.executeChemistryQuery(baseAst);
+    const seqRib = await runner.executeRibbonQuery(baseAst);
+
+    const results = await Promise.all([
+      runner.executeQuery(baseAst),
+      runner.executeChemistryQuery(baseAst),
+      runner.executeRibbonQuery(baseAst),
+      runner.executeQuery(baseAst),
+      runner.executeChemistryQuery(baseAst),
+      runner.executeRibbonQuery(baseAst),
+      runner.executeQuery(baseAst),
+      runner.executeChemistryQuery(baseAst),
+      runner.executeRibbonQuery(baseAst),
+      runner.executeQuery(baseAst),
+      runner.executeChemistryQuery(baseAst),
+      runner.executeRibbonQuery(baseAst),
+    ]);
+
+    for (let i = 0; i < 12; i += 3) {
+      const q = results[i] as Awaited<ReturnType<typeof runner.executeQuery>>;
+      const c = results[i + 1] as Awaited<ReturnType<typeof runner.executeChemistryQuery>>;
+      const r = results[i + 2] as Awaited<ReturnType<typeof runner.executeRibbonQuery>>;
+      expect(q.cohortA.possessions).toBe(seqQuery.cohortA.possessions);
+      expect(q.cohortA.netRtg).toBeCloseTo(seqQuery.cohortA.netRtg, 5);
+      expect(c.teamBaselineNetRtg).toBeCloseTo(seqChem.teamBaselineNetRtg, 5);
+      expect(r.gameSegments.length).toBe(seqRib.gameSegments.length);
     }
   });
 

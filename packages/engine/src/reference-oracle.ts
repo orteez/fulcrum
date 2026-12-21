@@ -145,6 +145,7 @@ export function evaluateQueryWithOracle(
   const offB = emptyTotals();
   const defA = emptyTotals();
   const defB = emptyTotals();
+  const stintById = new Map(stints.map((s) => [s.stint_id, s]));
 
   for (const s of stints) {
     // Offensive perspective
@@ -165,13 +166,13 @@ export function evaluateQueryWithOracle(
       if (inCohortB(s.offense_ids, s.offense_team_id)) accumulate(offB, s);
     }
 
-    // Defensive perspective (inverted score_diff & swapped team/opponent)
+    // Defensive perspective (inverted score_diff, defense context flags & swapped team/opponent)
     const defOk =
       !ast.filter ||
       matchesFilter(ast.filter, {
         teamIds: s.defense_ids,
         oppIds: s.offense_ids,
-        contextFlags: s.context_flags,
+        contextFlags: s.defense_context_flags ?? s.context_flags,
         scoreDiff: -s.score_diff,
         period: s.period,
         durationSec: s.duration_sec,
@@ -190,9 +191,11 @@ export function evaluateQueryWithOracle(
   let totalB = 0;
   let rimA = 0;
   let rimB = 0;
+  const isOnOffSplit = withIds.length === 0 && withoutIds.length === 0;
 
   for (const e of events) {
     if (e.event_type !== 'shot_2' && e.event_type !== 'shot_3') continue;
+    const parentStint = stintById.get(e.stint_id);
     const ok =
       !ast.filter ||
       matchesFilter(ast.filter, {
@@ -201,21 +204,23 @@ export function evaluateQueryWithOracle(
         contextFlags: e.context_flags,
         scoreDiff: e.score_diff,
         period: e.period,
-        durationSec: 0,
-        possessions: 0,
+        durationSec: parentStint?.duration_sec ?? 0,
+        possessions: parentStint?.possessions ?? 0,
         gameDate: e.game_date,
       });
     if (!ok) continue;
 
-    if (e.actor_id === subject && inCohortA(e.offense_ids)) {
+    const matchAEvent = isOnOffSplit
+      ? e.team_id === subjectTeamId && inCohortA(e.offense_ids)
+      : e.actor_id === subject && inCohortA(e.offense_ids);
+    if (matchAEvent) {
       zoneCountsA[e.shot_zone] = (zoneCountsA[e.shot_zone] ?? 0) + 1;
       totalA++;
       if (e.shot_zone === 'rim') rimA++;
     }
-    const matchBEvent =
-      withIds.length > 0 || withoutIds.length > 0
-        ? e.actor_id === subject && inCohortB(e.offense_ids, e.team_id)
-        : e.team_id === subjectTeamId && !e.offense_ids.includes(subject);
+    const matchBEvent = isOnOffSplit
+      ? e.team_id === subjectTeamId && !e.offense_ids.includes(subject)
+      : e.actor_id === subject && inCohortB(e.offense_ids, e.team_id);
     if (matchBEvent) {
       zoneCountsB[e.shot_zone] = (zoneCountsB[e.shot_zone] ?? 0) + 1;
       totalB++;
@@ -291,7 +296,7 @@ export function evaluateChemistryPairWithOracle(
         matchesFilter(filter, {
           teamIds: s.defense_ids,
           oppIds: s.offense_ids,
-          contextFlags: s.context_flags,
+          contextFlags: s.defense_context_flags ?? s.context_flags,
           scoreDiff: -s.score_diff,
           period: s.period,
           durationSec: s.duration_sec,

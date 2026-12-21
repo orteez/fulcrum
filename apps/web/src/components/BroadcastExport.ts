@@ -56,6 +56,7 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
     })
     .join('\n');
 
+  const isOnOff = result.ast.wowy.withIds.length === 0 && result.ast.wowy.withoutIds.length === 0;
   const rows: Array<{ label: string; a: string; b: string; delta: string; pos: boolean; luck: string }> = [
     { label: 'NetRtg', a: fmtSigned(cohortA.netRtg), b: fmtSigned(cohortB.netRtg), delta: fmtSigned(deltas.netRtg), pos: deltas.netRtg >= 0, luck: `xΔ ${fmtSigned(deltas.xNetRtg)}` },
     { label: 'OffRtg', a: cohortA.offRtg.toFixed(1), b: cohortB.offRtg.toFixed(1), delta: fmtSigned(deltas.offRtg), pos: deltas.offRtg >= 0, luck: `luck ${fmtSigned(cohortA.luckOffDelta)}` },
@@ -63,7 +64,7 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
     { label: 'TS%', a: `${(cohortA.tsPct * 100).toFixed(1)}%`, b: `${(cohortB.tsPct * 100).toFixed(1)}%`, delta: `${deltas.tsPct >= 0 ? '+' : ''}${(deltas.tsPct * 100).toFixed(1)}pp`, pos: deltas.tsPct >= 0, luck: `xTS ${(cohortA.xTsPct * 100).toFixed(1)}%` },
     { label: 'eFG%', a: `${(cohortA.efgPct * 100).toFixed(1)}%`, b: `${(cohortB.efgPct * 100).toFixed(1)}%`, delta: `${deltas.efgPct >= 0 ? '+' : ''}${(deltas.efgPct * 100).toFixed(1)}pp`, pos: deltas.efgPct >= 0, luck: `xeFG ${(cohortA.xEfgPct * 100).toFixed(1)}%` },
     { label: 'Pace', a: cohortA.pace.toFixed(1), b: cohortB.pace.toFixed(1), delta: fmtSigned(deltas.pace), pos: true, luck: 'poss/48m' },
-    { label: 'Rim%', a: `${(cohortA.rimFreq * 100).toFixed(1)}%`, b: `${(cohortB.rimFreq * 100).toFixed(1)}%`, delta: `${deltas.rimFreq >= 0 ? '+' : ''}${(deltas.rimFreq * 100).toFixed(1)}pp`, pos: deltas.rimFreq >= 0, luck: 'subject' },
+    { label: 'Rim%', a: `${(cohortA.rimFreq * 100).toFixed(1)}%`, b: `${(cohortB.rimFreq * 100).toFixed(1)}%`, delta: `${deltas.rimFreq >= 0 ? '+' : ''}${(deltas.rimFreq * 100).toFixed(1)}pp`, pos: deltas.rimFreq >= 0, luck: isOnOff ? 'team' : 'subject' },
   ];
 
   const rowsSvg = rows

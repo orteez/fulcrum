@@ -12,17 +12,22 @@ export interface NlApiResponse extends NlCompileResult {
   compileTimeMs: number;
 }
 
-export async function fetchMeta(sport = 'nba'): Promise<MetaResponse> {
-  const res = await fetch(`/api/meta?sport=${encodeURIComponent(sport)}`);
+export async function fetchMeta(sport = 'nba', signal?: AbortSignal): Promise<MetaResponse> {
+  const res = await fetch(`/api/meta?sport=${encodeURIComponent(sport)}`, { signal });
   if (!res.ok) {
     throw new Error(`Failed to load metadata (${res.status})`);
   }
   return (await res.json()) as MetaResponse;
 }
 
-export async function compileNlQuery(query: string, sport = 'nba'): Promise<NlApiResponse> {
+export async function compileNlQuery(
+  query: string,
+  sport = 'nba',
+  signal?: AbortSignal,
+): Promise<NlApiResponse> {
   const res = await fetch(
     `/api/nl-to-ast?q=${encodeURIComponent(query)}&sport=${encodeURIComponent(sport)}`,
+    { signal },
   );
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -31,9 +36,9 @@ export async function compileNlQuery(query: string, sport = 'nba'): Promise<NlAp
   return (await res.json()) as NlApiResponse;
 }
 
-export async function executeQueryAst(ast: QueryAST): Promise<QueryResult> {
+export async function executeQueryAst(ast: QueryAST, signal?: AbortSignal): Promise<QueryResult> {
   const encoded = encodeAstToUrlParam(ast);
-  const res = await fetch(`/api/query?ast=${encodeURIComponent(encoded)}`);
+  const res = await fetch(`/api/query?ast=${encodeURIComponent(encoded)}`, { signal });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error ?? `Query execution failed (${res.status})`);
@@ -41,9 +46,12 @@ export async function executeQueryAst(ast: QueryAST): Promise<QueryResult> {
   return (await res.json()) as QueryResult;
 }
 
-export async function fetchChemistryGraph(ast: QueryAST): Promise<ChemistryGraphData> {
+export async function fetchChemistryGraph(
+  ast: QueryAST,
+  signal?: AbortSignal,
+): Promise<ChemistryGraphData> {
   const encoded = encodeAstToUrlParam(ast);
-  const res = await fetch(`/api/chemistry?ast=${encodeURIComponent(encoded)}`);
+  const res = await fetch(`/api/chemistry?ast=${encodeURIComponent(encoded)}`, { signal });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error ?? `Chemistry query failed (${res.status})`);
@@ -51,10 +59,14 @@ export async function fetchChemistryGraph(ast: QueryAST): Promise<ChemistryGraph
   return (await res.json()) as ChemistryGraphData;
 }
 
-export async function fetchStintRibbons(ast: QueryAST, gameId?: string): Promise<StintRibbonData> {
+export async function fetchStintRibbons(
+  ast: QueryAST,
+  gameId?: string,
+  signal?: AbortSignal,
+): Promise<StintRibbonData> {
   const encoded = encodeAstToUrlParam(ast);
   const suffix = gameId ? `&gameId=${encodeURIComponent(gameId)}` : '';
-  const res = await fetch(`/api/ribbons?ast=${encodeURIComponent(encoded)}${suffix}`);
+  const res = await fetch(`/api/ribbons?ast=${encodeURIComponent(encoded)}${suffix}`, { signal });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error ?? `Ribbons query failed (${res.status})`);

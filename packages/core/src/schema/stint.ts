@@ -33,7 +33,10 @@ export const StintSchema = z.object({
   oreb: z.number().int().nonnegative(),
   /** Score differential from the offense team's perspective at stint start (off - def). */
   score_diff: z.number().int(),
+  /** Context flags from the offense team's perspective. */
   context_flags: z.array(z.string().min(1)),
+  /** Context flags from the defense team's perspective (falls back to context_flags when omitted). */
+  defense_context_flags: z.array(z.string().min(1)).optional(),
 });
 
 export type Stint = z.infer<typeof StintSchema>;

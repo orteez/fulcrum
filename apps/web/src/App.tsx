@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addPlayerToWowy,
   decodeAstFromUrlParam,
@@ -29,6 +29,13 @@ import { exportBroadcastPng, exportBroadcastSvg } from './components/BroadcastEx
 
 type ActiveTab = 'wowy' | 'chemistry' | 'ribbons';
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
 export const App: React.FC = () => {
   const [meta, setMeta] = useState<MetaResponse | null>(null);
   const [ast, setAst] = useState<QueryAST | null>(null);
@@ -50,6 +57,17 @@ export const App: React.FC = () => {
     stintsCount?: number;
   }>({});
 
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  activeTabRef.current = activeTab;
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
   const playerNameMap = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of meta?.players ?? []) m.set(p.id, p.shortName);
@@ -67,33 +85,68 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const runTabQueries = useCallback(
-    async (nextAst: QueryAST, tab: ActiveTab, gameId?: string) => {
-      setLoading(true);
-      setError(null);
+  const clearInactiveTabData = useCallback((tab: ActiveTab) => {
+    if (tab !== 'wowy') setResult(null);
+    if (tab !== 'chemistry') setChemistry(null);
+    if (tab !== 'ribbons') setRibbons(null);
+  }, []);
+
+  const executeTabRequest = useCallback(
+    async (
+      nextAst: QueryAST,
+      tab: ActiveTab,
+      gameId: string | undefined,
+      reqId: number,
+      signal: AbortSignal,
+    ) => {
       syncAstToUrl(nextAst);
-      try {
-        if (tab === 'wowy') {
-          const res = await executeQueryAst(nextAst);
-          setResult(res);
-          setTelemetry((prev) => ({ ...prev, queryTimeMs: res.queryTimeMs }));
-        } else if (tab === 'chemistry') {
-          const chem = await fetchChemistryGraph(nextAst);
-          setChemistry(chem);
-          setTelemetry((prev) => ({ ...prev, queryTimeMs: chem.queryTimeMs }));
-        } else {
-          const rib = await fetchStintRibbons(nextAst, gameId);
-          setRibbons(rib);
-          setSelectedGameId(rib.selectedGameId ?? undefined);
-          setTelemetry((prev) => ({ ...prev, queryTimeMs: rib.queryTimeMs }));
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Query failed');
-      } finally {
-        setLoading(false);
+      if (tab === 'wowy') {
+        const res = await executeQueryAst(nextAst, signal);
+        if (requestSeqRef.current !== reqId || signal.aborted) return;
+        setResult(res);
+        setTelemetry((prev) => ({ ...prev, queryTimeMs: res.queryTimeMs }));
+      } else if (tab === 'chemistry') {
+        const chem = await fetchChemistryGraph(nextAst, signal);
+        if (requestSeqRef.current !== reqId || signal.aborted) return;
+        setChemistry(chem);
+        setTelemetry((prev) => ({ ...prev, queryTimeMs: chem.queryTimeMs }));
+      } else {
+        const rib = await fetchStintRibbons(nextAst, gameId, signal);
+        if (requestSeqRef.current !== reqId || signal.aborted) return;
+        setRibbons(rib);
+        setSelectedGameId(rib.selectedGameId ?? undefined);
+        setTelemetry((prev) => ({ ...prev, queryTimeMs: rib.queryTimeMs }));
       }
     },
     [syncAstToUrl],
+  );
+
+  const runTabQueries = useCallback(
+    async (nextAst: QueryAST, tab: ActiveTab, gameId?: string, clearInactiveTabs = false) => {
+      const reqId = ++requestSeqRef.current;
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      if (clearInactiveTabs) {
+        clearInactiveTabData(tab);
+      }
+
+      setLoading(true);
+      setError(null);
+      try {
+        await executeTabRequest(nextAst, tab, gameId, reqId, controller.signal);
+      } catch (err) {
+        if (requestSeqRef.current === reqId && !isAbortError(err)) {
+          setError(err instanceof Error ? err.message : 'Query failed');
+        }
+      } finally {
+        if (requestSeqRef.current === reqId) {
+          setLoading(false);
+        }
+      }
+    },
+    [clearInactiveTabData, executeTabRequest],
   );
 
   // Initial load: fetch metadata, hydrate AST from URL (?ast=...) or flagship preset
@@ -124,10 +177,20 @@ export const App: React.FC = () => {
 
   const handleAstChange = useCallback(
     (next: QueryAST) => {
+      const subjectChanged = next.subjectPlayerId !== ast?.subjectPlayerId;
+      const nextGameId = subjectChanged ? undefined : selectedGameId;
+      if (subjectChanged) {
+        setSelectedGameId(undefined);
+      }
       setAst(next);
-      void runTabQueries(next, activeTab, activeTab === 'ribbons' ? selectedGameId : undefined);
+      void runTabQueries(
+        next,
+        activeTab,
+        activeTab === 'ribbons' ? nextGameId : undefined,
+        true,
+      );
     },
-    [activeTab, runTabQueries, selectedGameId],
+    [activeTab, ast?.subjectPlayerId, runTabQueries, selectedGameId],
   );
 
   const handleSwitchTab = useCallback(
@@ -168,11 +231,24 @@ export const App: React.FC = () => {
 
   const handleSubmitNl = useCallback(
     async (query: string) => {
+      const reqId = ++requestSeqRef.current;
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       setLoading(true);
       setError(null);
       setNlText(query);
       try {
-        const compiled = await compileNlQuery(query, 'nba');
+        const compiled = await compileNlQuery(query, 'nba', controller.signal);
+        if (requestSeqRef.current !== reqId || controller.signal.aborted) return;
+
+        const currentTab = activeTabRef.current;
+        const subjectChanged = compiled.ast.subjectPlayerId !== ast?.subjectPlayerId;
+        if (subjectChanged) {
+          setSelectedGameId(undefined);
+        }
+        clearInactiveTabData(currentTab);
         setTelemetry((prev) => ({
           ...prev,
           mode: compiled.mode,
@@ -180,18 +256,30 @@ export const App: React.FC = () => {
           compileTimeMs: compiled.compileTimeMs,
         }));
         setAst(compiled.ast);
-        await runTabQueries(compiled.ast, activeTab);
+        await executeTabRequest(
+          compiled.ast,
+          currentTab,
+          undefined,
+          reqId,
+          controller.signal,
+        );
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'NL compilation failed');
-        setLoading(false);
+        if (requestSeqRef.current === reqId && !isAbortError(err)) {
+          setError(err instanceof Error ? err.message : 'NL compilation failed');
+        }
+      } finally {
+        if (requestSeqRef.current === reqId) {
+          setLoading(false);
+        }
       }
     },
-    [activeTab, runTabQueries],
+    [ast?.subjectPlayerId, clearInactiveTabData, executeTabRequest],
   );
 
   const handleSelectPreset = useCallback(
     (preset: PresetQuery) => {
       setNlText(preset.nlQuery);
+      setSelectedGameId(undefined);
       setTelemetry((prev) => ({
         ...prev,
         mode: 'preset',
@@ -199,7 +287,7 @@ export const App: React.FC = () => {
         compileTimeMs: 0,
       }));
       setAst(preset.ast);
-      void runTabQueries(preset.ast, activeTab);
+      void runTabQueries(preset.ast, activeTab, undefined, true);
     },
     [activeTab, runTabQueries],
   );
@@ -363,11 +451,11 @@ export const App: React.FC = () => {
               ast={ast}
               onToggleTeammate={handleToggleChemistryTeammate}
             />
-          ) : (
+          ) : !error ? (
             <div className="panel" style={{ color: 'var(--text-secondary)' }}>
               Computing roster chemistry graph…
             </div>
-          )}
+          ) : null}
         </main>
       )}
 
@@ -379,11 +467,11 @@ export const App: React.FC = () => {
               onSelectGame={handleSelectGame}
               playerNameMap={playerNameMap}
             />
-          ) : (
+          ) : !error ? (
             <div className="panel" style={{ color: 'var(--text-secondary)' }}>
               Loading game stint ribbons and continuity bands…
             </div>
-          )}
+          ) : null}
         </main>
       )}
     </div>

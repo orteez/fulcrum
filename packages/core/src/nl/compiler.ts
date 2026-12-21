@@ -21,7 +21,7 @@ function normalizeText(s: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9\s\-+./]/g, ' ')
+    .replace(/[^a-z0-9\s\-+./,&]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -96,8 +96,8 @@ function classifyClausePolarity(prefix: string): 'with' | 'without' | 'neutral' 
   const cues: Array<{ idx: number; polarity: 'with' | 'without' }> = [];
 
   const checkPatterns: Array<{ re: RegExp; polarity: 'with' | 'without' }> = [
-    { re: /\b(?:without|w\/o|minus|no|excluding|exclude|absent|off)\b/g, polarity: 'without' },
-    { re: /\b(?:with|w\/|alongside|plus|next to|beside|on court with)\b/g, polarity: 'with' },
+    { re: /(?<![a-z0-9])(?:without|w\/o|minus|no|excluding|exclude|absent|off)(?![a-z0-9])/g, polarity: 'without' },
+    { re: /(?<![a-z0-9])(?:with|w\/|alongside|plus|next to|beside|on court with)(?![a-z0-9])/g, polarity: 'with' },
   ];
 
   for (const { re, polarity } of checkPatterns) {
@@ -182,7 +182,7 @@ export function compileNaturalLanguageToAst(
       const effectivePolarity: 'with' | 'without' =
         explicitPolarity !== 'neutral'
           ? explicitPolarity
-          : /\b(?:and|&|,)\b/.test(between) || between.includes(',')
+          : /\band\b/.test(between) || between.includes('&') || between.includes(',')
             ? lastPolarity
             : 'with';
 
@@ -376,8 +376,8 @@ export async function compileNaturalLanguageWithLlm(
   plugin: SportPlugin,
   config: LlmCompilerConfig,
 ): Promise<NlCompileResult> {
-  const baseUrl = (config.baseUrl ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const model = config.model ?? 'gpt-4o-mini';
+  const baseUrl = (config.baseUrl?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const model = config.model?.trim() || 'gpt-4o-mini';
   const rosterSummary = players.map((p) => `${p.id}: ${p.name} (${p.teamId})`).join('\n');
   const flagSummary = plugin.contextFlags.map((f) => `${f.id}: ${f.description}`).join('\n');
 
