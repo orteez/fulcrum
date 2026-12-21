@@ -64,9 +64,10 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 - **OLAP Latency**: 50 diverse WOWY + context queries — gate: `p95 < 100ms`
 - **Oracle Accuracy Audit**: 14 complex queries comparing DuckDB SQL vs brute-force TypeScript oracle (including defensive `vs_top10_def`, `duration_sec`, and `rimFreq`) — gate: `100%` exact parity
 - **NL → AST Compiler & URL Codec**: 26 golden queries — gate: `>= 95%` exact match, `100%` Zod valid & lossless codec round-trip
-- **API End-to-End Audit**: Fastify route tests — gate: `100%` pass & `< 100ms`
+- **API End-to-End Audit**: Fastify route tests (incl. 400/500 split and request ids) — gate: `100%` pass & `< 100ms`
 - **ADR Governance Audit**: Validates sequential ADRs, metadata, sections, and `INDEX.md` parity — gate: `100%`
 - **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency & pair oracle parity — gate: `< 100ms` & exact match
+- **Query Result Cache**: warm vs cold latency over the 50 benchmark queries — gate: warm `p95 < 10ms`, `< cold p50 / 5`, and `100%` exact cache hits
 
 ## CI
 
