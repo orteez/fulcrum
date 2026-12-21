@@ -348,7 +348,10 @@ describe('@fulcrum/api', () => {
         logLevel: undefined,
         corsOrigins: undefined,
         rateLimitPerMin: undefined,
+        nlRateLimitPerMin: undefined,
         bodyLimitBytes: undefined,
+        trustProxy: false,
+        exposeSqlPreview: undefined,
       });
       expect(readEdgeEnv({ RATE_LIMIT_PER_MIN: ' 120 ' }).rateLimitPerMin).toBe(120);
       expect(() => readEdgeEnv({ RATE_LIMIT_PER_MIN: 'lots' })).toThrow(/RATE_LIMIT_PER_MIN/);

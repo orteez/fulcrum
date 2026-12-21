@@ -21,7 +21,7 @@ function normalizeText(s: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9\s\-+./,&]/g, ' ')
+    .replace(/[^a-z0-9\s\-+./,&<>=]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -256,7 +256,7 @@ export function compileNaturalLanguageToAst(
   // Min possessions
   let minPossessions = 100;
   const possMatch =
-    norm.match(/\b(?:min(?:imum)?|at least|>=?)\s*(\d{2,4})\s*(?:poss(?:essions?)?)?\b/) ??
+    norm.match(/(?<![a-z0-9])(?:min(?:imum)?|at least|>=?)\s*(\d{2,4})\s*(?:poss(?:essions?)?)?(?![a-z0-9])/) ??
     norm.match(/\b(\d{2,4})\+?\s*poss(?:essions?)?\b/);
   if (possMatch && possMatch[1]) {
     const parsed = Number(possMatch[1]);
@@ -402,6 +402,7 @@ export async function compileNaturalLanguageWithLlm(
         model,
         temperature: 0,
         response_format: { type: 'json_object' },
+        max_tokens: 1024,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: input },
@@ -412,7 +413,7 @@ export async function compileNaturalLanguageWithLlm(
     if (!res.ok) {
       throw new Error(`LLM HTTP ${res.status}`);
     }
-    const payload = (await res.json()) as {
+    const payload = JSON.parse(await readCappedText(res, LLM_MAX_RESPONSE_BYTES)) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const content = payload.choices?.[0]?.message?.content;
@@ -431,10 +432,34 @@ export async function compileNaturalLanguageWithLlm(
   } catch (err) {
     const fallback = compileNaturalLanguageToAst(input, players, plugin);
     fallback.warnings.push(
-      `LLM compiler unavailable (${err instanceof Error ? err.message : 'error'}); used deterministic compiler.`,
+      `LLM compiler unavailable (${err instanceof Error && err.name === 'ZodError' ? 'LLM returned an invalid QueryAST' : err instanceof Error ? err.message.slice(0, 200) : 'error'}); used deterministic compiler.`,
     );
     return fallback;
   } finally {
     clearTimeout(timer);
   }
+}
+
+const LLM_MAX_RESPONSE_BYTES = 256 * 1024;
+
+/** Reads a fetch body incrementally and aborts once it exceeds `maxBytes` (ADR-0018). */
+async function readCappedText(res: Response, maxBytes: number): Promise<string> {
+  const declared = Number(res.headers.get('content-length') ?? 0);
+  if (declared > maxBytes) throw new Error('LLM response too large');
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error('LLM response too large');
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
 }

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Docker smoke test: build the image, run it, and probe /api/health, / and POST /api/query.
+# Docker smoke test: build the image, run it with the HARDENED production settings (read-only root,
+# tmpfs /tmp, all capabilities dropped, no-new-privileges, memory/pids limits, named data volume),
+# prove SIGTERM during the first-boot seed leaves a recoverable (empty) data dir, then probe
+# /api/health, / and POST /api/query.
 #
 # Usage: scripts/docker-smoke.sh
 # Env:
@@ -14,6 +17,18 @@ HOST_PORT="${HOST_PORT:-0}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-180}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 CONTAINER="fulcrum-smoke-$$"
+VOLUME="fulcrum-smoke-data-$$"
+SEED_KILL_TEST="${SEED_KILL_TEST:-1}"
+# Mirrors docker-compose.yml so the smoke test exercises what production runs.
+HARDENING=(
+  --read-only
+  --tmpfs /tmp:rw,nosuid,size=512m
+  --cap-drop ALL
+  --security-opt no-new-privileges
+  --memory 2g
+  --pids-limit 256
+  -v "${VOLUME}:/app/data"
+)
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -24,6 +39,7 @@ cleanup() {
     docker logs "$CONTAINER" >&2 2>&1 || true
   fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true
   exit "$status"
 }
 trap cleanup EXIT
@@ -43,8 +59,32 @@ if [ "$SKIP_BUILD" != "1" ]; then
   docker build -t "$IMAGE_TAG" "$repo_root"
 fi
 
-echo "==> Starting container $CONTAINER"
-docker run -d --name "$CONTAINER" -p "127.0.0.1:${HOST_PORT}:3001" "$IMAGE_TAG" >/dev/null
+data_listing() {
+  # Lists the data volume (including dot-files) via a throwaway container of the same image.
+  docker run --rm --entrypoint ls "${HARDENING[@]}" "$IMAGE_TAG" -A /app/data
+}
+
+if [ "$SEED_KILL_TEST" = "1" ]; then
+  echo "==> SIGTERM-during-seed recovery: starting a fresh container on an empty volume"
+  docker run -d --name "$CONTAINER" "${HARDENING[@]}" "$IMAGE_TAG" >/dev/null
+  seed_deadline=$((SECONDS + 60))
+  until docker exec "$CONTAINER" ls -A /app/data 2>/dev/null | grep -q '^\.seed-'; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo false)" = "true" ] \
+      || fail "container exited before the seed temp dir appeared"
+    [ "$SECONDS" -lt "$seed_deadline" ] || fail "seed temp dir never appeared"
+    sleep 0.2
+  done
+  docker kill --signal TERM "$CONTAINER" >/dev/null
+  exit_code="$(timeout 60 docker wait "$CONTAINER")" || fail "container did not stop after SIGTERM within 60s"
+  [ "$exit_code" = "0" ] || fail "container exit code after SIGTERM mid-seed was $exit_code (expected clean 0)"
+  leftover="$(data_listing)"
+  [ -z "$leftover" ] || fail "SIGTERM mid-seed left debris in /app/data: $leftover"
+  docker rm -f "$CONTAINER" >/dev/null
+  echo "OK: SIGTERM mid-seed -> clean exit 0, data dir empty (no torn Parquet, no lock, no temp dir)"
+fi
+
+echo "==> Starting container $CONTAINER (hardened: read-only root, tmpfs /tmp, cap-drop ALL)"
+docker run -d --name "$CONTAINER" "${HARDENING[@]}" -p "127.0.0.1:${HOST_PORT}:3001" "$IMAGE_TAG" >/dev/null
 
 mapped="$(docker port "$CONTAINER" 3001/tcp | head -n1)"
 port="${mapped##*:}"
@@ -62,6 +102,23 @@ until [ "$(http_code "$base/api/health")" = "200" ]; do
   sleep 2
 done
 echo "OK: GET /api/health -> 200"
+
+health_json="$(curl -s --max-time 10 "$base/api/health")"
+echo "$health_json" | grep -q '"source":"synthetic"' || fail "health lacks dataset.source=synthetic: $health_json"
+echo "$health_json" | grep -q '"duckdb":"ok"' || fail "health does not report duckdb ok: $health_json"
+echo "OK: /api/health reports dataset.source=synthetic and DuckDB liveness"
+
+# Restart on the SAME volume: the manifest-validated dataset is reused (no reseed, fast boot).
+docker restart "$CONTAINER" >/dev/null
+# A random published port changes across restarts; re-resolve it.
+mapped="$(docker port "$CONTAINER" 3001/tcp | head -n1)"
+base="http://127.0.0.1:${mapped##*:}"
+restart_deadline=$((SECONDS + 60))
+until [ "$(http_code "$base/api/health")" = "200" ]; do
+  [ "$SECONDS" -lt "$restart_deadline" ] || fail "restart on existing volume did not become healthy"
+  sleep 1
+done
+echo "OK: restart on existing volume -> healthy (manifest reused)"
 
 code="$(http_code "$base/")"
 [ "$code" = "200" ] || fail "GET / returned $code (expected 200)"

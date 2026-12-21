@@ -1,0 +1,11 @@
+# Default reviewers for everything; tighten per-path as the team grows.
+*                          @orteez
+# Supply-chain and deployment surface: always reviewed.
+/.github/                  @orteez
+/Dockerfile                @orteez
+/docker-compose.yml        @orteez
+/scripts/                  @orteez
+# Data-integrity and resource-governance code (ADR-0017/0018).
+/packages/engine/src/      @orteez
+/packages/api/src/         @orteez
+/docs/adr/                 @orteez

@@ -600,7 +600,7 @@ describe('@fulcrum/engine', () => {
         const a = await off.executeQuery(ast);
         const b = await off.executeQuery(ast);
         expect(spy).toHaveBeenCalledTimes(8); // both executions hit DuckDB
-        expect(off.cacheStats()).toEqual({ hits: 0, misses: 0, size: 0, maxSize: 0 });
+        expect(off.cacheStats()).toMatchObject({ hits: 0, misses: 0, size: 0, maxSize: 0, bytes: 0 });
         expect(stripTiming(a)).toEqual(stripTiming(b));
         expect(stripTiming(a)).toEqual(stripTiming(await runner.executeQuery(ast)));
       });

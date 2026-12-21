@@ -18,24 +18,32 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # pnpm version is read from the `packageManager` field in package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
 
+      # Supply-chain signal, not a gate: `pnpm audit` cannot distinguish advisories that have a fix from
+      # those that do not, and failing every build on an unfixable transitive advisory just trains people
+      # to ignore CI. It still prints high/critical production findings in the log; Dependabot raises the
+      # fixable ones as PRs (.github/dependabot.yml). Drop `continue-on-error` to make it blocking.
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level high
+        continue-on-error: true
+
       # build + typecheck + lint + test + eval (includes the ADR governance gate)
       - run: pnpm check
 
       - name: Upload eval report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: eval-report
           path: eval-report.json
@@ -46,7 +54,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Build image, run container, probe endpoints
+      # Runs the container with the hardened production flags (read-only root, cap-drop ALL, ...) and
+      # proves SIGTERM during the first-boot seed leaves a recoverable data dir (ADR-0017).
+      - name: Build image, run hardened container, probe endpoints
         run: scripts/docker-smoke.sh

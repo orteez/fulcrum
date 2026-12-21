@@ -4,6 +4,8 @@
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 
+> **Superseded in part by ADR-0018:** the rate limiter now keys on the matched route (not the raw URL), carries CORS headers on 429, is size-bounded, has a stricter `/api/nl-to-ast` bucket and `TRUST_PROXY`; Zod issues are flattened to <= 10 `{path,message}`; timeouts map to `504`, a full queue to `503` + `Retry-After`.
+
 ## Context
 
 ADR-0012 left three documented trade-offs in the stateless Fastify API: every execution error was mapped to `400` (hiding genuine server faults and leaving them unlogged), CORS was unconditionally open (`origin: true`), and there was no body-size cap or rate limiting. Before the API is exposed beyond a trusted reverse proxy, clients must be able to tell "your request is wrong" from "our engine failed", operators must see the real failure, and the process must resist trivially oversized or abusive traffic without adding dependencies.

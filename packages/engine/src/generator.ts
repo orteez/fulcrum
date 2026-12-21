@@ -1,8 +1,22 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { NBAPlugin, type SportEvent, type Stint } from '@fulcrum/core';
 import { NBA_PLAYERS, NBA_TEAMS, PLAYER_MAP, type PlayerSimProfile } from './roster-data.js';
+import {
+  DATASET_FILES,
+  DATASET_SCHEMA_VERSION,
+  GENERATOR_VERSION,
+  MANIFEST_FILE,
+  SeedAbortedError,
+  clearSeedInProgress,
+  fsyncFile,
+  markSeedInProgress,
+  sha256File,
+  writeManifest,
+  type DatasetManifest,
+} from './dataset.js';
 
 /** Deterministic Mulberry32 PRNG */
 function createRng(seed: number): () => number {
@@ -204,9 +218,17 @@ export interface GeneratedDataset {
   events: SportEvent[];
 }
 
+const DEFAULT_GAMES = 168;
+const DEFAULT_SEED = 20260421;
+
 export interface GenerateOptions {
   games?: number;
   seed?: number;
+}
+
+export interface WriteParquetOptions extends GenerateOptions {
+  /** Cancels the seed between phases; temp files are removed and `SeedAbortedError` is thrown. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -214,8 +236,8 @@ export interface GenerateOptions {
  * suitable for sub-100ms DuckDB WOWY queries, Delta Courts, and Luck Halos.
  */
 export function generateNbaDataset(options: GenerateOptions = {}): GeneratedDataset {
-  const totalGames = options.games ?? 168;
-  const rng = createRng(options.seed ?? 20260421);
+  const totalGames = options.games ?? DEFAULT_GAMES;
+  const rng = createRng(options.seed ?? DEFAULT_SEED);
 
   const rosterByTeam = new Map<string, PlayerSimProfile[]>();
   for (const team of NBA_TEAMS) {
@@ -520,17 +542,31 @@ export interface WriteParquetResult {
   playersCount: number;
   teamsCount: number;
   files: Record<string, number>;
+  manifest: DatasetManifest;
 }
 
 /**
  * Generates synthetic NBA data and persists it as native Parquet files via DuckDB.
+ *
+ * Crash-safe (ADR-0017): every file is first written into a private `.seed-<pid>-*` temp dir inside
+ * `dataDir`, then renamed into place, and `MANIFEST.json` (sizes + sha256) is written LAST. A kill at
+ * any point leaves either the previous valid dataset or no manifest, never a torn `events.parquet`
+ * that looks valid.
  */
 export async function writeDatasetToParquet(
   dataDir: string,
-  options: GenerateOptions = {},
+  options: WriteParquetOptions = {},
 ): Promise<WriteParquetResult> {
+  const { signal } = options;
+  const checkAbort = () => {
+    if (signal?.aborted) throw new SeedAbortedError();
+  };
   fs.mkdirSync(dataDir, { recursive: true });
+  checkAbort();
+  const tmpDir = path.join(dataDir, `.seed-${process.pid}-${randomBytes(4).toString('hex')}`);
+  fs.mkdirSync(tmpDir);
   const { stints, events } = generateNbaDataset(options);
+  checkAbort();
 
   const instance = await DuckDBInstance.create(':memory:');
   const conn = await instance.connect();
@@ -579,6 +615,7 @@ export async function writeDatasetToParquet(
 
     const BATCH = 500;
     for (let i = 0; i < stints.length; i += BATCH) {
+      checkAbort();
       const slice = stints.slice(i, i + BATCH);
       const rows = slice
         .map(
@@ -590,6 +627,7 @@ export async function writeDatasetToParquet(
     }
 
     for (let i = 0; i < events.length; i += BATCH) {
+      checkAbort();
       const slice = events.slice(i, i + BATCH);
       const rows = slice
         .map(
@@ -600,19 +638,45 @@ export async function writeDatasetToParquet(
       await conn.run(`INSERT INTO events VALUES ${rows}`);
     }
 
-    const targets: Array<[string, string]> = [
-      ['teams', path.join(dataDir, 'teams.parquet')],
-      ['players', path.join(dataDir, 'players.parquet')],
-      ['stints', path.join(dataDir, 'stints.parquet')],
-      ['events', path.join(dataDir, 'events.parquet')],
-    ];
-
     const files: Record<string, number> = {};
-    for (const [table, filePath] of targets) {
-      const escaped = sqlEscape(filePath);
-      await conn.run(`COPY ${table} TO '${escaped}' (FORMAT PARQUET, COMPRESSION ZSTD)`);
-      files[path.basename(filePath)] = fs.statSync(filePath).size;
+    const hashes: Record<string, { bytes: number; sha256: string }> = {};
+    for (const name of DATASET_FILES) {
+      checkAbort();
+      const table = name.replace('.parquet', '');
+      const tmpFile = path.join(tmpDir, name);
+      await conn.run(`COPY ${table} TO '${sqlEscape(tmpFile)}' (FORMAT PARQUET, COMPRESSION ZSTD)`);
+      fsyncFile(tmpFile);
+      const bytes = fs.statSync(tmpFile).size;
+      files[name] = bytes;
+      hashes[name] = { bytes, sha256: sha256File(tmpFile) };
     }
+    checkAbort();
+
+    const manifest: DatasetManifest = {
+      schemaVersion: DATASET_SCHEMA_VERSION,
+      generatorVersion: GENERATOR_VERSION,
+      source: 'synthetic',
+      seed: options.seed ?? DEFAULT_SEED,
+      games: options.games ?? DEFAULT_GAMES,
+      createdAt: new Date().toISOString(),
+      counts: {
+        teams: NBA_TEAMS.length,
+        players: NBA_PLAYERS.length,
+        stints: stints.length,
+        events: events.length,
+      },
+      files: hashes,
+    };
+
+    // Commit phase (synchronous: no await, so no abort point can interleave and tear it).
+    // Marker first so a crash in here is recognisable as "our own interrupted seed" and auto-recovered.
+    markSeedInProgress(dataDir);
+    fs.rmSync(path.join(dataDir, MANIFEST_FILE), { force: true });
+    for (const name of DATASET_FILES) {
+      fs.renameSync(path.join(tmpDir, name), path.join(dataDir, name));
+    }
+    writeManifest(dataDir, manifest);
+    clearSeedInProgress(dataDir);
 
     return {
       dataDir,
@@ -621,15 +685,11 @@ export async function writeDatasetToParquet(
       playersCount: NBA_PLAYERS.length,
       teamsCount: NBA_TEAMS.length,
       files,
+      manifest,
     };
   } finally {
     conn.closeSync();
     instance.closeSync();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-}
-
-export function hasParquetDataset(dataDir: string): boolean {
-  return ['teams.parquet', 'players.parquet', 'stints.parquet', 'events.parquet'].every((f) =>
-    fs.existsSync(path.join(dataDir, f)),
-  );
 }

@@ -9,3 +9,6 @@ eval-report.json
 *.log
 .DS_Store
 coverage/
+data/MANIFEST.json
+data/.seed*
+data/.duckdb-tmp/

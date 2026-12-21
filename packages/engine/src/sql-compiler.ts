@@ -44,7 +44,8 @@ export function compileFilterNodeToSql(
 
   switch (node.type) {
     case 'group': {
-      if (node.children.length === 0) return 'TRUE';
+      // Identity elements: AND over nothing is TRUE, OR over nothing is FALSE (ADR-0017/0018).
+      if (node.children.length === 0) return node.op === 'OR' ? 'FALSE' : 'TRUE';
       const compiled = node.children.map((c) => compileFilterNodeToSql(c, perspective, alias));
       return `(${compiled.join(` ${node.op} `)})`;
     }
