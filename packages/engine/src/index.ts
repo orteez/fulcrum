@@ -6,6 +6,7 @@ export * from './reference-oracle.js';
 export * from './random-ast.js';
 export * from './result-cache.js';
 export * from './dataset.js';
+export * from './dataset-validate.js';
 export * from './bootstrap.js';
 export * from './governor.js';
 export * from './errors.js';
