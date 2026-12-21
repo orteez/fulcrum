@@ -23,7 +23,7 @@
     "eval:scale": "pnpm --filter @fulcrum/eval eval:scale"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "eslint": "^9.19.0",
     "prettier": "^3.4.2",
     "tsx": "^4.19.2",
