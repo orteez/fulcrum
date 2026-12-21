@@ -35,9 +35,9 @@ Serve a small, stateless HTTP API from `packages/api/src/app.ts` (`buildApp`) us
 - Input that fails validation never reaches the SQL compiler.
 
 ### Trade-offs
-- CORS is open (`origin: true`), which is fine for a read-only analytics API on public synthetic data but must be tightened before serving private or licensed data.
-- Mapping execution errors to `400` hides genuine server faults behind client-error codes; structured logging should distinguish them if the API is exposed publicly.
-- No authentication or rate limiting; these belong in a reverse proxy for now.
+- CORS is open (`origin: true`), which is fine for a read-only analytics API on public synthetic data but must be tightened before serving private or licensed data. (addressed in ADR-0015)
+- Mapping execution errors to `400` hides genuine server faults behind client-error codes; structured logging should distinguish them if the API is exposed publicly. (addressed in ADR-0015)
+- No authentication or rate limiting; these belong in a reverse proxy for now. (addressed in ADR-0015)
 
 ## Measurables & Verification
 

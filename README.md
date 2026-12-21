@@ -38,6 +38,17 @@ By default, Fulcrum runs its fast deterministic NL → AST compiler with zero ex
 LLM_API_KEY=... LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini docker compose up --build
 ```
 
+### API Hardening (optional environment variables)
+
+See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are optional; blank values are treated as unset.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `LOG_LEVEL` | `info` (`silent` under test) | Fastify/pino log level; unexpected `500`s are always logged with full detail |
+| `CORS_ORIGINS` | unset (permissive, reflects any origin) | Comma-separated exact-origin allowlist |
+| `RATE_LIMIT_PER_MIN` | `0` (disabled) | Per-IP fixed-window limit on `/api/*` (not `/api/health`); `429` + `Retry-After` |
+| `BODY_LIMIT_BYTES` | `262144` | Max POST body; larger returns `413` |
+
 ## Local Development & Verification
 
 ```bash

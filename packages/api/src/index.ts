@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { createServer } from './app.js';
+import { readEdgeEnv } from './config.js';
 
 async function start() {
   const port = Number(process.env['PORT'] ?? 3001);
@@ -15,6 +16,7 @@ async function start() {
     llmApiKey: process.env['LLM_API_KEY']?.trim() || undefined,
     llmBaseUrl: process.env['LLM_BASE_URL']?.trim() || undefined,
     llmModel: process.env['LLM_MODEL']?.trim() || undefined,
+    ...readEdgeEnv(process.env),
   });
 
   const shutdown = async (signal: string) => {
