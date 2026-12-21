@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChemistryGraphData, PresetQuery, QueryAST, QueryResult, StintRibbonData } from '@fulcrum/core';
-import type { NlApiResponse } from '../api/client';
+import { ApiError, type NlApiResponse } from '../api/client';
 import { makeAst, makeChemistryData, makeMeta, makeQueryResult, makeRibbonData } from '../test/fixtures';
 import { selectCanRedo, selectCanUndo } from './query-session';
 import { createSessionController, type SessionApi } from './session-controller';
@@ -366,5 +366,125 @@ describe('createSessionController: subscription', () => {
     const calls = listener.mock.calls.length;
     c.changeAst(withMurray);
     expect(listener.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('createSessionController: NL and tab queries do not abort each other (finding 1)', () => {
+  it('a non-committing parse leaves the in-flight tab query running so the tab is not stuck on its placeholder', async () => {
+    const tabQuery = deferred<QueryResult>();
+    const { api, calls } = makeApi({
+      compileNlQuery: vi.fn(async () => nlResult(null, { needs: 'ambiguous_player' })),
+    });
+    const c = createSessionController({ api, getSearch: () => '' });
+    (api.executeQueryAst as ReturnType<typeof vi.fn>).mockImplementationOnce((ast: QueryAST, signal: AbortSignal) => {
+      calls.query.push({ ast, signal });
+      return tabQuery.promise;
+    });
+    c.loadMeta();
+    await flush();
+    expect(c.getState().loading).toBe(true);
+    expect(c.getState().results.wowy).toBeNull();
+
+    await c.submitNl('murray');
+    await flush();
+    expect(c.getState().parse?.result.needs).toBe('ambiguous_player');
+    expect(calls.query[0]?.signal.aborted).toBe(false);
+    expect(c.getState().loading).toBe(true); // tab query still pending, NL settled independently
+    expect(c.getState().nlPending).toBe(false);
+
+    tabQuery.resolve(makeQueryResult());
+    await flush();
+    expect(c.getState().results.wowy).not.toBeNull();
+    expect(c.getState().loading).toBe(false);
+  });
+
+  it('switching tabs while an NL compile is in flight does not discard the compile', async () => {
+    const compile = deferred<NlApiResponse>();
+    const { api, calls } = makeApi();
+    const c = await boot(api);
+    (api.compileNlQuery as ReturnType<typeof vi.fn>).mockImplementationOnce((query: string, _s: string, signal: AbortSignal) => {
+      calls.nl.push({ query, signal });
+      return compile.promise;
+    });
+    const pending = c.submitNl('denver w/o murray');
+    c.switchTab('chemistry');
+    await flush();
+    expect(calls.nl[0]?.signal.aborted).toBe(false);
+    expect(c.getState().nlPending).toBe(true);
+
+    compile.resolve(nlResult(withoutMurray));
+    await pending;
+    await flush();
+    const s = c.getState();
+    expect(s.ast).toEqual(withoutMurray);
+    expect(s.parse?.query).toBe('denver w/o murray');
+    // The committed AST was re-queried on the tab the user is now looking at.
+    expect(calls.chemistry.at(-1)?.ast).toEqual(withoutMurray);
+    expect(s.results.chemistry).not.toBeNull();
+    expect(s.nlPending).toBe(false);
+  });
+
+  it('a chip edit supersedes an NL compile still in flight so it cannot overwrite the edit', async () => {
+    const compile = deferred<NlApiResponse>();
+    const { api, calls } = makeApi();
+    const c = await boot(api);
+    (api.compileNlQuery as ReturnType<typeof vi.fn>).mockImplementationOnce(() => compile.promise);
+    const pending = c.submitNl('slow');
+    c.changeAst(withoutMurray);
+    compile.resolve(nlResult(withMurray));
+    await pending;
+    await flush();
+    expect(c.getState().ast).toEqual(withoutMurray);
+    expect(c.getState().nlPending).toBe(false);
+    expect(calls.query.at(-1)?.ast).toEqual(withoutMurray);
+  });
+
+  it('dispose aborts both the tab query and the NL compile', async () => {
+    const { api, calls } = makeApi({ compileNlQuery: vi.fn(() => new Promise<NlApiResponse>(() => {})) });
+    const tabQuery = deferred<QueryResult>();
+    const c = createSessionController({ api, getSearch: () => '' });
+    (api.executeQueryAst as ReturnType<typeof vi.fn>).mockImplementationOnce((ast: QueryAST, signal: AbortSignal) => {
+      calls.query.push({ ast, signal });
+      return tabQuery.promise;
+    });
+    c.loadMeta();
+    await flush();
+    void c.submitNl('x');
+    c.dispose();
+    expect(calls.query[0]?.signal.aborted).toBe(true);
+  });
+});
+
+describe('createSessionController: failure clears stale results (finding 7)', () => {
+  it('a failed re-query empties the tab slot instead of leaving the old result under the new chips', async () => {
+    const { api } = makeApi();
+    const c = await boot(api);
+    expect(c.getState().results.wowy).not.toBeNull();
+    (api.executeQueryAst as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('504 timeout'));
+    c.changeAst(withoutMurray);
+    await flush();
+    expect(c.getState().error).toBe('504 timeout');
+    expect(c.getState().results.wowy).toBeNull();
+  });
+});
+
+describe('createSessionController: request ids on failures', () => {
+  it('carries the API x-request-id of a failed query and NL compile into state, and clears it on the next run', async () => {
+    const { api } = makeApi();
+    const c = await boot(api);
+    (api.executeQueryAst as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new ApiError('boom (500)', 500, null, 'req-77'));
+    c.changeAst(withoutMurray);
+    await flush();
+    expect(c.getState()).toMatchObject({ error: 'boom (500)', errorRequestId: 'req-77' });
+    c.changeAst(withMurray);
+    expect(c.getState().errorRequestId).toBeNull();
+    await flush();
+
+    (api.compileNlQuery as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new ApiError('LLM down (502)', 502, null, 'req-78'));
+    await c.submitNl('x');
+    expect(c.getState()).toMatchObject({ error: 'LLM down (502)', errorRequestId: 'req-78' });
+    (api.compileNlQuery as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('plain'));
+    await c.submitNl('y');
+    expect(c.getState().errorRequestId).toBeNull();
   });
 });

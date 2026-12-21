@@ -4,6 +4,8 @@
 - **Date:** 2026-12-21
 - **Deciders:** Fulcrum Engineering
 
+> **Amendment (2026-12-21, web review fixes):** The controller owns two guards: `guard` for tab queries and `nlGuard` for NL compiles (see the ADR-0020 amendment), and `dispose()` aborts both. `SessionState` adds `nlPending` and `errorRequestId` (the API `x-request-id`, shown in the error banner); `query/failed` carries the failed `tab` and clears its result slot. New selectors: `selectBusy`, `selectActiveResultStale`, `selectExportableResult`. `api/client.ts` `request<T>()` turns a 200 with an unreadable (non-JSON) body into a typed `ApiError` instead of a `SyntaxError`.
+
 ## Context
 
 `apps/web/src/App.tsx` had grown into a 600-line component that owned 18 `useState` slots, seven refs (the request guard plus render-synced `astRef`, `activeTabRef`, `selectedGameRef`, `metaRef`, `historyRef`, `toastIdRef`), every fetch, the NL compile flow, undo/redo, URL hydration and the keyboard shortcut. The rules that keep it correct (ADR-0013 race protection, ADR-0020 single undoable entry point, ADR-0008 URL state) were enforced only by the discipline of whoever edited the component, and none of the transitions could be unit-tested without a DOM. Several transitions were also spread over multiple `setState` calls (for example a preset click set telemetry, welcome, parse, history, ast, nl text and toast separately), so an intermediate render could observe a half-applied change.

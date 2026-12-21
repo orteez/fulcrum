@@ -14,7 +14,7 @@ import {
   PACE_TICKS,
   paceToBar,
   periodSpans,
-  possessionFade,
+  isLowPossessionSample,
 } from '../lib/ribbon-scale';
 import { sampleNotices } from '../lib/sample-notice';
 import { fontUnits } from '../lib/viewbox-text';
@@ -37,9 +37,9 @@ const W = 900;
 const PLOT_H = 112;
 const AXIS_W = 34;
 const PLOT_W = W - AXIS_W;
-/** Stints with this many possessions or more are drawn fully solid; fewer fade. */
+/** Stints with this many possessions or more are drawn plain; fewer get the low-sample hatch. */
 const STINT_FULL_POSS = 10;
-/** Season games with this many possessions or more are drawn fully solid. */
+/** Season games with this many possessions or more are drawn plain. */
 const GAME_FULL_POSS = 60;
 
 export const StintRibbons: React.FC<StintRibbonsProps> = ({
@@ -102,8 +102,23 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
     </g>
   );
 
+  const hatchDefs = (
+    <defs>
+      <pattern
+        id={`ribbon-hatch-${uid}`}
+        width="4"
+        height="4"
+        patternUnits="userSpaceOnUse"
+        patternTransform="rotate(45)"
+      >
+        <line x1="0" y1="0" x2="0" y2="4" stroke={TOKENS.hatchDark} strokeWidth="1.3" />
+        <line x1="2" y1="0" x2="2" y2="4" stroke={TOKENS.hatchLight} strokeWidth="0.8" />
+      </pattern>
+    </defs>
+  );
+
   const stintLabel = (seg: StintRibbonSegment) =>
-    `${formatClock(seg.startSec, plugin)}, ${seg.possessions} possessions, pace ${seg.pace.toFixed(1)}, net rating ${seg.netRtg === null ? 'n/a' : `${seg.netRtg >= 0 ? '+' : ''}${seg.netRtg.toFixed(1)}`}${seg.matchesCohortA ? `, in ${cohortALabel}` : ''}`;
+    `${formatClock(seg.startSec, plugin)}, ${seg.possessions} possessions${isLowPossessionSample(seg.possessions, STINT_FULL_POSS) ? ' (low sample)' : ''}, pace ${seg.pace.toFixed(1)}, net rating ${seg.netRtg === null ? 'n/a' : `${seg.netRtg >= 0 ? '+' : ''}${seg.netRtg.toFixed(1)}`}${seg.matchesCohortA ? `, in ${cohortALabel}` : ''}`;
 
   return (
     <section className="panel" aria-labelledby="ribbons-title" style={{ gridColumn: '1 / -1' }}>
@@ -114,7 +129,7 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
           </h2>
           <p className="panel-subtitle">
             Each bar is one lineup stint: height = pace (poss/48 min, shared scale {PACE_DOMAIN[0]}–{PACE_DOMAIN[1]}),
-            colour = net rating, faint = few possessions, outlined = {cohortALabel} ({data.queryTimeMs.toFixed(1)}ms)
+            colour = net rating, hatched = few possessions, outlined = {cohortALabel} ({data.queryTimeMs.toFixed(1)}ms)
           </p>
         </div>
 
@@ -173,7 +188,7 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
           <span className="legend-chip outlined" aria-hidden="true" /> outlined = {cohortALabel}
         </span>
         <span className="legend-item">
-          <span className="legend-chip faint" aria-hidden="true" /> faint = fewer than{' '}
+          <span className="legend-chip hatched" aria-hidden="true" /> hatched = fewer than{' '}
           {view === 'game' ? STINT_FULL_POSS : GAME_FULL_POSS} possessions
         </span>
         <span className="legend-item">▲ = pace above scale</span>
@@ -194,6 +209,7 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
                 {`${data.gameSegments.length} lineup stints${selectedGame ? ` in the ${selectedGame.gameDate} game against ${selectedGame.opponentAbbr}` : ''}. Bar height is pace, colour is net rating, outlined bars are ${cohortALabel}.`}
               </desc>
 
+              {hatchDefs}
               {paceAxis}
               <text x="2" y="6" fill={TOKENS.textMuted} fontSize={fsSmall} aria-hidden="true">
                 pace
@@ -260,11 +276,22 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
                       height={bar.height}
                       rx="2"
                       fill={seg.netRtg === null ? TOKENS.court : colorScale(seg.netRtg)}
-                      fillOpacity={possessionFade(seg.possessions, STINT_FULL_POSS)}
                       stroke={isActive ? TOKENS.focus : seg.matchesCohortA ? TOKENS.cohortA : 'none'}
                       strokeWidth={isActive ? 2 : seg.matchesCohortA ? 2.2 : 0}
                       data-cohort-a={seg.matchesCohortA ? 'true' : undefined}
                     />
+                    {isLowPossessionSample(seg.possessions, STINT_FULL_POSS) && (
+                      <rect
+                        x={x}
+                        y={y}
+                        width={w}
+                        height={bar.height}
+                        rx="2"
+                        fill={`url(#ribbon-hatch-${uid})`}
+                        pointerEvents="none"
+                        data-low-sample="true"
+                      />
+                    )}
                     {bar.clipped === 'high' && (
                       <text x={x + w / 2} y={y - 1.5} textAnchor="middle" fill={TOKENS.textPrimary} fontSize={fsSmall}>
                         ▲
@@ -334,6 +361,7 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
               <desc id={`season-desc-${uid}`}>
                 {`${data.seasonGames.length} games. Bar height is pace on the same scale as the single-game view, colour is team net rating, outlined games include ${cohortALabel} possessions.`}
               </desc>
+              {hatchDefs}
               {paceAxis}
               {(() => {
                 const slot = PLOT_W / Math.max(1, data.seasonGames.length);
@@ -373,10 +401,21 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
                         height={bar.height}
                         rx="3"
                         fill={colorScale(g.netRtg)}
-                        fillOpacity={possessionFade(g.possessions, GAME_FULL_POSS)}
                         stroke={isActive || isSelected ? TOKENS.focus : g.cohortAPoss > 0 ? TOKENS.cohortA : 'none'}
                         strokeWidth={isActive || isSelected ? 2 : g.cohortAPoss > 0 ? 2 : 0}
                       />
+                      {isLowPossessionSample(g.possessions, GAME_FULL_POSS) && (
+                        <rect
+                          x={x}
+                          y={y}
+                          width={w}
+                          height={bar.height}
+                          rx="3"
+                          fill={`url(#ribbon-hatch-${uid})`}
+                          pointerEvents="none"
+                          data-low-sample="true"
+                        />
+                      )}
                       {bar.clipped === 'high' && (
                         <text x={x + w / 2} y={y - 1.5} textAnchor="middle" fill={TOKENS.textPrimary} fontSize={fsSmall}>
                           ▲

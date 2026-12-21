@@ -1,4 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import { usePopover } from './usePopover';
+import { parseAstJson } from '../lib/ast-json';
+import { draftChanges, draftFromNode, parseRangeDraft, type RangeDraft } from '../lib/range-draft';
 import {
   addPlayerToWowy,
   astToFilterChips,
@@ -7,7 +10,6 @@ import {
   GENERIC_METRIC_VARS,
   getContextFlagState,
   getSportPlugin,
-  QueryASTSchema,
   removeChipById,
   setMinPossessions,
   setSubjectPlayer,
@@ -17,6 +19,7 @@ import {
   type GroupFilterNode,
   type MetaResponse,
   type QueryAST,
+  type RangeFilterNode,
 } from '@fulcrum/core';
 
 interface FilterChipBarProps {
@@ -25,8 +28,78 @@ interface FilterChipBarProps {
   onChangeAst: (next: QueryAST) => void;
 }
 
+interface RangeEditorProps {
+  node: RangeFilterNode;
+  onCommit: (min: number | undefined, max: number | undefined) => void;
+}
+
+/**
+ * Min/max inputs with a local draft: the query is committed (one undo step, one toast) on blur or Enter,
+ * and only when the draft is a valid change. Escape reverts the draft.
+ */
+export const RangeEditor: React.FC<RangeEditorProps> = ({ node, onCommit }) => {
+  const [draft, setDraft] = useState<RangeDraft>(() => draftFromNode(node));
+  const [error, setError] = useState<string | null>(null);
+
+  // Follow external changes (undo/redo, JSON apply) without clobbering what the user is typing.
+  useEffect(() => {
+    setDraft(draftFromNode(node));
+    setError(null);
+  }, [node.min, node.max]);
+
+  const commit = () => {
+    const parsed = parseRangeDraft(draft);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
+    setError(null);
+    if (draftChanges(draft, node)) onCommit(parsed.min, parsed.max);
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commit();
+    } else if (e.key === 'Escape') {
+      setDraft(draftFromNode(node));
+      setError(null);
+    }
+  };
+  const bound = (which: 'min' | 'max') => (
+    <input
+      className="ast-input"
+      style={{ width: 64 }}
+      type="number"
+      inputMode="decimal"
+      step="any"
+      placeholder={which}
+      aria-label={`${node.field} ${which}`}
+      aria-invalid={error !== null}
+      value={draft[which]}
+      onChange={(e) => setDraft((d) => ({ ...d, [which]: e.target.value }))}
+      onBlur={commit}
+      onKeyDown={onKeyDown}
+    />
+  );
+  return (
+    <>
+      <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+        {node.field}
+      </span>
+      {bound('min')}
+      <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>to</span>
+      {bound('max')}
+      {error && (
+        <span className="ast-error" role="alert">
+          {error}
+        </span>
+      )}
+    </>
+  );
+};
+
 export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChangeAst }) => {
-  const [popoverOpen, setPopoverOpen] = useState(false);
+  const popover = usePopover();
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [jsonText, setJsonText] = useState('');
   const [jsonError, setJsonError] = useState<string | null>(null);
@@ -76,13 +149,10 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
     } else if (kind === 'period') {
       node = { type: 'range', field: 'period', min: 4, max: 4 };
     } else {
+      // Derived from the roster, never a literal id: with no player to name there is no rule to add.
       const opp = meta.players.find((p) => p.teamId !== subject?.teamId) ?? meta.players[0];
-      node = {
-        type: 'lineup',
-        side: 'opponent',
-        op: 'has_any',
-        playerIds: [opp?.id ?? 'stephen_curry'],
-      };
+      if (!opp) return;
+      node = { type: 'lineup', side: 'opponent', op: 'has_any', playerIds: [opp.id] };
     }
     updateRootGroup({ ...rootGroup, children: [...rootGroup.children, node] });
   };
@@ -106,14 +176,13 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
   };
 
   const handleApplyJson = () => {
-    try {
-      const parsed: unknown = JSON.parse(jsonText);
-      const valid = QueryASTSchema.parse(parsed);
-      setJsonError(null);
-      onChangeAst(valid);
-    } catch (err) {
-      setJsonError(err instanceof Error ? err.message : 'Invalid QueryAST JSON');
+    const res = parseAstJson(jsonText);
+    if (!res.ok) {
+      setJsonError(res.error);
+      return;
     }
+    setJsonError(null);
+    onChangeAst(res.ast);
   };
 
   const handleAddCustomMetric = (e: React.FormEvent) => {
@@ -212,12 +281,18 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
                       </button>
                     </span>
                   </>
+                ) : chip.kind !== 'context' ? (
+                  // Range / date / custom chips have no edit behaviour: a plain label, not a dead tab stop.
+                  // They are edited in the advanced editor and removed with the × button.
+                  <span className="chip-label">
+                    <span className="chip-prefix">{chip.prefix}</span> {chip.label}
+                  </span>
                 ) : (
                   <button
                     type="button"
                     className="chip-btn"
-                    aria-pressed={chip.kind === 'context' ? chip.flagValue !== false : undefined}
-                    title={chip.kind === 'context' ? 'Click to invert this filter' : undefined}
+                    aria-pressed={chip.flagValue !== false}
+                    title="Click to invert this filter"
                     onClick={() => {
                       if (chip.kind === 'context' && chip.refId) {
                         const nextVal = chip.flagValue === false;
@@ -257,19 +332,20 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
 
         {/* Add Teammate Popover */}
         {teammates.length > 0 && (
-          <div className="add-teammate-wrap">
+          <div className="add-teammate-wrap" ref={popover.wrapRef}>
             <button
               id="add-teammate-btn"
+              ref={popover.triggerRef}
               type="button"
               className="btn"
-              aria-expanded={popoverOpen}
-              aria-haspopup="true"
-              onClick={() => setPopoverOpen((v) => !v)}
+              aria-expanded={popover.open}
+              aria-controls="add-teammate-panel"
+              onClick={() => popover.setOpen((v) => !v)}
             >
               + Teammate
             </button>
-            {popoverOpen && (
-              <div className="popover-menu" role="group" aria-label="Add teammate">
+            {popover.open && (
+              <div id="add-teammate-panel" data-popover-panel className="popover-menu" role="group" aria-label="Add teammate">
                 {teammates.map((tm) => (
                   <div key={tm.id} className="popover-row">
                     <span>
@@ -283,7 +359,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
                         aria-label={`Add ${tm.shortName} WITH`}
                         onClick={() => {
                           onChangeAst(addPlayerToWowy(ast, tm.id, 'with'));
-                          setPopoverOpen(false);
+                          popover.close(true);
                         }}
                       >
                         +WITH
@@ -294,7 +370,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
                         aria-label={`Add ${tm.shortName} W/O`}
                         onClick={() => {
                           onChangeAst(addPlayerToWowy(ast, tm.id, 'without'));
-                          setPopoverOpen(false);
+                          popover.close(true);
                         }}
                       >
                         +W/O
@@ -460,46 +536,18 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
                     )}
 
                     {inner.type === 'range' && (
-                      <>
-                        <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                          {inner.field}
-                        </span>
-                        <input
-                          className="ast-input"
-                          style={{ width: 64 }}
-                          type="number"
-                          placeholder="min"
-                          value={inner.min ?? ''}
-                          onChange={(e) => {
-                            const v = e.target.value === '' ? undefined : Number(e.target.value);
-                            const updated: FilterNode = { ...inner, min: v };
-                            updateRootGroup({
-                              ...rootGroup,
-                              children: rootGroup.children.map((c, i) =>
-                                i === idx ? (isNot ? { type: 'not', child: updated } : updated) : c,
-                              ),
-                            });
-                          }}
-                        />
-                        <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>to</span>
-                        <input
-                          className="ast-input"
-                          style={{ width: 64 }}
-                          type="number"
-                          placeholder="max"
-                          value={inner.max ?? ''}
-                          onChange={(e) => {
-                            const v = e.target.value === '' ? undefined : Number(e.target.value);
-                            const updated: FilterNode = { ...inner, max: v };
-                            updateRootGroup({
-                              ...rootGroup,
-                              children: rootGroup.children.map((c, i) =>
-                                i === idx ? (isNot ? { type: 'not', child: updated } : updated) : c,
-                              ),
-                            });
-                          }}
-                        />
-                      </>
+                      <RangeEditor
+                        node={inner}
+                        onCommit={(min, max) => {
+                          const updated: FilterNode = { ...inner, min, max };
+                          updateRootGroup({
+                            ...rootGroup,
+                            children: rootGroup.children.map((c, i) =>
+                              i === idx ? (isNot ? { type: 'not', child: updated } : updated) : c,
+                            ),
+                          });
+                        }}
+                      />
                     )}
 
                     {inner.type === 'lineup' && (

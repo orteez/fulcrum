@@ -383,6 +383,11 @@ body {
   color: var(--text-secondary);
 }
 
+.chip-label {
+  color: inherit;
+  font: inherit;
+}
+
 .chip-btn {
   border: none;
   background: transparent;
@@ -634,11 +639,13 @@ body {
 
 .court-zone {
   cursor: pointer;
-  transition: opacity 150ms ease, stroke-width 150ms ease;
+  transition: stroke-width 150ms ease;
 }
 
+/* Hover/focus is shown with an outline, never by dimming (AGENTS rule 18). */
 .court-zone:hover {
-  opacity: 0.96;
+  stroke: var(--focus-ring);
+  stroke-width: 0.3;
 }
 
 .court-legend-bar {
@@ -863,7 +870,7 @@ body {
 
 .halo-row {
   display: grid;
-  grid-template-columns: 74px 1fr 122px;
+  grid-template-columns: 84px minmax(0, 1fr) 128px;
   align-items: center;
   gap: 10px;
   padding: 7px 10px;
@@ -1893,7 +1900,7 @@ svg .svg-focusable:focus-visible,
   background: transparent;
 }
 
-.legend-chip.faint {
+.legend-chip.hatched {
   background-color: var(--zero);
   background-image: repeating-linear-gradient(45deg, transparent 0 3px, var(--bg-canvas) 3px 5px);
 }
@@ -1950,6 +1957,72 @@ svg .svg-focusable:focus-visible,
 .val-delta .dir {
   margin-right: 3px;
   font-size: 10px;
+}
+
+/*
+ * "Within noise" / "n/a": muted by a dashed outline + text label + the secondary text token, never by
+ * opacity (AGENTS rule 18; ADR-0021 amendment). --zero is >= 3:1 on every surface (design-tokens.test).
+ */
+.val-delta.noise-muted,
+.kpi-delta.noise-muted {
+  color: var(--text-secondary);
+  outline: 1px dashed var(--zero);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.halo-nodata {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+  border: 1px dashed var(--zero);
+  border-radius: 7px;
+}
+
+.legend-noise {
+  display: inline-block;
+  min-width: 18px;
+  text-align: center;
+  outline: 1px dashed var(--zero);
+  outline-offset: 1px;
+  color: var(--text-secondary);
+}
+
+.interval-details {
+  margin: 6px 0;
+}
+
+.interval-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.interval-note {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+/* The browser's [hidden] loses to author `display: grid/flex`; make it always win. */
+[hidden] {
+  display: none !important;
+}
+
+.stale-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  border: 1px dashed var(--zero);
+  border-radius: 999px;
 }
 
 .fp-badge.neutral {
@@ -2131,9 +2204,6 @@ svg .svg-focusable:focus-visible,
   color: var(--text-secondary);
 }
 
-.halo-row {
-  grid-template-columns: 84px minmax(0, 1fr) 128px;
-}
 
 /* Ribbons and chemistry details */
 .continuity-track {
@@ -2319,4 +2389,27 @@ svg .svg-focusable:focus-visible,
     max-height: 70vh;
     overflow-y: auto;
   }
+}
+
+.fp-scope {
+  display: block;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.fp-caveat,
+.fp-detail {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.fp-caveat {
+  margin: 4px 0 0;
+}
+
+.fp-detail {
+  display: block;
+  margin-top: 2px;
 }

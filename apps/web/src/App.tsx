@@ -8,20 +8,25 @@ import { LuckSplitCard } from './components/LuckSplitCard';
 import { OutlierFingerprintStrip } from './components/OutlierFingerprintStrip';
 import { ChemistryGraph } from './components/ChemistryGraph';
 import { StintRibbons } from './components/StintRibbons';
+import { ErrorBanner } from './components/ErrorBanner';
 import { ShareButton } from './components/ShareButton';
 import { UndoToast } from './components/UndoToast';
 import { ViewTabs } from './components/ViewTabs';
 import { exportBroadcastPng, exportBroadcastSvg } from './components/BroadcastExport';
 import type { SuggestionAction } from './lib/nl-view';
 import {
+  selectActiveResultStale,
+  selectBusy,
   selectCanRedo,
   selectCanUndo,
   selectCohortLabels,
+  selectExportableResult,
   selectHasAdvancedFilters,
   selectPlayerNameMap,
   selectShareView,
   selectTabPlaceholder,
 } from './lib/query-session';
+import { cohortHasData } from './lib/delta-display';
 import { buildShareUrl, type ViewTab } from './lib/url-sync';
 
 /**
@@ -43,6 +48,7 @@ export const App: React.FC = () => {
     selectedGameId,
     loading,
     error,
+    errorRequestId,
     urlNotice,
     welcome,
     toast,
@@ -86,7 +92,11 @@ export const App: React.FC = () => {
     return view ? buildShareUrl(window.location.href, view) : window.location.href;
   }, [ast, activeTab, selectedGameId]);
 
-  const panelBusy = loading;
+  const busy = selectBusy(state);
+  const panelBusy = busy;
+  const stale = selectActiveResultStale(state);
+  // Exports are only offered for a result computed for exactly the query on screen (never stale).
+  const exportable = selectExportableResult(state);
 
   return (
     <div className="app-shell">
@@ -159,7 +169,9 @@ export const App: React.FC = () => {
                 id="export-svg-btn"
                 type="button"
                 className="btn"
-                onClick={() => exportBroadcastSvg(result)}
+                disabled={!exportable}
+                title={exportable ? undefined : 'Exports are available once the results match the current query'}
+                onClick={() => exportable && exportBroadcastSvg(exportable)}
               >
                 Export SVG
               </button>
@@ -167,7 +179,9 @@ export const App: React.FC = () => {
                 id="export-png-btn"
                 type="button"
                 className="btn"
-                onClick={() => void exportBroadcastPng(result)}
+                disabled={!exportable}
+                title={exportable ? undefined : 'Exports are available once the results match the current query'}
+                onClick={() => exportable && void exportBroadcastPng(exportable)}
               >
                 Export PNG
               </button>
@@ -197,7 +211,7 @@ export const App: React.FC = () => {
           presets={meta?.presets ?? []}
           onSubmitNl={(q) => void submitNl(q)}
           onSelectPreset={handleSelectPreset}
-          loading={loading}
+          loading={busy}
           disabled={!meta}
           telemetry={telemetry}
           parse={parse}
@@ -221,17 +235,20 @@ export const App: React.FC = () => {
       <ViewTabs active={activeTab} onSelect={handleSwitchTab} />
 
       {error && (
-        <div className="error-banner" role="alert">
-          <span className="banner-text">{error}</span>
-        </div>
+        <ErrorBanner message={error} requestId={errorRequestId} />
       )}
 
-      <div className="progress-track" aria-hidden={!loading}>
-        {loading && <div className="progress-bar" />}
+      <div className="progress-track" aria-hidden={!busy}>
+        {busy && <div className="progress-bar" />}
       </div>
-      {loading && (
+      {busy && (
         <span className="loading-status" role="status">
           Updating results…
+        </span>
+      )}
+      {stale && state.results[activeTab] !== null && (
+        <span className="stale-badge">
+          {loading ? 'Stale: these results are for the previous query until the new one finishes' : 'Stale: these results are for an earlier query'}
         </span>
       )}
 
@@ -254,6 +271,8 @@ export const App: React.FC = () => {
                     cohortALabel={result.cohortA.label}
                     cohortBLabel={result.cohortB.label}
                     subjectName={result.subject.shortName}
+                    cohortAEmpty={!cohortHasData(result, 'a', 'netRtg')}
+                    cohortBEmpty={!cohortHasData(result, 'b', 'netRtg')}
                   />
                 )}
               </>

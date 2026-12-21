@@ -6,6 +6,9 @@ import {
   type StintRibbonSegment,
   computeDeltaCourtData,
   computeDeltaInference,
+  computeOutlierFingerprint,
+  FINGERPRINT_METRICS,
+  type FingerprintMetricId,
   metricScopes,
   NBAPlugin,
   regulationDurationSec,
@@ -327,4 +330,21 @@ export function makeMeta(): MetaResponse {
     presets: [],
     dataset: { stints: 1, events: 1, dateMin: '2024-10-22', dateMax: '2025-04-13' },
   };
+}
+
+/** Real `computeOutlierFingerprint` over a synthetic 12-player league (A and B differ so tiers vary). */
+export function makeFingerprint(opts: { possessionsA?: number } = {}) {
+  const ids = FINGERPRINT_METRICS.map((m) => m.id);
+  const values = (shift: number): Record<FingerprintMetricId, number> =>
+    Object.fromEntries(ids.map((id, i) => [id, 0.2 + ((i * 7 + shift) % 11) / 20])) as Record<FingerprintMetricId, number>;
+  const league = Array.from({ length: 12 }, (_, p) => ({
+    playerId: `p${p}`,
+    metrics: values(p),
+    sample: { possessions: 2000, fga: 1500, shots: 900 },
+  }));
+  return computeOutlierFingerprint(values(5), values(1), league, {
+    shotDietScope: 'team',
+    sampleA: { possessions: opts.possessionsA ?? 400, fga: 300, shots: 200 },
+    sampleB: { possessions: 280, fga: 200, shots: 150 },
+  });
 }

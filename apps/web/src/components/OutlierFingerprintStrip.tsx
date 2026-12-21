@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { FingerprintMetricItem, OutlierFingerprintData } from '@fulcrum/core';
+import { fingerprintDetailLines, fingerprintCellText, scopeWords } from '../lib/fingerprint-view';
 import { fingerprintTone, summarizeFingerprint, type FingerprintTone } from '../lib/metric-valence';
 
 interface OutlierFingerprintStripProps {
@@ -7,6 +8,9 @@ interface OutlierFingerprintStripProps {
   cohortALabel: string;
   cohortBLabel: string;
   subjectName: string;
+  /** Cohort has no possessions: its ranks and values are not defined, so the strip prints n/a (never P0 / 0.0). */
+  cohortAEmpty?: boolean;
+  cohortBEmpty?: boolean;
 }
 
 function fmtValue(val: number, format: FingerprintMetricItem['format']): string {
@@ -48,9 +52,17 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
   cohortALabel,
   cohortBLabel,
   subjectName,
+  cohortAEmpty = false,
+  cohortBEmpty = false,
 }) => {
   const [selected, setSelected] = useState<FingerprintMetricItem | null>(null);
-  const summary = summarizeFingerprint(data.items);
+  const summary = cohortAEmpty
+    ? { elite: 0, weak: 0, unusualHigh: 0, unusualLow: 0 }
+    : summarizeFingerprint(data.items);
+  const rankA = (item: FingerprintMetricItem) => (cohortAEmpty ? 'n/a' : `P${item.shrunkPercentileA}`);
+  const rankB = (item: FingerprintMetricItem) => (cohortBEmpty ? 'n/a' : `P${item.shrunkPercentileB}`);
+  const valA = (item: FingerprintMetricItem) => fingerprintCellText(fmtValue(item.valueA, item.format), cohortAEmpty);
+  const valB = (item: FingerprintMetricItem) => fingerprintCellText(fmtValue(item.valueB, item.format), cohortBEmpty);
 
   return (
     <section
@@ -85,14 +97,14 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
               <div className="fp-group-label">{grp.label}</div>
               <div className="fp-grid">
                 {items.map((item) => {
-                  const tone = fingerprintTone(item);
+                  const tone = cohortAEmpty ? 'muted' : fingerprintTone(item);
                   return (
                     <button
                       key={item.metricId}
                       type="button"
                       className={`fp-cell ${TONE_CLASS[tone]}${selected?.metricId === item.metricId ? ' selected' : ''}`}
                       aria-pressed={selected?.metricId === item.metricId}
-                      aria-label={`${item.label}: ${cohortALabel} ${fmtValue(item.valueA, item.format)}, percentile ${item.shrunkPercentileA}, ${TONE_WORD[tone]}; ${cohortBLabel} ${fmtValue(item.valueB, item.format)}, percentile ${item.shrunkPercentileB}`}
+                      aria-label={cohortAEmpty ? `${item.label}: ${cohortALabel} n/a, no possessions; ${cohortBLabel} ${valB(item)}` : `${item.label}: ${cohortALabel} ${valA(item)}, percentile ${item.shrunkPercentileA}, ${TONE_WORD[tone]}; ${cohortBLabel} ${valB(item)}${cohortBEmpty ? '' : `, percentile ${item.shrunkPercentileB}`}. ${scopeWords(item.scope)}.${item.suppressed ? ' Extreme tier suppressed, few possessions.' : ''}`}
                       onMouseEnter={() => setSelected(item)}
                       onFocus={() => setSelected(item)}
                       onClick={() => setSelected(item)}
@@ -100,14 +112,17 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
                     >
                       <div className="fp-cell-top">
                         <span className="fp-metric-short">{item.shortLabel}</span>
-                        <span className="fp-pct tabular" title={`Shrunk for sampling error (raw rank P${item.percentileA}); ${item.scope}-level metric${item.suppressed ? "; extreme tier suppressed (few possessions)" : ""}. ${data.caveat}`}>P{item.shrunkPercentileA}</span>
+                        <span className="fp-pct tabular">{rankA(item)}</span>
                       </div>
                       <div className="fp-track" aria-hidden="true">
                         <span className="fp-iqr" />
-                        <span className="fp-tick-b" style={{ left: `${item.shrunkPercentileB}%` }} />
-                        <span className="fp-dot-a" style={{ left: `${item.shrunkPercentileA}%` }} />
+                        {!cohortBEmpty && <span className="fp-tick-b" style={{ left: `${item.shrunkPercentileB}%` }} />}
+                        {!cohortAEmpty && <span className="fp-dot-a" style={{ left: `${item.shrunkPercentileA}%` }} />}
                       </div>
-                      <div className="fp-cell-val tabular">{fmtValue(item.valueA, item.format)}</div>
+                      <div className="fp-cell-val tabular">
+                        {valA(item)}
+                        <span className="fp-scope">{item.scope}{item.suppressed ? ' · few poss.' : ''}</span>
+                      </div>
                     </button>
                   );
                 })}
@@ -117,12 +132,17 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
         })}
       </div>
 
+      <p className="fp-caveat" id="fp-caveat">
+        {data.caveat} Cell labels: <em>team</em> = on-court team population, <em>subject</em> = {subjectName}&rsquo;s own
+        events; shot-diet scope is {data.shotDietScope}.
+      </p>
+
       <div className="fp-footer" aria-live="polite">
         {selected ? (
           <span className="tabular" style={{ color: 'var(--text-primary)' }}>
-            <strong>{selected.label}</strong> — {cohortALabel}: {fmtValue(selected.valueA, selected.format)} (P
-            {selected.shrunkPercentileA}) • {cohortBLabel}: {fmtValue(selected.valueB, selected.format)} (P
-            {selected.shrunkPercentileB})
+            <strong>{selected.label}</strong> — {cohortALabel}: {valA(selected)} ({rankA(selected)}) • {cohortBLabel}:{' '}
+            {valB(selected)} ({rankB(selected)})
+            <span className="fp-detail">{fingerprintDetailLines(selected).join(' ')}</span>
           </span>
         ) : (
           <span>Tap or focus any metric to compare exact percentile ranks for both groups.</span>

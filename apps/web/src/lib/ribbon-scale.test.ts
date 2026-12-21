@@ -6,7 +6,7 @@ import {
   PACE_DOMAIN,
   paceToBar,
   periodSpans,
-  possessionFade,
+  isLowPossessionSample,
   regulationSec,
 } from './ribbon-scale';
 
@@ -51,11 +51,11 @@ describe('ribbon-scale', () => {
     expect(paceToBar(100, 80).height).toBe(paceToBar(100, 80).height);
   });
 
-  it('fades small samples and keeps large samples solid', () => {
-    expect(possessionFade(0, 10)).toBeCloseTo(0.28, 6);
-    expect(possessionFade(2, 10)).toBeLessThan(possessionFade(8, 10));
-    expect(possessionFade(10, 10)).toBe(1);
-    expect(possessionFade(500, 10)).toBe(1);
-    expect(possessionFade(5, 0)).toBe(1);
+  it('flags small samples for a hatch overlay (never an opacity fade) and keeps large samples plain', () => {
+    expect(isLowPossessionSample(0, 10)).toBe(true);
+    expect(isLowPossessionSample(9, 10)).toBe(true);
+    expect(isLowPossessionSample(10, 10)).toBe(false);
+    expect(isLowPossessionSample(500, 10)).toBe(false);
+    expect(isLowPossessionSample(5, 0)).toBe(false);
   });
 });

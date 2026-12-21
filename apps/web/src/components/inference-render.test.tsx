@@ -22,7 +22,10 @@ describe('ADR-0019 rendering of the inference fields', () => {
     const off = rows.find((r) => r.includes('>OffRtg<'))!;
     expect(pace).toContain('within noise');
     expect(pace).toContain('tone-neutral');
-    expect(pace).toContain('opacity:0.75');
+    // Muted by a dashed outline + the words "within noise" (never by opacity, AGENTS rule 18).
+    expect(pace).toContain('noise-muted');
+    expect(pace).not.toContain('opacity');
+    expect(off).not.toContain('noise-muted');
     expect(off).not.toContain('within noise');
   });
 

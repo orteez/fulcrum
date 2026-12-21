@@ -158,3 +158,22 @@ describe('ApiError', () => {
     await expect(compileNlQuery('x')).rejects.toThrow('NL compile failed (400)');
   });
 });
+
+describe('request(): unreadable 200 bodies', () => {
+  it('surfaces a clean ApiError (never a SyntaxError) for an HTML 200 and keeps the request id', async () => {
+    fetchMock.mockResolvedValue(
+      new Response('<html>proxy error</html>', { status: 200, headers: { 'x-request-id': 'req-9' } }),
+    );
+    const err = await executeQueryAst(makeAst()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).not.toBeInstanceOf(SyntaxError);
+    expect((err as ApiError).message).toBe('Query execution failed: the server sent an unreadable response (200)');
+    expect((err as ApiError).requestId).toBe('req-9');
+    expect((err as ApiError).status).toBe(200);
+  });
+
+  it('treats an empty 200 body the same way', async () => {
+    fetchMock.mockResolvedValue(new Response('', { status: 200 }));
+    await expect(fetchMeta()).rejects.toBeInstanceOf(ApiError);
+  });
+});

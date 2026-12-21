@@ -18,6 +18,7 @@ import {
   undoHistory,
   type AstHistory,
 } from './ast-history';
+import { resultMatchesAst } from './result-freshness';
 import type { UrlViewState, ViewTab } from './url-sync';
 
 /**
@@ -58,8 +59,13 @@ export interface SessionState {
   results: TabResults;
   activeTab: ViewTab;
   selectedGameId: string | undefined;
+  /** A tab query (WOWY / chemistry / ribbons) is in flight. */
   loading: boolean;
+  /** An NL compile is in flight; tracked apart from `loading` because it has its own request guard. */
+  nlPending: boolean;
   error: string | null;
+  /** `x-request-id` of the failed API call (ADR-0015), shown in the banner for correlating with server logs. */
+  errorRequestId: string | null;
   urlNotice: string | null;
   welcome: boolean;
   toast: ToastState | null;
@@ -79,7 +85,9 @@ export function createInitialSessionState(): SessionState {
     activeTab: 'wowy',
     selectedGameId: undefined,
     loading: false,
+    nlPending: false,
     error: null,
+    errorRequestId: null,
     urlNotice: null,
     welcome: false,
     toast: null,
@@ -133,11 +141,12 @@ export type SessionAction =
   /** A tab query started. `clearInactiveFor` drops results of every other tab (AST just changed). */
   | { type: 'query/started'; clearInactiveFor?: ViewTab }
   | ({ type: 'query/succeeded' } & TabResultPayload)
-  | { type: 'query/failed'; message: string }
+  /** `tab` names the failed request's tab: its slot is cleared so stale results never sit under new chips. */
+  | { type: 'query/failed'; message: string; tab?: ViewTab; requestId?: string | null }
   | { type: 'query/settled' }
   | { type: 'nl/started'; query: string }
   | { type: 'nl/parsed'; result: NlApiResponse; query: string }
-  | { type: 'nl/failed'; message: string }
+  | { type: 'nl/failed'; message: string; requestId?: string | null }
   | { type: 'nl/settled' }
   /** The single entry point for every AST change (chips, chemistry, NL, presets). Records undo history. */
   | { type: 'ast/committed'; ast: QueryAST; source: ChangeSource; nlText?: string }
@@ -201,7 +210,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
             ribbons: tab === 'ribbons' ? state.results.ribbons : null,
           }
         : state.results;
-      return { ...state, results, loading: true, error: null };
+      return { ...state, results, loading: true, error: null, errorRequestId: null };
     }
 
     case 'query/succeeded': {
@@ -218,16 +227,24 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
       return { ...state, results, telemetry };
     }
 
-    case 'query/failed':
+    case 'query/failed': {
+      const results: TabResults = action.tab
+        ? { ...state.results, [action.tab]: null }
+        : state.results;
+      return { ...state, results, error: action.message, errorRequestId: action.requestId ?? null };
+    }
+
     case 'nl/failed':
-      return { ...state, error: action.message };
+      return { ...state, error: action.message, errorRequestId: action.requestId ?? null };
 
     case 'query/settled':
+      return state.loading ? { ...state, loading: false } : state;
+
     case 'nl/settled':
-      return { ...state, loading: false };
+      return state.nlPending ? { ...state, nlPending: false } : state;
 
     case 'nl/started':
-      return { ...state, loading: true, error: null, nlText: action.query, welcome: false };
+      return { ...state, nlPending: true, error: null, errorRequestId: null, nlText: action.query, welcome: false };
 
     case 'nl/parsed':
       return {
@@ -303,6 +320,10 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
 // Selectors (pure, derived from state only)
 // ---------------------------------------------------------------------------------------------
 
+/** Anything in flight (tab query or NL compile): drives the progress bar, `aria-busy` and disabled inputs. */
+export const selectBusy = (state: Pick<SessionState, 'loading' | 'nlPending'>): boolean =>
+  state.loading || state.nlPending;
+
 export const selectCanUndo = (state: SessionState): boolean => canUndo(state.history);
 export const selectCanRedo = (state: SessionState): boolean => canRedo(state.history);
 
@@ -360,4 +381,23 @@ export function selectTabPlaceholder(state: SessionState, tab: ViewTab): string 
     : tab === 'chemistry'
       ? 'Loading teammate chemistry…'
       : 'Loading game timeline…';
+}
+
+/**
+ * Whether the active tab's visible result is out of date: a request is in flight, or (WOWY, the only
+ * result that echoes its AST) the result was computed for a different query than the one on screen.
+ */
+export function selectActiveResultStale(state: SessionState): boolean {
+  if (state.loading) return true;
+  if (state.activeTab === 'wowy' && state.results.wowy && state.ast) {
+    return !resultMatchesAst(state.results.wowy.ast, state.ast);
+  }
+  return false;
+}
+
+/** Exports are only offered for a WOWY result that was computed for exactly the query on screen. */
+export function selectExportableResult(state: SessionState): QueryResult | null {
+  const r = state.results.wowy;
+  if (!r || !state.ast || state.loading) return null;
+  return resultMatchesAst(r.ast, state.ast) ? r : null;
 }

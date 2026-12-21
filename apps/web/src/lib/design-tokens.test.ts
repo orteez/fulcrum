@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { contrastRatio, minCvdDeltaE } from './contrast';
+import { mutedZoneFill } from './court-shared';
 import { CSS_VARS, RETIRED_HEXES, TOKENS } from './design-tokens';
 
 const SRC = path.resolve(__dirname, '..');
@@ -40,6 +41,20 @@ describe('design tokens: contrast regression', () => {
     }
   });
 
+  it('the within-noise zone wash (a solid mix toward `zero`, not an opacity) stays >= 3:1 on the court, and so does its dotted outline', () => {
+    for (const base of ['divPos', 'divNeg', 'zero', 'cohortA', 'cohortB'] as const) {
+      const muted = mutedZoneFill(TOKENS[base]);
+      expect(muted).toMatch(/^#[0-9a-f]{6}$/);
+      expect(contrastRatio(muted, TOKENS.court), `muted ${base} on court`).toBeGreaterThanOrEqual(3);
+    }
+    expect(contrastRatio(TOKENS.chalk, TOKENS.court)).toBeGreaterThanOrEqual(3);
+    // The "within noise" label text and the dashed pill/outline colour (zero) are readable on every card surface.
+    for (const s of ['canvas', 'surface', 'surfaceElevated'] as const) {
+      expect(contrastRatio(TOKENS.textSecondary, TOKENS[s]), `textSecondary on ${s}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(TOKENS.zero, TOKENS[s]), `zero outline on ${s}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it('keeps cohort, delta-sign and ghost hues distinguishable under colour-vision deficiency', () => {
     const pairs: Array<[keyof typeof TOKENS, keyof typeof TOKENS]> = [
       ['cohortA', 'cohortB'],
@@ -65,6 +80,38 @@ describe('design tokens: contrast regression', () => {
     const css = read('styles/index.css');
     // text-muted must stay a solid token; opacity-dimmed cells would silently fail AA contrast
     expect(css).not.toMatch(/\.fp-cell\.muted\s*\{[^}]*opacity/);
+  });
+});
+
+describe('design tokens: no opacity for state (AGENTS rule 18)', () => {
+  it('no component or shared lib expresses state with opacity / fill-opacity (court line styling excepted)', () => {
+    const files = [
+      ...fs.readdirSync(path.join(SRC, 'components')).filter((f) => /\.(ts|tsx)$/.test(f) && !f.includes('.test.')).map((f) => `components/${f}`),
+      'App.tsx',
+      'lib/zone-shift.ts',
+      'lib/delta-display.ts',
+      'lib/ribbon-scale.ts',
+    ];
+    for (const f of files) {
+      const text = read(f);
+      expect(/\bfillOpacity\b|fill-opacity|style=\{\{[^}]*opacity/.test(text), `${f} dims with opacity`).toBe(false);
+    }
+    // Decorative court line weights are the only strokeOpacity left, and they are not a state cue.
+    const shared = read('lib/court-shared.ts');
+    expect(/fillOpacity|fill-opacity/.test(shared)).toBe(false);
+  });
+
+  it('the stylesheet never dims interactive or status elements with opacity', () => {
+    const css = read('styles/index.css');
+    expect(css).not.toMatch(/\.court-zone[^{]*\{[^}]*opacity/);
+    expect(css).not.toMatch(/\.noise-muted[^{]*\{[^}]*opacity/);
+    expect(css).not.toMatch(/\.stale-badge[^{]*\{[^}]*opacity/);
+    expect(css).not.toMatch(/\.legend-chip[^{]*\{[^}]*opacity/);
+  });
+
+  it('the within-noise cue is a dashed outline in the stylesheet', () => {
+    const css = read('styles/index.css');
+    expect(css).toMatch(/\.val-delta\.noise-muted,\s*\.kpi-delta\.noise-muted\s*\{[^}]*outline:\s*1px dashed var\(--zero\)/);
   });
 });
 
