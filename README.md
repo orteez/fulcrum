@@ -98,6 +98,25 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 - **Query Result Cache**: warm vs cold latency over the 50 benchmark queries — gate: warm `p95 < 10ms`, `< cold p50 / 5`, and `100%` exact cache hits
 - **Integrity & Governance Audit**: dataset integrity, AST/body limits, bounded errors, cache cardinality and limiter-bypass invariants (ADR-0017, ADR-0018) — gate: `100%` of invariants hold
 
+## Performance & scale
+
+Measured with `pnpm eval:scale` (not part of `pnpm check`; see [ADR-0026](./docs/adr/0026-measured-scale-benchmark-and-scaling-decision.md) for hardware, DuckDB settings and the full tables). Defaults: DuckDB 1 GB / 4 threads, 8 query slots.
+
+| Scale | Stints | Seed | Load | DuckDB RAM | Cold query p50 / p95 | Cold 12-parallel mixed p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1x | 12k | 8.9 s | 0.14 s | 22 MiB | 28 / 38 ms | 458 ms |
+| 10x | 121k | 89 s | 0.45 s | 177 MiB | 151 / 276 ms | 1.5 s |
+| 50x | 605k | 575 s | 1.05 s | 865 MiB | 713 / 1,418 ms | 6.7 s (20 requests shed with 503) |
+
+Repeated (cached) queries stay under ~1.3 ms p95 at every scale. Cold query latency grows linearly with rows, so the interactive 100 ms gate holds to roughly 3x the default dataset, and the default 1 GB DuckDB limit runs out near 55x. Run it yourself:
+
+```bash
+pnpm eval:scale                                          # 1x and 10x, checked against packages/eval/scale-thresholds.json
+SCALE_MULTIPLIERS=1,10,50 SCALE_REUSE_DATA=1 pnpm eval:scale   # bigger run, dataset kept for re-runs
+```
+
+A nightly job (`.github/workflows/nightly-scale.yml`) runs 1x and 10x and uploads `scale-report.json`.
+
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:

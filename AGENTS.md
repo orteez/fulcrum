@@ -124,6 +124,9 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Decide how an A-B delta is shown only through `deltaView` (`apps/web/src/lib/delta-display.ts`): a cohort with no possessions or shot attempts is `n/a` (no number, tone, glyph or interval), a non-`distinguishable` delta is muted, and the headline, hero KPIs, rows, export, fingerprint and chemistry read the same result. Wording of interval bands comes from `seMethod` in the data (`bandWording`), never a hard-coded "assumed-variance".
     - Mute with a dashed outline, hatch, or text label (`noise-muted`, `zoneLook`, `edgeView`), never opacity; `design-tokens.test.ts` scans components for `opacity`/`fill-opacity`.
 
+29. **Performance and scale claims cite a measurement (ADR-0026)**
+    - Any statement about latency, memory or "scales to N" in docs, ADRs or reviews must cite a number from `pnpm eval:scale` (`packages/eval/src/scale-bench.ts`, thresholds in `packages/eval/scale-thresholds.json`) with its hardware and load average; do not add scaling infrastructure (load modes, partitioning, a server engine) without a benchmark showing the bottleneck it removes.
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**

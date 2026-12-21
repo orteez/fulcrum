@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "note": "Upper bounds enforced by `pnpm eval:scale` and .github/workflows/nightly-scale.yml. Each is roughly 4-6x the value measured in ADR-0026 (taken on a shared, loaded 12-thread laptop), so only a real regression or an order-of-magnitude runner difference trips them. Tighten when CI history shows the real variance.",
+  "multipliers": {
+    "1": {
+      "generateMs": 90000,
+      "loadMs": 3000,
+      "rssAfterLoadMb": 1000,
+      "peakRssMb": 1500,
+      "duckdbMemoryMb": 300,
+      "parquetMb": 2,
+      "query.cold.p95Ms": 250,
+      "query.cold.maxMs": 500,
+      "query.warm.p95Ms": 50,
+      "chemistry.cold.p95Ms": 250,
+      "ribbons.cold.p95Ms": 150,
+      "mixed.cold.p95Ms": 2500,
+      "mixed.cold.maxMs": 5000,
+      "mixed.warm.p95Ms": 100,
+      "errors": 0,
+      "timeouts": 0,
+      "overloaded": 0
+    },
+    "10": {
+      "generateMs": 450000,
+      "loadMs": 6000,
+      "rssAfterLoadMb": 1500,
+      "peakRssMb": 2500,
+      "duckdbMemoryMb": 600,
+      "parquetMb": 15,
+      "query.cold.p95Ms": 1500,
+      "query.cold.maxMs": 3000,
+      "query.warm.p95Ms": 50,
+      "chemistry.cold.p95Ms": 2000,
+      "ribbons.cold.p95Ms": 400,
+      "mixed.cold.p95Ms": 8000,
+      "mixed.cold.maxMs": 9500,
+      "mixed.warm.p95Ms": 100,
+      "errors": 0,
+      "timeouts": 0,
+      "overloaded": 0
+    }
+  }
+}
