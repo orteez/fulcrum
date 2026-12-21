@@ -40,6 +40,9 @@ import {
   wilsonInterval,
   X_NET_RATING_SIGMA,
   X_RATING_SIGMA,
+  PACE_SIGMA_PER_SQRT_POSS,
+  NET_RATING_SIGMA,
+  simulateKnownShiftDetection,
   zCritical,
   type FingerprintMetricId,
   type PlayerLeagueBaseline,
@@ -540,6 +543,15 @@ describe('statistical gates, tightened (finding 6)', () => {
   });
 });
 
+describe('BH power on a seeded known shift (a never-flag regression must fail)', () => {
+  it('flags a real +8/-5 point make-probability shift at a minimum rate (Bonferroni in place of BH measures 41% off / 53% mean)', () => {
+    const r = simulateKnownShiftDetection({ trials: 800 });
+    expect(r.worstCoverage).toBeGreaterThanOrEqual(0.93);
+    expect(r.detection['offRtg'], JSON.stringify(r.detection)).toBeGreaterThanOrEqual(0.5);
+    expect(r.meanDetection, JSON.stringify(r.detection)).toBeGreaterThanOrEqual(0.6);
+  });
+});
+
 describe('multiplicity warning is informative, not constant (finding 7)', () => {
   const ast = QueryASTSchema.parse({ version: 1, subjectPlayerId: 'nikola_jokic' });
   const balance = computeBalanceDiagnostics(zeroBalance, zeroBalance);
@@ -624,9 +636,24 @@ describe('Outlier Fingerprint: expected metrics and unidentified spread (finding
     }));
 
   it('expected-rating SEs are small (46/65 per sqrt(poss)), not the full 112/158', () => {
-    expect(fingerprintMetricSe('xOffRtg', 110, { possessions: 2500, fga: 0, shots: 0 })).toBeCloseTo(X_RATING_SIGMA / 50, 9);
-    expect(fingerprintMetricSe('xNetRtg', 3, { possessions: 2500, fga: 0, shots: 0 })).toBeCloseTo(X_NET_RATING_SIGMA / 50, 9);
-    expect(fingerprintMetricSe('offRtg', 110, { possessions: 2500, fga: 0, shots: 0 })).toBeCloseTo(RATING_SIGMA / 50, 9);
+    expect(fingerprintMetricSe('xOffRtg', 110, { possessions: 2500, fga: 0, shots: 0 })).toBeCloseTo(0.92, 9); // 46 / sqrt(2500)
+    expect(fingerprintMetricSe('xNetRtg', 3, { possessions: 2500, fga: 0, shots: 0 })).toBeCloseTo(1.3, 9); // 65 / 50
+    expect(fingerprintMetricSe('offRtg', 110, { possessions: 2500, fga: 0, shots: 0 })).toBeCloseTo(2.24, 9); // 112 / 50
+    expect(fingerprintMetricSe('pace', 99, { possessions: 2500, fga: 0, shots: 0 })).toBeCloseTo(0.36, 9); // 18 / 50
+  });
+
+  it('SE constants are pinned to literal values (a changed constant must be a reviewed, calibrated change)', () => {
+    // These were MEASURED on the generator's stints (see `simulateXRatingSeCalibration`, asserted in the engine tests and
+    // `pnpm eval`). Editing one without re-measuring must fail here, not slip through a test that imports the constant.
+    expect(RATING_SIGMA).toBe(112);
+    expect(NET_RATING_SIGMA).toBe(158);
+    expect(X_RATING_SIGMA).toBe(46);
+    expect(X_NET_RATING_SIGMA).toBe(65);
+    expect(PACE_SIGMA_PER_SQRT_POSS).toBe(18);
+    // X_NET is sqrt(2) * X (independent off/def sides) rounded to an integer: 65.05 -> 65, 158.39 -> 158. Kept as literals
+    // (not derived) so displayed SEs stay byte-stable; this guard keeps them consistent with the sqrt(2) relationship.
+    expect(Math.abs(X_NET_RATING_SIGMA - Math.SQRT2 * X_RATING_SIGMA)).toBeLessThan(0.5);
+    expect(Math.abs(NET_RATING_SIGMA - Math.SQRT2 * RATING_SIGMA)).toBeLessThan(0.5);
   });
 
   it('a real extreme in an expected rating is NOT flattened to P50 any more', () => {

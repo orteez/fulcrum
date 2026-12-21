@@ -68,6 +68,14 @@ function rawTotalsMatch(sql: QueryResult['rawTotals'], oracle: ReturnType<typeof
   return true;
 }
 
+/**
+ * Golden NL cases that are KNOWN to parse wrongly, by id. Deliberately empty: the NL gate requires EVERY golden
+ * case to be an exact parse (`nlExact === total`), so one wrong parse fails `pnpm eval` (a `>= 95%` ratio let a
+ * wrong golden parse through). Adding an id here is a documented, reviewed exception (say why, and link the
+ * issue, in the commit); a listed case that starts passing is reported as `staleAllowlist` and also fails.
+ */
+const NL_EXPECTED_FAILURES: readonly string[] = [];
+
 interface GateResult {
   name: string;
   passed: boolean;
@@ -458,11 +466,13 @@ async function runEval() {
     let urlRoundTrip = 0;
     let schemaValid = 0;
     const nlFailures: string[] = [];
+    const nlFailedIds: string[] = [];
 
     for (const tc of NBA_GOLDEN_NL_CASES) {
       const compiled = compileNaturalLanguageToAst(tc.query, runner.players, NBAPlugin);
       if (!compiled.ast || compiled.state !== 'clear') {
         nlFailures.push(`${tc.id} (state=${compiled.state})`);
+        nlFailedIds.push(tc.id);
         continue;
       }
       if (QueryASTSchema.safeParse(compiled.ast).success) schemaValid++;
@@ -476,8 +486,13 @@ async function runEval() {
         compiled.ast.minPossessions === tc.expected.minPossessions &&
         JSON.stringify(compiled.ast.filter) === JSON.stringify(tc.expected.filter);
       if (ok) nlExact++;
-      else nlFailures.push(tc.id);
+      else {
+        nlFailures.push(tc.id);
+        nlFailedIds.push(tc.id);
+      }
     }
+    const nlUnexpectedFailures = nlFailedIds.filter((id) => !NL_EXPECTED_FAILURES.includes(id));
+    const nlStaleAllowlist = NL_EXPECTED_FAILURES.filter((id) => !nlFailedIds.includes(id));
 
     // Transparency contract: never default a subject, report unrecognized words, ask on ambiguity.
     let transparencyOk = 0;
@@ -515,18 +530,22 @@ async function runEval() {
     gates.push({
       name: 'NL → AST Compiler & Codec',
       passed:
-        nlAccuracy >= 95 &&
-        schemaValid === NBA_GOLDEN_NL_CASES.length &&
-        urlRoundTrip === NBA_GOLDEN_NL_CASES.length &&
+        nlUnexpectedFailures.length === 0 &&
+        nlStaleAllowlist.length === 0 &&
+        nlExact === NBA_GOLDEN_NL_CASES.length - NL_EXPECTED_FAILURES.length &&
+        schemaValid >= NBA_GOLDEN_NL_CASES.length - NL_EXPECTED_FAILURES.length &&
+        urlRoundTrip >= NBA_GOLDEN_NL_CASES.length - NL_EXPECTED_FAILURES.length &&
         transparencyOk === NL_TRANSPARENCY_CASES.length,
       metric: `${nlExact}/${NBA_GOLDEN_NL_CASES.length} (${nlAccuracy.toFixed(1)}%) exact, ${urlRoundTrip}/${NBA_GOLDEN_NL_CASES.length} codec, ${transparencyOk}/${NL_TRANSPARENCY_CASES.length} transparency`,
-      threshold: '>= 95% exact, 100% valid/codec/transparency',
+      threshold: `every golden case exact (nlExact === total, expected-failure allowlist: ${NL_EXPECTED_FAILURES.length} entries), 100% valid/codec/transparency`,
       details: {
         total: NBA_GOLDEN_NL_CASES.length,
         nlExact,
         schemaValid,
         urlRoundTrip,
         failures: nlFailures,
+        expectedFailures: NL_EXPECTED_FAILURES,
+        staleAllowlist: nlStaleAllowlist,
         transparencyFailures,
       },
     });
