@@ -158,6 +158,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
       uptimeSec: Math.round((Date.now() - bootedAt) / 1000),
       dataset: runner.stats,
       llmCompilerEnabled: Boolean(llmApiKey),
+      cache: runner.cacheStats(),
     };
   });
 

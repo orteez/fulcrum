@@ -49,7 +49,10 @@ async function runEval() {
   }
 
   const gates: GateResult[] = [];
-  const runner = await FulcrumQueryRunner.create(dataDir);
+  // Cache disabled on the audited runner so latency / oracle gates always measure real DuckDB work;
+  // the dedicated cache gate below uses its own cached runner.
+  const runner = await FulcrumQueryRunner.create(dataDir, { cacheSize: 0 });
+  const cachedRunner = await FulcrumQueryRunner.create(dataDir, { cacheSize: 256 });
 
   try {
     /* ---------------------------------------------------------------------- */
@@ -120,6 +123,47 @@ async function runEval() {
       metric: `p95=${p95Ms.toFixed(2)}ms (p50=${p50Ms.toFixed(2)}ms, max=${maxMs.toFixed(2)}ms)`,
       threshold: 'p95 < 100ms',
       details: { queries: benchmarkAsts.length, minMs, p50Ms, p95Ms, p99Ms, maxMs },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 1b: Query Result Cache (cold vs warm wall-clock, exact hit parity) */
+    /* ---------------------------------------------------------------------- */
+    const timeOne = async (ast: QueryAST) => {
+      const t0 = performance.now();
+      const res = await cachedRunner.executeQuery(ast);
+      return { ms: performance.now() - t0, res };
+    };
+    const coldRuns: Array<{ ms: number; res: Awaited<ReturnType<typeof timeOne>>['res'] }> = [];
+    for (const ast of benchmarkAsts) coldRuns.push(await timeOne(ast));
+    const statsAfterCold = cachedRunner.cacheStats();
+    const warmRuns: typeof coldRuns = [];
+    for (const ast of benchmarkAsts) warmRuns.push(await timeOne(ast));
+    const statsAfterWarm = cachedRunner.cacheStats();
+
+    const coldMs = coldRuns.map((r) => r.ms).sort((a, b) => a - b);
+    const warmMs = warmRuns.map((r) => r.ms).sort((a, b) => a - b);
+    const coldP50 = percentile(coldMs, 50);
+    const coldP95 = percentile(coldMs, 95);
+    const warmP50 = percentile(warmMs, 50);
+    const warmP95 = percentile(warmMs, 95);
+    const exactHits = warmRuns.every(
+      (w, i) => JSON.stringify(w.res) === JSON.stringify(coldRuns[i]!.res),
+    );
+    const warmHits = statsAfterWarm.hits - statsAfterCold.hits;
+    const warmMisses = statsAfterWarm.misses - statsAfterCold.misses;
+
+    gates.push({
+      name: 'Query Result Cache (warm vs cold)',
+      passed:
+        exactHits &&
+        warmHits === benchmarkAsts.length &&
+        warmMisses === 0 &&
+        statsAfterWarm.size <= statsAfterWarm.maxSize &&
+        warmP95 < 10 &&
+        warmP95 * 5 < coldP50,
+      metric: `warm p95=${warmP95.toFixed(2)}ms vs cold p50=${coldP50.toFixed(2)}ms (cold p95=${coldP95.toFixed(2)}ms), hits=${warmHits}/${benchmarkAsts.length}`,
+      threshold: 'warm p95 < 10ms & < cold p50 / 5; 100% exact hits',
+      details: { coldP50, coldP95, warmP50, warmP95, exactHits, warmHits, warmMisses, statsAfterWarm },
     });
 
     /* ---------------------------------------------------------------------- */
@@ -427,6 +471,7 @@ async function runEval() {
     }
   } finally {
     runner.close();
+    cachedRunner.close();
   }
 }
 
