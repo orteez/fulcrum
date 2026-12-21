@@ -1,14 +1,18 @@
-import { describe, expect, it, afterAll, beforeAll } from 'vitest';
+import { describe, expect, it, afterAll, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { QueryASTSchema, type QueryAST } from '@fulcrum/core';
 import {
+  astCacheKey,
   evaluateChemistryPairWithOracle,
   evaluateQueryWithOracle,
   FulcrumQueryRunner,
   generateNbaDataset,
+  LruCache,
+  resolveQueryCacheSize,
+  ResultCache,
   writeDatasetToParquet,
 } from '../index.js';
 
@@ -20,7 +24,8 @@ describe('@fulcrum/engine', () => {
   beforeAll(async () => {
     raw = generateNbaDataset({ games: 40, seed: 20260421 });
     await writeDatasetToParquet(tmpDir, { games: 40, seed: 20260421 });
-    runner = await FulcrumQueryRunner.create(tmpDir);
+    // Cache disabled so oracle-parity / concurrency tests always exercise real DuckDB SQL paths.
+    runner = await FulcrumQueryRunner.create(tmpDir, { cacheSize: 0 });
   });
 
   afterAll(() => {
@@ -396,5 +401,279 @@ describe('@fulcrum/engine', () => {
     expect(ribbons.gameSegments.length).toBeGreaterThan(0);
     expect(ribbons.continuityBands.length).toBe(6);
     expect(ribbons.queryTimeMs).toBeLessThan(100);
+  });
+
+  describe('bounded LRU result cache', () => {
+    const astFor = (over: Record<string, unknown> = {}) =>
+      QueryASTSchema.parse({
+        version: 1,
+        sport: 'nba',
+        subjectPlayerId: 'nikola_jokic',
+        wowy: { withIds: ['jamal_murray'], withoutIds: ['aaron_gordon'] },
+        filter: { type: 'context', flag: 'garbage_time', value: false },
+        minPossessions: 20,
+        customMetrics: [],
+        ...over,
+      });
+    const clutchAst = () => astFor({ filter: { type: 'context', flag: 'clutch', value: true } });
+
+    // Two independent DuckDB executions differ in wall-clock `queryTimeMs` and in the last ULPs of
+    // parallel float SUMs (x/y centroids), so cross-execution comparisons round to 10 significant digits.
+    // Cache hits vs their own cold result are still compared with strict equality.
+    const stripTiming = <T extends { queryTimeMs: number }>(v: T): unknown => {
+      const norm = (x: unknown): unknown => {
+        if (typeof x === 'number') return Number.isFinite(x) ? Number(x.toPrecision(10)) : x;
+        if (Array.isArray(x)) return x.map(norm);
+        if (x && typeof x === 'object') {
+          return Object.fromEntries(Object.entries(x).map(([k, val]) => [k, norm(val)]));
+        }
+        return x;
+      };
+      return norm({ ...v, queryTimeMs: 0 });
+    };
+    const queryAllSpy = (r: FulcrumQueryRunner) =>
+      vi.spyOn(r as unknown as { queryAll: (sql: string) => Promise<unknown> }, 'queryAll');
+
+    async function withRunner<T>(cacheSize: number, fn: (r: FulcrumQueryRunner) => Promise<T>) {
+      const r = await FulcrumQueryRunner.create(tmpDir, { cacheSize });
+      try {
+        return await fn(r);
+      } finally {
+        r.close();
+      }
+    }
+
+    it('identical AST hits the cache and equals the uncached result exactly (all endpoints)', async () => {
+      await withRunner(16, async (cached) => {
+        const ast = astFor();
+        const q1 = await cached.executeQuery(ast);
+        const c1 = await cached.executeChemistryQuery(ast);
+        const r1 = await cached.executeRibbonQuery(ast);
+        expect(cached.cacheStats()).toMatchObject({ hits: 0, misses: 3, size: 3, maxSize: 16 });
+
+        const q2 = await cached.executeQuery(ast);
+        const c2 = await cached.executeChemistryQuery(ast);
+        const r2 = await cached.executeRibbonQuery(ast);
+        expect(cached.cacheStats()).toMatchObject({ hits: 3, misses: 3, size: 3 });
+
+        // Hit is identical to the cold computation (including its recorded queryTimeMs)...
+        expect(q2).toEqual(q1);
+        expect(c2).toEqual(c1);
+        expect(r2).toEqual(r1);
+        // ...and the cold computation equals an independent uncached execution.
+        expect(stripTiming(q2)).toEqual(stripTiming(await runner.executeQuery(ast)));
+        expect(stripTiming(c2)).toEqual(stripTiming(await runner.executeChemistryQuery(ast)));
+        expect(stripTiming(r2)).toEqual(stripTiming(await runner.executeRibbonQuery(ast)));
+      });
+    });
+
+    it('meta-only differences hit (and echo the caller meta); endpoints never collide', async () => {
+      await withRunner(16, async (cached) => {
+        const base = astFor();
+        const titled = astFor({ meta: { title: 'Pet query', nlQuery: 'jokic w/ murray' } });
+        const first = await cached.executeQuery(base);
+        const second = await cached.executeQuery(titled);
+        expect(cached.cacheStats()).toMatchObject({ hits: 1, misses: 1, size: 1 });
+        expect(second.ast.meta).toEqual({ title: 'Pet query', nlQuery: 'jokic w/ murray' });
+        expect(first.ast.meta).toBeUndefined();
+        expect({ ...second, ast: base }).toEqual(first);
+
+        // Same AST on a different endpoint is a separate entry, not a collision.
+        await cached.executeChemistryQuery(titled);
+        expect(cached.cacheStats()).toMatchObject({ hits: 1, misses: 2, size: 2 });
+        await cached.executeChemistryQuery(base);
+        expect(cached.cacheStats()).toMatchObject({ hits: 2, misses: 2 });
+
+        // Canonical key ignores property order and `meta`.
+        expect(astCacheKey('query', base)).toBe(astCacheKey('query', titled));
+        const shuffled = Object.fromEntries(Object.entries(base).reverse()) as QueryAST;
+        expect(astCacheKey('query', shuffled)).toBe(astCacheKey('query', base));
+        expect(astCacheKey('query', base)).not.toBe(astCacheKey('chemistry', base));
+      });
+    });
+
+    it('different filters, minPossessions, WOWY and ribbon gameId miss', async () => {
+      await withRunner(16, async (cached) => {
+        const a = await cached.executeQuery(astFor());
+        const b = await cached.executeQuery(clutchAst());
+        await cached.executeQuery(astFor({ minPossessions: 21 }));
+        await cached.executeQuery(astFor({ wowy: { withIds: ['jamal_murray'], withoutIds: [] } }));
+        expect(cached.cacheStats()).toMatchObject({ hits: 0, misses: 4, size: 4 });
+        expect(b.cohortA.possessions).not.toBe(a.cohortA.possessions);
+
+        const rib = await cached.executeRibbonQuery(astFor());
+        const otherGame = rib.availableGames.find((g) => g.gameId !== rib.selectedGameId)!;
+        const missesBefore = cached.cacheStats().misses;
+        const ribOther = await cached.executeRibbonQuery(astFor(), otherGame.gameId);
+        expect(cached.cacheStats().misses).toBe(missesBefore + 1);
+        expect(ribOther.selectedGameId).toBe(otherGame.gameId);
+        await cached.executeRibbonQuery(astFor(), otherGame.gameId);
+        expect(cached.cacheStats().hits).toBe(1);
+      });
+    });
+
+    it('evicts the least-recently-used entry first (runner + LruCache)', async () => {
+      await withRunner(2, async (cached) => {
+        const A = astFor();
+        const B = clutchAst();
+        const C = astFor({ minPossessions: 30 });
+        await cached.executeQuery(A); // [A]
+        await cached.executeQuery(B); // [A, B]
+        await cached.executeQuery(A); // hit -> A most recent: [B, A]
+        await cached.executeQuery(C); // evicts B: [A, C]
+        expect(cached.cacheStats()).toMatchObject({ hits: 1, misses: 3, size: 2, maxSize: 2 });
+
+        await cached.executeQuery(A); // still cached
+        expect(cached.cacheStats().hits).toBe(2);
+        await cached.executeQuery(B); // was evicted -> miss, evicts C
+        expect(cached.cacheStats()).toMatchObject({ hits: 2, misses: 4, size: 2 });
+        await cached.executeQuery(C); // evicted by B -> miss
+        expect(cached.cacheStats().misses).toBe(5);
+      });
+
+      const lru = new LruCache<number>(3);
+      lru.set('a', 1);
+      lru.set('b', 2);
+      lru.set('c', 3);
+      expect(lru.get('a')).toBe(1); // refresh a
+      lru.set('d', 4); // evicts b
+      expect(lru.keys()).toEqual(['c', 'a', 'd']);
+      expect(lru.has('b')).toBe(false);
+      lru.set('c', 30); // overwrite refreshes recency without growing
+      expect(lru.keys()).toEqual(['a', 'd', 'c']);
+      expect(lru.size).toBe(3);
+    });
+
+    it('executes concurrent identical requests exactly once (in-flight dedupe)', async () => {
+      await withRunner(16, async (cached) => {
+        const spy = queryAllSpy(cached);
+        const ast = astFor();
+        const results = await Promise.all(Array.from({ length: 12 }, () => cached.executeQuery(ast)));
+        // One execution = 4 isolated DuckDB statements (off, def, zones, dots).
+        expect(spy).toHaveBeenCalledTimes(4);
+        expect(cached.cacheStats()).toMatchObject({ hits: 11, misses: 1, size: 1 });
+        for (const r of results) expect(r).toEqual(results[0]);
+        // Sharers get independent copies, not the same object.
+        expect(results[0]).not.toBe(results[1]);
+        expect(results[0]!.cohortA).not.toBe(results[1]!.cohortA);
+
+        spy.mockClear();
+        await Promise.all([
+          cached.executeChemistryQuery(ast),
+          cached.executeChemistryQuery(ast),
+          cached.executeRibbonQuery(ast),
+          cached.executeRibbonQuery(ast),
+        ]);
+        expect(spy).toHaveBeenCalledTimes(3 + 2); // chemistry: 3 statements, ribbons: season + game
+      });
+    });
+
+    it('evicts rejected in-flight computations so failures are never cached', async () => {
+      await withRunner(16, async (cached) => {
+        const ghost = astFor({ subjectPlayerId: 'nobody_here' });
+        const settled = await Promise.allSettled([
+          cached.executeQuery(ghost),
+          cached.executeQuery(ghost),
+        ]);
+        expect(settled.map((s) => s.status)).toEqual(['rejected', 'rejected']);
+        expect(cached.cacheStats()).toMatchObject({ hits: 1, misses: 1, size: 0 });
+        await expect(cached.executeQuery(ghost)).rejects.toThrow(/Unknown subjectPlayerId/);
+        expect(cached.cacheStats()).toMatchObject({ misses: 2, size: 0 });
+      });
+
+      const cache = new ResultCache(4);
+      let calls = 0;
+      await expect(
+        cache.getOrCompute('k', async () => {
+          calls += 1;
+          throw new Error('boom');
+        }),
+      ).rejects.toThrow('boom');
+      await expect(cache.getOrCompute('k', async () => ({ ok: ++calls }))).resolves.toEqual({ ok: 2 });
+      expect(cache.stats()).toMatchObject({ size: 1, misses: 2, hits: 0 });
+    });
+
+    it('stays correct and counts nothing when disabled (size 0)', async () => {
+      await withRunner(0, async (off) => {
+        const spy = queryAllSpy(off);
+        const ast = astFor();
+        const a = await off.executeQuery(ast);
+        const b = await off.executeQuery(ast);
+        expect(spy).toHaveBeenCalledTimes(8); // both executions hit DuckDB
+        expect(off.cacheStats()).toEqual({ hits: 0, misses: 0, size: 0, maxSize: 0 });
+        expect(stripTiming(a)).toEqual(stripTiming(b));
+        expect(stripTiming(a)).toEqual(stripTiming(await runner.executeQuery(ast)));
+      });
+    });
+
+    it('returns private clones: mutating a result cannot poison the cache', async () => {
+      await withRunner(16, async (cached) => {
+        const ast = astFor();
+        const miss = await cached.executeQuery(ast);
+        const pristine = structuredClone(miss);
+
+        // Mutate the cold (miss) result, then a subsequent hit result.
+        miss.cohortA.netRtg = 9999;
+        miss.deltaCourt.shotDots.length = 0;
+        miss.ast.wowy.withIds.push('hacked');
+        const hit1 = await cached.executeQuery(ast);
+        expect(hit1).toEqual(pristine);
+        hit1.cohortB.possessions = -1;
+        hit1.footnote = 'tampered';
+        hit1.deltaCourt.zones.pop();
+        const hit2 = await cached.executeQuery(ast);
+        expect(hit2).toEqual(pristine);
+
+        const chem = await cached.executeChemistryQuery(ast);
+        const chemPristine = structuredClone(chem);
+        chem.nodes.length = 0;
+        expect(await cached.executeChemistryQuery(ast)).toEqual(chemPristine);
+
+        const rib = await cached.executeRibbonQuery(ast);
+        const ribPristine = structuredClone(rib);
+        rib.gameSegments.length = 0;
+        rib.seasonGames[0]!.netRtg = -1;
+        expect(await cached.executeRibbonQuery(ast)).toEqual(ribPristine);
+      });
+    });
+
+    it('matches uncached results under 12 overlapping mixed cached requests', async () => {
+      await withRunner(32, async (cached) => {
+        const asts = [astFor(), clutchAst(), astFor({ minPossessions: 40 })];
+        const out = await Promise.all(
+          asts.flatMap((a) => [
+            cached.executeQuery(a),
+            cached.executeChemistryQuery(a),
+            cached.executeRibbonQuery(a),
+            cached.executeQuery(a),
+          ]),
+        );
+        expect(out).toHaveLength(12);
+        expect(cached.cacheStats()).toMatchObject({ hits: 3, misses: 9, size: 9 });
+        for (let i = 0; i < asts.length; i++) {
+          const [q, c, r] = [out[i * 4], out[i * 4 + 1], out[i * 4 + 2]] as [
+            Awaited<ReturnType<typeof runner.executeQuery>>,
+            Awaited<ReturnType<typeof runner.executeChemistryQuery>>,
+            Awaited<ReturnType<typeof runner.executeRibbonQuery>>,
+          ];
+          expect(stripTiming(q)).toEqual(stripTiming(await runner.executeQuery(asts[i]!)));
+          expect(stripTiming(c)).toEqual(stripTiming(await runner.executeChemistryQuery(asts[i]!)));
+          expect(stripTiming(r)).toEqual(stripTiming(await runner.executeRibbonQuery(asts[i]!)));
+        }
+      });
+    });
+
+    it('normalizes QUERY_CACHE_SIZE (trim, empty -> default, 0 disables, invalid -> default)', () => {
+      expect(resolveQueryCacheSize(undefined, undefined)).toBe(256);
+      expect(resolveQueryCacheSize(undefined, '')).toBe(256);
+      expect(resolveQueryCacheSize(undefined, '   ')).toBe(256);
+      expect(resolveQueryCacheSize(undefined, ' 32 ')).toBe(32);
+      expect(resolveQueryCacheSize(undefined, '0')).toBe(0);
+      expect(resolveQueryCacheSize(undefined, '-5')).toBe(256);
+      expect(resolveQueryCacheSize(undefined, '1.5')).toBe(256);
+      expect(resolveQueryCacheSize(undefined, 'abc')).toBe(256);
+      expect(resolveQueryCacheSize(8, '32')).toBe(8); // explicit option wins
+      expect(resolveQueryCacheSize(0, '32')).toBe(0);
+    });
   });
 });

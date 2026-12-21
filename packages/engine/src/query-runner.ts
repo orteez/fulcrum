@@ -27,6 +27,12 @@ import {
   type TeamMeta,
   type ZoneRawAggregate,
 } from '@fulcrum/core';
+import {
+  astCacheKey,
+  resolveQueryCacheSize,
+  ResultCache,
+  type QueryCacheStats,
+} from './result-cache.js';
 import { compileFilterNodeToSql, compileQueryAstToSql } from './sql-compiler.js';
 
 function num(v: unknown): number {
@@ -107,6 +113,14 @@ function varsForCohort(m: ReturnType<typeof buildCohortMetrics>): Record<CustomM
   };
 }
 
+export interface FulcrumQueryRunnerOptions {
+  /**
+   * Max completed results kept per runner (LRU, shared across query / chemistry / ribbons).
+   * `0` disables caching. Defaults to env `QUERY_CACHE_SIZE`, then 256.
+   */
+  cacheSize?: number;
+}
+
 export interface DatasetStats {
   stints: number;
   events: number;
@@ -122,6 +136,7 @@ export interface DatasetStats {
 export class FulcrumQueryRunner {
   private readonly playerMap: Map<string, PlayerMeta>;
   private readonly teamMap: Map<string, TeamMeta>;
+  private readonly cache: ResultCache;
 
   private constructor(
     private readonly instance: DuckDBInstance,
@@ -129,7 +144,9 @@ export class FulcrumQueryRunner {
     public readonly teams: TeamMeta[],
     public readonly stats: DatasetStats,
     private readonly leagueBaselines: PlayerLeagueBaseline[],
+    cacheSize: number,
   ) {
+    this.cache = new ResultCache(cacheSize);
     this.playerMap = new Map(players.map((p) => [p.id, p]));
     this.teamMap = new Map(teams.map((t) => [t.id, t]));
   }
@@ -138,7 +155,10 @@ export class FulcrumQueryRunner {
     return runQueryAll(this.instance, sql);
   }
 
-  static async create(dataDir: string): Promise<FulcrumQueryRunner> {
+  static async create(
+    dataDir: string,
+    options: FulcrumQueryRunnerOptions = {},
+  ): Promise<FulcrumQueryRunner> {
     const instance = await DuckDBInstance.create(':memory:');
     const setupConn = await instance.connect();
 
@@ -346,10 +366,48 @@ export class FulcrumQueryRunner {
       return { playerId: p.id, metrics };
     });
 
-    return new FulcrumQueryRunner(instance, players, teams, stats, leagueBaselines);
+    const cacheSize = resolveQueryCacheSize(options.cacheSize, process.env['QUERY_CACHE_SIZE']);
+    return new FulcrumQueryRunner(instance, players, teams, stats, leagueBaselines, cacheSize);
   }
 
+  /** Cache counters; one LRU of `maxSize` entries is shared by query, chemistry and ribbons. */
+  cacheStats(): QueryCacheStats {
+    return this.cache.stats();
+  }
+
+  /** Drops every cached result and resets counters (e.g. before cold-latency benchmarking). */
+  clearCache(): void {
+    this.cache.clear();
+  }
+
+  /**
+   * Cached WOWY query. Results are keyed by the validated AST (key-order independent, `meta` ignored),
+   * de-duplicated while in flight, and always returned as private clones.
+   */
   async executeQuery(rawAst: QueryAST): Promise<QueryResult> {
+    const ast = QueryASTSchema.parse(rawAst);
+    const result = await this.cache.getOrCompute(astCacheKey('query', ast), () =>
+      this.computeQuery(ast),
+    );
+    // `meta` is not part of the key, so echo the caller's own AST back.
+    result.ast = ast;
+    return result;
+  }
+
+  async executeChemistryQuery(rawAst: QueryAST): Promise<ChemistryGraphData> {
+    const ast = QueryASTSchema.parse(rawAst);
+    return this.cache.getOrCompute(astCacheKey('chemistry', ast), () =>
+      this.computeChemistryQuery(ast),
+    );
+  }
+
+  async executeRibbonQuery(rawAst: QueryAST, requestedGameId?: string): Promise<StintRibbonData> {
+    const ast = QueryASTSchema.parse(rawAst);
+    const key = astCacheKey('ribbons', ast, { gameId: requestedGameId ?? null });
+    return this.cache.getOrCompute(key, () => this.computeRibbonQuery(ast, requestedGameId));
+  }
+
+  private async computeQuery(rawAst: QueryAST): Promise<QueryResult> {
     const startMs = performance.now();
     const ast = QueryASTSchema.parse(rawAst);
     const plugin = getSportPlugin(ast.sport);
@@ -648,7 +706,7 @@ export class FulcrumQueryRunner {
    * Computes the Interactive Chemistry Graph for the subject player's team using
    * single-scan DuckDB conditional aggregation across all roster nodes and pairs.
    */
-  async executeChemistryQuery(rawAst: QueryAST): Promise<ChemistryGraphData> {
+  private async computeChemistryQuery(rawAst: QueryAST): Promise<ChemistryGraphData> {
     const startMs = performance.now();
     const ast = QueryASTSchema.parse(rawAst);
     const plugin = getSportPlugin(ast.sport);
@@ -789,7 +847,10 @@ export class FulcrumQueryRunner {
    * Computes Game Stint Ribbons + Lineup Continuity Bands + Season Trend Ribbons
    * for the subject player's team, highlighting stints matching Cohort A.
    */
-  async executeRibbonQuery(rawAst: QueryAST, requestedGameId?: string): Promise<StintRibbonData> {
+  private async computeRibbonQuery(
+    rawAst: QueryAST,
+    requestedGameId?: string,
+  ): Promise<StintRibbonData> {
     const startMs = performance.now();
     const ast = QueryASTSchema.parse(rawAst);
     const plugin = getSportPlugin(ast.sport);

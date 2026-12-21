@@ -19,3 +19,4 @@ Use [`0000-template.md`](./0000-template.md) when proposing new ADRs.
 | [0011](./0011-pnpm-monorepo-package-boundaries.md) | pnpm Monorepo with Layered Package Boundaries | Accepted | 2026-12-20 | `@fulcrum/web` depends only on `core`; `pnpm build` passes across 5 packages |
 | [0012](./0012-stateless-fastify-api-contract.md) | Stateless Fastify API Contract | Accepted | 2026-12-20 | Gate #4: 100% route pass & `< 100ms`; malformed input → `400`, never `500` |
 | [0013](./0013-react-d3-client-rendering-and-broadcast-export.md) | React-Owned SVG Rendering, D3 as Math Library & Client-Side Export | Accepted | 2026-12-20 | Zero `d3.select` in `apps/web`; 1600×900 SVG / 2× PNG export with no server rendering |
+| [0016](./0016-query-result-caching.md) | Bounded In-Memory Query Result Cache | Accepted | 2026-12-20 | Warm p95 `< 10ms` & `< cold p50 / 5`; 100% exact cache hits; 12 concurrent identical requests execute once |
