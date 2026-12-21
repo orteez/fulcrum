@@ -108,7 +108,62 @@ describe('@fulcrum/engine', () => {
       expect(sqlRes.cohortB.defRtg, `${q.name} B defRtg`).toBeCloseTo(oracle.cohortB.defRtg, 5);
       expect(sqlRes.cohortA.xOffRtg, `${q.name} A xOffRtg`).toBeCloseTo(oracle.cohortA.xOffRtg, 4);
       expect(sqlRes.cohortA.tsPct, `${q.name} A tsPct`).toBeCloseTo(oracle.cohortA.tsPct, 5);
+      expect(sqlRes.fingerprint?.items.length).toBe(16);
       expect(sqlRes.queryTimeMs, `${q.name} latency`).toBeLessThan(100);
     }
+  });
+
+  it('computes Chemistry Graph matching brute-force pair oracle under 100ms', async () => {
+    const ast = QueryASTSchema.parse({
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: ['jamal_murray'], withoutIds: [] },
+      filter: { type: 'context', flag: 'garbage_time', value: false },
+      minPossessions: 20,
+      customMetrics: [],
+    });
+
+    const graph = await runner.executeChemistryQuery(ast);
+    expect(graph.nodes.length).toBe(6);
+    expect(graph.edges.length).toBeGreaterThan(0);
+    expect(graph.queryTimeMs).toBeLessThan(100);
+
+    const edge = graph.edges.find(
+      (e) =>
+        (e.source === 'nikola_jokic' && e.target === 'jamal_murray') ||
+        (e.source === 'jamal_murray' && e.target === 'nikola_jokic'),
+    );
+    expect(edge).toBeDefined();
+
+    const { evaluateChemistryPairWithOracle } = await import('../reference-oracle.js');
+    const oracle = evaluateChemistryPairWithOracle(
+      'den',
+      'nikola_jokic',
+      'jamal_murray',
+      ast.filter,
+      raw.stints,
+    );
+    expect(edge?.sharedPossessions).toBe(oracle.sharedPossessions);
+    expect(edge?.netRtg).toBeCloseTo(oracle.netRtg, 4);
+  });
+
+  it('computes Stint Ribbons and continuity bands under 100ms', async () => {
+    const ast = QueryASTSchema.parse({
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: ['jamal_murray'], withoutIds: [] },
+      filter: { type: 'context', flag: 'garbage_time', value: false },
+      minPossessions: 20,
+      customMetrics: [],
+    });
+
+    const ribbons = await runner.executeRibbonQuery(ast);
+    expect(ribbons.seasonGames.length).toBeGreaterThan(0);
+    expect(ribbons.selectedGameId).toBeTruthy();
+    expect(ribbons.gameSegments.length).toBeGreaterThan(0);
+    expect(ribbons.continuityBands.length).toBe(6);
+    expect(ribbons.queryTimeMs).toBeLessThan(100);
   });
 });

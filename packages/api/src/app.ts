@@ -182,6 +182,70 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     }
   });
 
+  app.post('/api/chemistry', async (req, reply) => {
+    const parsed = QueryASTSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid QueryAST payload', issues: parsed.error.issues });
+    }
+    try {
+      return await runner.executeChemistryQuery(parsed.data);
+    } catch (err) {
+      return reply.status(400).send({
+        error: err instanceof Error ? err.message : 'Chemistry query failed',
+      });
+    }
+  });
+
+  app.get('/api/chemistry', async (req, reply) => {
+    const query = req.query as { ast?: string };
+    const decoded = decodeAstFromUrlParam(query.ast);
+    if (!decoded) {
+      return reply.status(400).send({
+        error: 'Missing or invalid URL-encoded "ast" query parameter',
+      });
+    }
+    try {
+      return await runner.executeChemistryQuery(decoded);
+    } catch (err) {
+      return reply.status(400).send({
+        error: err instanceof Error ? err.message : 'Chemistry query failed',
+      });
+    }
+  });
+
+  app.post('/api/ribbons', async (req, reply) => {
+    const body = req.body as { ast?: unknown; gameId?: string } | undefined;
+    const rawAst = body && 'ast' in body ? body.ast : req.body;
+    const parsed = QueryASTSchema.safeParse(rawAst);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid QueryAST payload', issues: parsed.error.issues });
+    }
+    try {
+      return await runner.executeRibbonQuery(parsed.data, body?.gameId);
+    } catch (err) {
+      return reply.status(400).send({
+        error: err instanceof Error ? err.message : 'Ribbons query failed',
+      });
+    }
+  });
+
+  app.get('/api/ribbons', async (req, reply) => {
+    const query = req.query as { ast?: string; gameId?: string };
+    const decoded = decodeAstFromUrlParam(query.ast);
+    if (!decoded) {
+      return reply.status(400).send({
+        error: 'Missing or invalid URL-encoded "ast" query parameter',
+      });
+    }
+    try {
+      return await runner.executeRibbonQuery(decoded, query.gameId);
+    } catch (err) {
+      return reply.status(400).send({
+        error: err instanceof Error ? err.message : 'Ribbons query failed',
+      });
+    }
+  });
+
   if (staticDir && fs.existsSync(staticDir)) {
     const resolvedStatic = path.resolve(staticDir);
     await app.register(fastifyStatic, {

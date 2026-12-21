@@ -314,7 +314,10 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result }) => {
                 mode === 'freq'
                   ? formatSigned(z.freqDelta * 100, '%', 1)
                   : formatSigned(z.ppsDelta, '', 2);
-              const ly = sy(z.cy) + (z.zoneId === 'atb_3' ? 0 : 0.4);
+              const ly =
+                z.zoneId === 'paint'
+                  ? sy(z.cy) - 2.4
+                  : sy(z.cy) + (z.zoneId === 'atb_3' ? 0 : 0.4);
               const labelY = z.zoneId === 'rim' ? sy(2.8) : ly;
               const isCorner = z.zoneId.startsWith('corner_');
               return (

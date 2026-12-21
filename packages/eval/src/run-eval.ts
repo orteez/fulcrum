@@ -10,12 +10,14 @@ import {
   type QueryAST,
 } from '@fulcrum/core';
 import {
+  evaluateChemistryPairWithOracle,
   evaluateQueryWithOracle,
   FulcrumQueryRunner,
   generateNbaDataset,
   writeDatasetToParquet,
 } from '@fulcrum/engine';
 import { createServer, NBA_PRESET_QUERIES } from '@fulcrum/api';
+import { validateAdrs } from './adr-validator.js';
 
 function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -296,6 +298,70 @@ async function runEval() {
         metric: `${apiPassed}/${checks.length} passed, max=${maxApiMs.toFixed(2)}ms`,
         threshold: '100% pass & < 100ms',
         details: { checks },
+      });
+
+      /* -------------------------------------------------------------------- */
+      /* Gate 5: ADR Governance Audit                                         */
+      /* -------------------------------------------------------------------- */
+      const adrRes = validateAdrs(repoRoot);
+      gates.push({
+        name: 'ADR Governance Audit',
+        passed: adrRes.passed,
+        metric: adrRes.passed
+          ? `${adrRes.count}/${adrRes.count} valid & indexed`
+          : `${adrRes.errors.length} error(s)`,
+        threshold: '100% sequential & indexed',
+        details: { count: adrRes.count, errors: adrRes.errors },
+      });
+
+      /* -------------------------------------------------------------------- */
+      /* Gate 6: Chemistry & Ribbons Latency + Pair Oracle Parity             */
+      /* -------------------------------------------------------------------- */
+      const chemPreset = NBA_PRESET_QUERIES[0]!;
+      const encodedChem = encodeURIComponent(encodeAstToUrlParam(chemPreset.ast));
+      const tChem = performance.now();
+      const chemResp = await app.inject({ method: 'GET', url: `/api/chemistry?ast=${encodedChem}` });
+      const chemMs = Number((performance.now() - tChem).toFixed(2));
+      const chemBody = chemResp.json() as {
+        nodes: unknown[];
+        edges: Array<{ source: string; target: string; sharedPossessions: number; netRtg: number }>;
+      };
+
+      const tRib = performance.now();
+      const ribResp = await app.inject({ method: 'GET', url: `/api/ribbons?ast=${encodedChem}` });
+      const ribMs = Number((performance.now() - tRib).toFixed(2));
+      const ribBody = ribResp.json() as { gameSegments: unknown[]; continuityBands: unknown[] };
+
+      const pairEdge = chemBody.edges.find(
+        (e) =>
+          (e.source === 'nikola_jokic' && e.target === 'jamal_murray') ||
+          (e.source === 'jamal_murray' && e.target === 'nikola_jokic'),
+      );
+      const pairOracle = evaluateChemistryPairWithOracle(
+        'den',
+        'nikola_jokic',
+        'jamal_murray',
+        chemPreset.ast.filter,
+        oracleData.stints,
+      );
+      const pairMatch =
+        pairEdge !== undefined &&
+        pairEdge.sharedPossessions === pairOracle.sharedPossessions &&
+        approxEq(pairEdge.netRtg, pairOracle.netRtg);
+
+      gates.push({
+        name: 'Chemistry & Ribbons Audit',
+        passed:
+          chemResp.statusCode === 200 &&
+          ribResp.statusCode === 200 &&
+          chemMs < 100 &&
+          ribMs < 100 &&
+          pairMatch &&
+          ribBody.gameSegments.length > 0 &&
+          ribBody.continuityBands.length === 6,
+        metric: `chem=${chemMs.toFixed(1)}ms, rib=${ribMs.toFixed(1)}ms, pairOracle=${pairMatch ? '100%' : 'FAIL'}`,
+        threshold: '< 100ms & exact pair parity',
+        details: { chemMs, ribMs, pairMatch, pairEdge, pairOracle },
       });
     } finally {
       await app.close();

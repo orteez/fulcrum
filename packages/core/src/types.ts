@@ -1,6 +1,7 @@
 import type { QueryAST } from './ast/query-ast.js';
 import type { DeltaCourtData } from './transforms/delta-court.js';
 import type { CohortMetrics } from './transforms/split-card.js';
+import type { OutlierFingerprintData } from './transforms/fingerprint.js';
 import type { PlayerMeta, TeamMeta } from './schema/player.js';
 import type { ContextFlagDef, MetricDef, ShotZoneDef, SurfaceGeometry } from './plugins/sport-plugin.js';
 
@@ -25,6 +26,7 @@ export interface QueryResult {
     customMetrics: Record<string, number>;
   };
   deltaCourt: DeltaCourtData;
+  fingerprint?: OutlierFingerprintData;
   lowSampleWarning: boolean;
   dateRange: {
     start: string | null;

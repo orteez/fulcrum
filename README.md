@@ -10,9 +10,17 @@ Monorepo built with **pnpm**, strict **TypeScript**, **DuckDB + Parquet**, **Fas
 | --- | --- |
 | `@fulcrum/core` | Universal sport-agnostic `Stint` / `SportEvent` Zod schemas, `SportPlugin` interface + `NBAPlugin`, URL-serializable `QueryAST` (v1), safe custom metric expression parser (no `eval()`), chart data transforms, and dual NL → AST semantic compiler. |
 | `@fulcrum/engine` | DuckDB + Parquet OLAP engine (`@duckdb/node-api`), deterministic synthetic NBA dataset generator (with causal teammate chemistry effects), safe AST → SQL compiler (`list_has_all`, `list_has_any`), and independent brute-force TypeScript reference oracle. |
-| `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query` (`POST` & URL-encoded `GET ?ast=...`), plus optional static SPA hosting for single-container self-hosting. |
-| `@fulcrum/web` | Responsive Desktop **Workbench Mode** & Mobile **Card Mode** UI featuring the NL → Filter Chip bar, expandable Power-User AST Workbench, **WOWY Delta Court** (diverging heatmap + directional shift vectors + centroid shift), **Luck-Adjusted Split Card** (95% CI halos + shooting-luck ghosts), and 1-click SVG / 2× PNG Broadcast Card export. |
-| `@fulcrum/eval` | Automated self-evaluation suite producing quantitative measurables (`eval-report.json`) for OLAP latency, oracle accuracy, NL compiler accuracy, URL codec parity, and API health. |
+| `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query`, `/api/chemistry`, and `/api/ribbons` (`GET` & `POST`), plus optional static SPA hosting for single-container self-hosting. |
+| `@fulcrum/web` | Responsive Desktop **Workbench Mode** & Mobile **Card Mode** UI featuring the NL → Filter Chip bar, expandable Power-User AST Workbench, **WOWY Delta Court**, **Luck-Adjusted Split Card**, **Outlier Fingerprint Strip** (16-metric percentile strip), **Interactive Chemistry Graph** (force-directed click-to-toggle network), **Stint Ribbons** (game/season timeline + lineup continuity bands), and 1-click SVG / 2× PNG Broadcast Card export. |
+| `@fulcrum/eval` | Automated self-evaluation suite producing quantitative measurables (`eval-report.json`) for OLAP latency, oracle accuracy, NL compiler accuracy, API health, Chemistry/Ribbons parity, and **ADR governance**. |
+
+## Architecture Decision Records (ADRs)
+
+All key architectural decisions are tracked in [`docs/adr/INDEX.md`](./docs/adr/INDEX.md) and machine-verified for sequential IDs, required sections, and index parity:
+
+```bash
+pnpm adr:check
+```
 
 ## Self-Hosting with Docker (Cloud-Agnostic)
 
@@ -35,7 +43,8 @@ LLM_API_KEY=... LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini doc
 ```bash
 pnpm install
 pnpm seed        # Generate ./data/*.parquet
-pnpm check       # Run typecheck, lint, test, build, and eval gates
+pnpm adr:check   # Validate docs/adr/ records and INDEX.md parity
+pnpm check       # Run build, typecheck, lint, test, and all 6 eval gates
 pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 ```
 
@@ -45,3 +54,5 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 - **Oracle Accuracy Audit**: 12 complex queries comparing DuckDB SQL vs brute-force TypeScript oracle — gate: `100%` exact parity
 - **NL → AST Compiler & URL Codec**: 26 golden queries — gate: `>= 95%` exact match, `100%` Zod valid & lossless codec round-trip
 - **API End-to-End Audit**: Fastify route tests — gate: `100%` pass & `< 100ms`
+- **ADR Governance Audit**: Validates sequential ADRs, metadata, sections, and `INDEX.md` parity — gate: `100%`
+- **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency & pair oracle parity — gate: `< 100ms` & exact match

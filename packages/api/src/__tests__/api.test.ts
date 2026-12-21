@@ -88,4 +88,26 @@ describe('@fulcrum/api', () => {
     });
     expect(badGet.statusCode).toBe(400);
   });
+
+  it('GET /api/chemistry and GET /api/ribbons return valid graph and timeline data', async () => {
+    const preset = NBA_PRESET_QUERIES[0]!;
+    const encoded = encodeURIComponent(encodeAstToUrlParam(preset.ast));
+
+    const chemRes = await app.inject({ method: 'GET', url: `/api/chemistry?ast=${encoded}` });
+    expect(chemRes.statusCode).toBe(200);
+    const chemBody = chemRes.json();
+    expect(chemBody.nodes.length).toBe(6);
+    expect(chemBody.edges.length).toBeGreaterThan(0);
+
+    const ribRes = await app.inject({ method: 'GET', url: `/api/ribbons?ast=${encoded}` });
+    expect(ribRes.statusCode).toBe(200);
+    const ribBody = ribRes.json();
+    expect(ribBody.seasonGames.length).toBeGreaterThan(0);
+    expect(ribBody.continuityBands.length).toBe(6);
+    expect(ribBody.gameSegments.length).toBeGreaterThan(0);
+
+    const qRes = await app.inject({ method: 'GET', url: `/api/query?ast=${encoded}` });
+    expect(qRes.statusCode).toBe(200);
+    expect(qRes.json().fingerprint.items.length).toBe(16);
+  });
 });

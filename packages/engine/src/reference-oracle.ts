@@ -242,3 +242,75 @@ export function evaluateQueryWithOracle(
     zoneCountsB,
   };
 }
+
+export interface ChemistryPairOracleResult {
+  sharedPossessions: number;
+  offRtg: number;
+  defRtg: number;
+  netRtg: number;
+}
+
+/**
+ * Independent brute-force TypeScript oracle computing exact shared possessions
+ * and ratings for a teammate pair on a given team under an optional FilterNode.
+ */
+export function evaluateChemistryPairWithOracle(
+  teamId: string,
+  playerA: string,
+  playerB: string,
+  filter: FilterNode | undefined,
+  stints: readonly Stint[],
+): ChemistryPairOracleResult {
+  let offPoss = 0;
+  let offPts = 0;
+  let defPoss = 0;
+  let defPts = 0;
+
+  for (const s of stints) {
+    if (s.offense_team_id === teamId && s.offense_ids.includes(playerA) && s.offense_ids.includes(playerB)) {
+      const ok =
+        !filter ||
+        matchesFilter(filter, {
+          teamIds: s.offense_ids,
+          oppIds: s.defense_ids,
+          contextFlags: s.context_flags,
+          scoreDiff: s.score_diff,
+          period: s.period,
+          durationSec: s.duration_sec,
+          possessions: s.possessions,
+          gameDate: s.game_date,
+        });
+      if (ok) {
+        offPoss += s.possessions;
+        offPts += s.points;
+      }
+    }
+    if (s.defense_team_id === teamId && s.defense_ids.includes(playerA) && s.defense_ids.includes(playerB)) {
+      const ok =
+        !filter ||
+        matchesFilter(filter, {
+          teamIds: s.defense_ids,
+          oppIds: s.offense_ids,
+          contextFlags: s.context_flags,
+          scoreDiff: -s.score_diff,
+          period: s.period,
+          durationSec: s.duration_sec,
+          possessions: s.possessions,
+          gameDate: s.game_date,
+        });
+      if (ok) {
+        defPoss += s.possessions;
+        defPts += s.points;
+      }
+    }
+  }
+
+  const offRtg = offPoss > 0 ? (offPts / offPoss) * 100 : 0;
+  const defRtg = defPoss > 0 ? (defPts / defPoss) * 100 : 0;
+  return {
+    sharedPossessions: Math.round(offPoss),
+    offRtg,
+    defRtg,
+    netRtg: offRtg - defRtg,
+  };
+}

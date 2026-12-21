@@ -1,24 +1,43 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  addPlayerToWowy,
   decodeAstFromUrlParam,
   encodeAstToUrlParam,
+  removePlayerFromWowy,
+  type ChemistryGraphData,
   type MetaResponse,
   type PresetQuery,
   type QueryAST,
   type QueryResult,
+  type StintRibbonData,
 } from '@fulcrum/core';
-import { compileNlQuery, executeQueryAst, fetchMeta } from './api/client';
+import {
+  compileNlQuery,
+  executeQueryAst,
+  fetchChemistryGraph,
+  fetchMeta,
+  fetchStintRibbons,
+} from './api/client';
 import { QueryBar } from './components/QueryBar';
 import { FilterChipBar } from './components/FilterChipBar';
 import { WowyDeltaCourt } from './components/WowyDeltaCourt';
 import { LuckSplitCard } from './components/LuckSplitCard';
+import { OutlierFingerprintStrip } from './components/OutlierFingerprintStrip';
+import { ChemistryGraph } from './components/ChemistryGraph';
+import { StintRibbons } from './components/StintRibbons';
 import { exportBroadcastPng, exportBroadcastSvg } from './components/BroadcastExport';
+
+type ActiveTab = 'wowy' | 'chemistry' | 'ribbons';
 
 export const App: React.FC = () => {
   const [meta, setMeta] = useState<MetaResponse | null>(null);
   const [ast, setAst] = useState<QueryAST | null>(null);
   const [nlText, setNlText] = useState('');
   const [result, setResult] = useState<QueryResult | null>(null);
+  const [chemistry, setChemistry] = useState<ChemistryGraphData | null>(null);
+  const [ribbons, setRibbons] = useState<StintRibbonData | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('wowy');
+  const [selectedGameId, setSelectedGameId] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [layoutMode, setLayoutMode] = useState<'workbench' | 'card'>('workbench');
@@ -31,6 +50,12 @@ export const App: React.FC = () => {
     stintsCount?: number;
   }>({});
 
+  const playerNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of meta?.players ?? []) m.set(p.id, p.shortName);
+    return m;
+  }, [meta?.players]);
+
   const syncAstToUrl = useCallback((nextAst: QueryAST) => {
     try {
       const encoded = encodeAstToUrlParam(nextAst);
@@ -42,18 +67,26 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const runQuery = useCallback(
-    async (nextAst: QueryAST) => {
+  const runTabQueries = useCallback(
+    async (nextAst: QueryAST, tab: ActiveTab, gameId?: string) => {
       setLoading(true);
       setError(null);
       syncAstToUrl(nextAst);
       try {
-        const res = await executeQueryAst(nextAst);
-        setResult(res);
-        setTelemetry((prev) => ({
-          ...prev,
-          queryTimeMs: res.queryTimeMs,
-        }));
+        if (tab === 'wowy') {
+          const res = await executeQueryAst(nextAst);
+          setResult(res);
+          setTelemetry((prev) => ({ ...prev, queryTimeMs: res.queryTimeMs }));
+        } else if (tab === 'chemistry') {
+          const chem = await fetchChemistryGraph(nextAst);
+          setChemistry(chem);
+          setTelemetry((prev) => ({ ...prev, queryTimeMs: chem.queryTimeMs }));
+        } else {
+          const rib = await fetchStintRibbons(nextAst, gameId);
+          setRibbons(rib);
+          setSelectedGameId(rib.selectedGameId ?? undefined);
+          setTelemetry((prev) => ({ ...prev, queryTimeMs: rib.queryTimeMs }));
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Query failed');
       } finally {
@@ -78,7 +111,7 @@ export const App: React.FC = () => {
         if (initialAst) {
           setAst(initialAst);
           setNlText(initialAst.meta?.nlQuery ?? m.presets[0]?.nlQuery ?? '');
-          void runQuery(initialAst);
+          void runTabQueries(initialAst, 'wowy');
         }
       })
       .catch((err) => {
@@ -87,14 +120,50 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [runQuery]);
+  }, [runTabQueries]);
 
   const handleAstChange = useCallback(
     (next: QueryAST) => {
       setAst(next);
-      void runQuery(next);
+      void runTabQueries(next, activeTab, activeTab === 'ribbons' ? selectedGameId : undefined);
     },
-    [runQuery],
+    [activeTab, runTabQueries, selectedGameId],
+  );
+
+  const handleSwitchTab = useCallback(
+    (tab: ActiveTab) => {
+      setActiveTab(tab);
+      if (ast) {
+        void runTabQueries(ast, tab, tab === 'ribbons' ? selectedGameId : undefined);
+      }
+    },
+    [ast, runTabQueries, selectedGameId],
+  );
+
+  const handleSelectGame = useCallback(
+    (gameId: string) => {
+      setSelectedGameId(gameId);
+      if (ast) {
+        void runTabQueries(ast, 'ribbons', gameId);
+      }
+    },
+    [ast, runTabQueries],
+  );
+
+  const handleToggleChemistryTeammate = useCallback(
+    (playerId: string) => {
+      if (!ast) return;
+      let next: QueryAST;
+      if (ast.wowy.withIds.includes(playerId)) {
+        next = addPlayerToWowy(ast, playerId, 'without');
+      } else if (ast.wowy.withoutIds.includes(playerId)) {
+        next = removePlayerFromWowy(ast, playerId);
+      } else {
+        next = addPlayerToWowy(ast, playerId, 'with');
+      }
+      handleAstChange(next);
+    },
+    [ast, handleAstChange],
   );
 
   const handleSubmitNl = useCallback(
@@ -111,13 +180,13 @@ export const App: React.FC = () => {
           compileTimeMs: compiled.compileTimeMs,
         }));
         setAst(compiled.ast);
-        await runQuery(compiled.ast);
+        await runTabQueries(compiled.ast, activeTab);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'NL compilation failed');
         setLoading(false);
       }
     },
-    [runQuery],
+    [activeTab, runTabQueries],
   );
 
   const handleSelectPreset = useCallback(
@@ -130,9 +199,9 @@ export const App: React.FC = () => {
         compileTimeMs: 0,
       }));
       setAst(preset.ast);
-      void runQuery(preset.ast);
+      void runTabQueries(preset.ast, activeTab);
     },
-    [runQuery],
+    [activeTab, runTabQueries],
   );
 
   const handleCopyShareUrl = useCallback(async () => {
@@ -227,24 +296,96 @@ export const App: React.FC = () => {
         )}
       </section>
 
+      {/* Analytical View Switcher */}
+      <nav className="view-tabs" aria-label="Analytics views">
+        <button
+          id="tab-wowy"
+          type="button"
+          className={`view-tab ${activeTab === 'wowy' ? 'active' : ''}`}
+          onClick={() => handleSwitchTab('wowy')}
+        >
+          WOWY Court &amp; Halos
+        </button>
+        <button
+          id="tab-chemistry"
+          type="button"
+          className={`view-tab ${activeTab === 'chemistry' ? 'active' : ''}`}
+          onClick={() => handleSwitchTab('chemistry')}
+        >
+          Chemistry Network
+        </button>
+        <button
+          id="tab-ribbons"
+          type="button"
+          className={`view-tab ${activeTab === 'ribbons' ? 'active' : ''}`}
+          onClick={() => handleSwitchTab('ribbons')}
+        >
+          Stint Ribbons
+        </button>
+      </nav>
+
       {error && (
         <div className="error-banner" role="alert">
           {error}
         </div>
       )}
 
-      <main className={`workspace-grid ${layoutMode === 'card' ? 'layout-card' : ''} ${loading ? 'loading-shimmer' : ''}`}>
-        {result ? (
-          <>
-            <WowyDeltaCourt result={result} />
-            <LuckSplitCard result={result} />
-          </>
-        ) : !error ? (
-          <div className="panel" style={{ gridColumn: '1 / -1', color: 'var(--text-secondary)' }}>
-            Loading DuckDB/Parquet analytics engine…
-          </div>
-        ) : null}
-      </main>
+      {activeTab === 'wowy' && (
+        <main
+          className={`workspace-grid ${layoutMode === 'card' ? 'layout-card' : ''} ${loading ? 'loading-shimmer' : ''}`}
+        >
+          {result ? (
+            <>
+              <WowyDeltaCourt result={result} />
+              <LuckSplitCard result={result} />
+              {result.fingerprint && (
+                <OutlierFingerprintStrip
+                  data={result.fingerprint}
+                  cohortALabel={result.cohortA.label}
+                  cohortBLabel={result.cohortB.label}
+                  subjectName={result.subject.shortName}
+                />
+              )}
+            </>
+          ) : !error ? (
+            <div className="panel" style={{ gridColumn: '1 / -1', color: 'var(--text-secondary)' }}>
+              Loading DuckDB/Parquet analytics engine…
+            </div>
+          ) : null}
+        </main>
+      )}
+
+      {activeTab === 'chemistry' && (
+        <main className={loading ? 'loading-shimmer' : ''}>
+          {chemistry && ast ? (
+            <ChemistryGraph
+              data={chemistry}
+              ast={ast}
+              onToggleTeammate={handleToggleChemistryTeammate}
+            />
+          ) : (
+            <div className="panel" style={{ color: 'var(--text-secondary)' }}>
+              Computing roster chemistry graph…
+            </div>
+          )}
+        </main>
+      )}
+
+      {activeTab === 'ribbons' && (
+        <main className={loading ? 'loading-shimmer' : ''}>
+          {ribbons ? (
+            <StintRibbons
+              data={ribbons}
+              onSelectGame={handleSelectGame}
+              playerNameMap={playerNameMap}
+            />
+          ) : (
+            <div className="panel" style={{ color: 'var(--text-secondary)' }}>
+              Loading game stint ribbons and continuity bands…
+            </div>
+          )}
+        </main>
+      )}
     </div>
   );
 };

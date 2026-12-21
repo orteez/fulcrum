@@ -3,8 +3,12 @@ import {
   astToFilterChips,
   classifyNbaShotZone,
   compileNaturalLanguageToAst,
+  computeChemistryGraphData,
   computeConfidenceHalo,
   computeDeltaCourtData,
+  computeEmpiricalPercentile,
+  computeLineupContinuityBands,
+  computeOutlierFingerprint,
   decodeAstFromUrlParam,
   encodeAstToUrlParam,
   evaluateCustomMetricExpression,
@@ -12,7 +16,10 @@ import {
   NBAPlugin,
   QueryASTSchema,
   validateCustomMetricExpression,
+  type FingerprintMetricId,
   type PlayerMeta,
+  type StintRibbonSegment,
+  type TeamMeta,
 } from '../index.js';
 
 const MOCK_PLAYERS: PlayerMeta[] = [
@@ -165,5 +172,158 @@ describe('@fulcrum/core', () => {
     const accuracy = passed / GOLDEN_NL_CASES.length;
     expect(failures).toEqual([]);
     expect(accuracy).toBeGreaterThanOrEqual(0.95);
+  });
+
+  it('computes Outlier Fingerprint percentiles with inverted DefRtg polarity', () => {
+    expect(computeEmpiricalPercentile(100, [100, 105, 110, 115, 120], true)).toBe(99);
+    expect(computeEmpiricalPercentile(120, [100, 105, 110, 115, 120], true)).toBe(20);
+
+    const mk = (v: number): Record<FingerprintMetricId, number> => ({
+      netRtg: v,
+      offRtg: 110 + v,
+      defRtg: 110 - v,
+      xNetRtg: v,
+      xOffRtg: 110 + v,
+      xDefRtg: 110 - v,
+      pace: 98 + v * 0.2,
+      tsPct: 0.55 + v * 0.005,
+      efgPct: 0.52 + v * 0.005,
+      luckOffDelta: v * 0.1,
+      shotShare: 0.18 + v * 0.004,
+      rimFreq: 0.25,
+      paintFreq: 0.15,
+      midFreq: 0.15,
+      corner3Freq: 0.1,
+      atb3Freq: 0.35,
+    });
+
+    const baselines = [-6, -3, 0, 3, 6, 9].map((v, i) => ({
+      playerId: `p${i}`,
+      metrics: mk(v),
+    }));
+
+    const fp = computeOutlierFingerprint(mk(9), mk(0), baselines);
+    expect(fp.items.length).toBe(16);
+    const net = fp.items.find((x) => x.metricId === 'netRtg');
+    const def = fp.items.find((x) => x.metricId === 'defRtg');
+    const rim = fp.items.find((x) => x.metricId === 'rimFreq');
+    expect(net?.tier).toBe('extreme_high');
+    expect(def?.tier).toBe('extreme_high');
+    expect(rim?.tier).toBe('extreme_high'); // tied at top of flat dist -> 100% -> 99
+    expect(fp.extremeHighCount).toBeGreaterThan(0);
+  });
+
+  it('computes Chemistry Graph roles and NetRtg deltas against team baseline', () => {
+    const team: TeamMeta = {
+      id: 'den',
+      sport: 'nba',
+      abbr: 'DEN',
+      name: 'Nuggets',
+      city: 'Denver',
+      primaryColor: '#0e2240',
+      secondaryColor: '#fec524',
+    };
+    const players = MOCK_PLAYERS.filter((p) => p.teamId === 'den').slice(0, 3);
+    const ast = QueryASTSchema.parse({
+      version: 1,
+      sport: 'nba',
+      subjectPlayerId: 'nikola_jokic',
+      wowy: { withIds: ['jamal_murray'], withoutIds: ['aaron_gordon'] },
+      minPossessions: 50,
+      customMetrics: [],
+    });
+
+    const graph = computeChemistryGraphData({
+      ast,
+      team,
+      teamPlayers: players,
+      teamBaseline: { offPoss: 1000, offPts: 1120, defPoss: 1000, defPts: 1100 }, // +2.0 base NetRtg
+      nodeStats: [
+        { playerId: 'nikola_jokic', offPoss: 800, offPts: 920, defPoss: 800, defPts: 880, playerShots: 200, teamShotsWithPlayer: 700 },
+        { playerId: 'jamal_murray', offPoss: 700, offPts: 798, defPoss: 700, defPts: 770, playerShots: 160, teamShotsWithPlayer: 620 },
+        { playerId: 'aaron_gordon', offPoss: 600, offPts: 660, defPoss: 600, defPts: 660, playerShots: 90, teamShotsWithPlayer: 540 },
+      ],
+      edgeStats: [
+        { playerA: 'nikola_jokic', playerB: 'jamal_murray', offPoss: 500, offPts: 590, defPoss: 500, defPts: 540 }, // +10 net -> +8 delta
+      ],
+      subjectBaseShotShare: 0.28,
+      queryTimeMs: 4.2,
+      footnote: 'test',
+    });
+
+    expect(graph.nodes.find((n) => n.playerId === 'nikola_jokic')?.role).toBe('subject');
+    expect(graph.nodes.find((n) => n.playerId === 'jamal_murray')?.role).toBe('with');
+    expect(graph.nodes.find((n) => n.playerId === 'aaron_gordon')?.role).toBe('without');
+    expect(graph.edges[0]?.netRtg).toBeCloseTo(10, 5);
+    expect(graph.edges[0]?.netRtgDelta).toBeCloseTo(8, 5);
+  });
+
+  it('merges contiguous Stint Ribbon spans into Lineup Continuity Bands', () => {
+    const players = MOCK_PLAYERS.filter((p) => p.teamId === 'den').slice(0, 2);
+    const segs: StintRibbonSegment[] = [
+      {
+        stintId: 's1',
+        gameId: 'g1',
+        gameDate: '2026-01-01',
+        period: 1,
+        startSec: 0,
+        endSec: 80,
+        durationSec: 80,
+        possessions: 3,
+        pace: 100,
+        offRtg: 120,
+        defRtg: 100,
+        netRtg: 20,
+        scoreDiff: 0,
+        lineupIds: ['nikola_jokic', 'jamal_murray'],
+        matchesCohortA: true,
+        contextFlags: [],
+      },
+      {
+        stintId: 's2',
+        gameId: 'g1',
+        gameDate: '2026-01-01',
+        period: 1,
+        startSec: 80,
+        endSec: 165,
+        durationSec: 85,
+        possessions: 3,
+        pace: 96,
+        offRtg: 110,
+        defRtg: 105,
+        netRtg: 5,
+        scoreDiff: 2,
+        lineupIds: ['nikola_jokic', 'jamal_murray'],
+        matchesCohortA: true,
+        contextFlags: [],
+      },
+      {
+        stintId: 's3',
+        gameId: 'g1',
+        gameDate: '2026-01-01',
+        period: 1,
+        startSec: 165,
+        endSec: 250,
+        durationSec: 85,
+        possessions: 3,
+        pace: 98,
+        offRtg: 100,
+        defRtg: 110,
+        netRtg: -10,
+        scoreDiff: 3,
+        lineupIds: ['nikola_jokic'],
+        matchesCohortA: false,
+        contextFlags: [],
+      },
+    ];
+
+    const bands = computeLineupContinuityBands(segs, players);
+    const jokic = bands.find((b) => b.playerId === 'nikola_jokic');
+    const murray = bands.find((b) => b.playerId === 'jamal_murray');
+    expect(jokic?.spans.length).toBe(2);
+    expect(jokic?.spans[0]).toEqual({ startSec: 0, endSec: 165, matchesCohortA: true });
+    expect(jokic?.spans[1]).toEqual({ startSec: 165, endSec: 250, matchesCohortA: false });
+    expect(murray?.spans.length).toBe(1);
+    expect(murray?.totalSec).toBe(165);
   });
 });

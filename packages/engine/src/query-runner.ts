@@ -2,21 +2,32 @@ import path from 'node:path';
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import {
   buildCohortMetrics,
+  computeChemistryGraphData,
   computeDeltaCourtData,
+  computeLineupContinuityBands,
+  computeOutlierFingerprint,
   evaluateCustomMetricExpression,
   formatAstFootnote,
   getSportPlugin,
   QueryASTSchema,
+  type ChemistryGraphData,
   type CustomMetricVar,
+  type FingerprintMetricId,
+  type PlayerLeagueBaseline,
   type PlayerMeta,
   type QueryAST,
   type QueryResult,
+  type RawChemistryEdgeStat,
+  type RawChemistryNodeStat,
   type RawTeamTotals,
+  type SeasonRibbonGame,
   type ShotDot,
+  type StintRibbonData,
+  type StintRibbonSegment,
   type TeamMeta,
   type ZoneRawAggregate,
 } from '@fulcrum/core';
-import { compileQueryAstToSql } from './sql-compiler.js';
+import { compileFilterNodeToSql, compileQueryAstToSql } from './sql-compiler.js';
 
 function num(v: unknown): number {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
@@ -109,6 +120,7 @@ export class FulcrumQueryRunner {
     public readonly players: PlayerMeta[],
     public readonly teams: TeamMeta[],
     public readonly stats: DatasetStats,
+    private readonly leagueBaselines: PlayerLeagueBaseline[],
   ) {
     this.playerMap = new Map(players.map((p) => [p.id, p]));
     this.teamMap = new Map(teams.map((t) => [t.id, t]));
@@ -175,7 +187,94 @@ export class FulcrumQueryRunner {
       dateMax: str(statsRow?.['max_date']),
     };
 
-    return new FulcrumQueryRunner(instance, conn, players, teams, stats);
+    // Pre-compute league-wide player percentile baselines once on boot (2 fast DuckDB scans)
+    const [offBaseRes, defBaseRes, shotBaseRes] = await Promise.all([
+      conn.runAndReadAll(`
+        SELECT pid AS player_id,
+          SUM(possessions) AS poss,
+          SUM(duration_sec) AS dur,
+          SUM(points) AS pts,
+          SUM(expected_points) AS xpts,
+          SUM(fga) AS fga,
+          SUM(fgm) AS fgm,
+          SUM(fg3m) AS fg3m,
+          SUM(fta) AS fta
+        FROM (SELECT UNNEST(offense_ids) AS pid, possessions, duration_sec, points, expected_points, fga, fgm, fg3m, fta FROM stints)
+        GROUP BY pid
+      `),
+      conn.runAndReadAll(`
+        SELECT pid AS player_id,
+          SUM(possessions) AS poss,
+          SUM(duration_sec) AS dur,
+          SUM(points) AS pts,
+          SUM(expected_points) AS xpts
+        FROM (SELECT UNNEST(defense_ids) AS pid, possessions, duration_sec, points, expected_points FROM stints)
+        GROUP BY pid
+      `),
+      conn.runAndReadAll(`
+        SELECT actor_id AS player_id,
+          COUNT(*) AS shots,
+          SUM(CASE WHEN shot_zone = 'rim' THEN 1 ELSE 0 END) AS rim,
+          SUM(CASE WHEN shot_zone = 'paint' THEN 1 ELSE 0 END) AS paint,
+          SUM(CASE WHEN shot_zone IN ('mid_left', 'mid_right') THEN 1 ELSE 0 END) AS mid,
+          SUM(CASE WHEN shot_zone IN ('corner_3_left', 'corner_3_right') THEN 1 ELSE 0 END) AS c3,
+          SUM(CASE WHEN shot_zone = 'atb_3' THEN 1 ELSE 0 END) AS atb3
+        FROM events
+        WHERE event_type IN ('shot_2', 'shot_3')
+        GROUP BY actor_id
+      `),
+    ]);
+
+    const offMap = new Map(offBaseRes.getRowObjects().map((r) => [str(r['player_id']), r]));
+    const defMap = new Map(defBaseRes.getRowObjects().map((r) => [str(r['player_id']), r]));
+    const shotMap = new Map(shotBaseRes.getRowObjects().map((r) => [str(r['player_id']), r]));
+
+    const leagueBaselines: PlayerLeagueBaseline[] = players.map((p) => {
+      const o = offMap.get(p.id);
+      const d = defMap.get(p.id);
+      const s = shotMap.get(p.id);
+
+      const offPoss = num(o?.['poss']);
+      const defPoss = num(d?.['poss']);
+      const offPts = num(o?.['pts']);
+      const offXPts = num(o?.['xpts']);
+      const defPts = num(d?.['pts']);
+      const defXPts = num(d?.['xpts']);
+      const fga = num(o?.['fga']);
+      const fgm = num(o?.['fgm']);
+      const fg3m = num(o?.['fg3m']);
+      const fta = num(o?.['fta']);
+      const dur = num(o?.['dur']) + num(d?.['dur']);
+
+      const offRtg = offPoss > 0 ? (offPts / offPoss) * 100 : 0;
+      const xOffRtg = offPoss > 0 ? (offXPts / offPoss) * 100 : 0;
+      const defRtg = defPoss > 0 ? (defPts / defPoss) * 100 : 0;
+      const xDefRtg = defPoss > 0 ? (defXPts / defPoss) * 100 : 0;
+      const tsa = fga + 0.44 * fta;
+      const shots = num(s?.['shots']);
+
+      const metrics: Record<FingerprintMetricId, number> = {
+        netRtg: offRtg - defRtg,
+        offRtg,
+        defRtg,
+        xNetRtg: xOffRtg - xDefRtg,
+        xOffRtg,
+        xDefRtg,
+        pace: dur > 0 ? ((offPoss + defPoss) / 2) * (2880 / (dur / 2)) : 0,
+        tsPct: tsa > 0 ? offPts / (2 * tsa) : 0,
+        efgPct: fga > 0 ? (fgm + 0.5 * fg3m) / fga : 0,
+        luckOffDelta: offRtg - xOffRtg,
+        shotShare: fga > 0 ? shots / fga : 0,
+        rimFreq: shots > 0 ? num(s?.['rim']) / shots : 0,
+        paintFreq: shots > 0 ? num(s?.['paint']) / shots : 0,
+        midFreq: shots > 0 ? num(s?.['mid']) / shots : 0,
+        corner3Freq: shots > 0 ? num(s?.['c3']) / shots : 0,
+        atb3Freq: shots > 0 ? num(s?.['atb3']) / shots : 0,
+      };
+      return { playerId: p.id, metrics };
+    });
+
+    return new FulcrumQueryRunner(instance, conn, players, teams, stats, leagueBaselines);
   }
 
   async executeQuery(rawAst: QueryAST): Promise<QueryResult> {
@@ -370,6 +469,57 @@ export class FulcrumQueryRunner {
     const lowSampleWarning =
       cohortA.possessions < ast.minPossessions || cohortB.possessions < ast.minPossessions;
 
+    const zoneFreq = (zones: typeof deltaCourt.zones, ids: string[], cohort: 'a' | 'b') => {
+      const total = cohort === 'a' ? cntA : cntB;
+      if (total <= 0) return 0;
+      const sum = zones
+        .filter((z) => ids.includes(z.zoneId))
+        .reduce((acc, z) => acc + (cohort === 'a' ? z.withAttempts : z.withoutAttempts), 0);
+      return sum / total;
+    };
+
+    const offAFga = num(offARow?.['fga']);
+    const offBFga = num(offBRow?.['fga']);
+    const fingerprint = computeOutlierFingerprint(
+      {
+        netRtg: cohortA.netRtg,
+        offRtg: cohortA.offRtg,
+        defRtg: cohortA.defRtg,
+        xNetRtg: cohortA.xNetRtg,
+        xOffRtg: cohortA.xOffRtg,
+        xDefRtg: cohortA.xDefRtg,
+        pace: cohortA.pace,
+        tsPct: cohortA.tsPct,
+        efgPct: cohortA.efgPct,
+        luckOffDelta: cohortA.luckOffDelta,
+        shotShare: offAFga > 0 ? cntA / offAFga : 0,
+        rimFreq: zoneFreq(deltaCourt.zones, ['rim'], 'a'),
+        paintFreq: zoneFreq(deltaCourt.zones, ['paint'], 'a'),
+        midFreq: zoneFreq(deltaCourt.zones, ['mid_left', 'mid_right'], 'a'),
+        corner3Freq: zoneFreq(deltaCourt.zones, ['corner_3_left', 'corner_3_right'], 'a'),
+        atb3Freq: zoneFreq(deltaCourt.zones, ['atb_3'], 'a'),
+      },
+      {
+        netRtg: cohortB.netRtg,
+        offRtg: cohortB.offRtg,
+        defRtg: cohortB.defRtg,
+        xNetRtg: cohortB.xNetRtg,
+        xOffRtg: cohortB.xOffRtg,
+        xDefRtg: cohortB.xDefRtg,
+        pace: cohortB.pace,
+        tsPct: cohortB.tsPct,
+        efgPct: cohortB.efgPct,
+        luckOffDelta: cohortB.luckOffDelta,
+        shotShare: offBFga > 0 ? cntB / offBFga : 0,
+        rimFreq: zoneFreq(deltaCourt.zones, ['rim'], 'b'),
+        paintFreq: zoneFreq(deltaCourt.zones, ['paint'], 'b'),
+        midFreq: zoneFreq(deltaCourt.zones, ['mid_left', 'mid_right'], 'b'),
+        corner3Freq: zoneFreq(deltaCourt.zones, ['corner_3_left', 'corner_3_right'], 'b'),
+        atb3Freq: zoneFreq(deltaCourt.zones, ['atb_3'], 'b'),
+      },
+      this.leagueBaselines,
+    );
+
     const queryTimeMs = Number((performance.now() - startMs).toFixed(2));
 
     return {
@@ -393,6 +543,7 @@ export class FulcrumQueryRunner {
         customMetrics: customDeltas,
       },
       deltaCourt,
+      fingerprint,
       lowSampleWarning,
       dateRange: { start: minDate, end: maxDate },
       gamesCount,
@@ -401,6 +552,320 @@ export class FulcrumQueryRunner {
         cohortAWhere: compiled.displayAWhere,
         cohortBWhere: compiled.displayBWhere,
       },
+      footnote: formatAstFootnote(ast, this.players, plugin),
+    };
+  }
+
+  /**
+   * Computes the Interactive Chemistry Graph for the subject player's team using
+   * single-scan DuckDB conditional aggregation across all roster nodes and pairs.
+   */
+  async executeChemistryQuery(rawAst: QueryAST): Promise<ChemistryGraphData> {
+    const startMs = performance.now();
+    const ast = QueryASTSchema.parse(rawAst);
+    const plugin = getSportPlugin(ast.sport);
+    const subject = this.playerMap.get(ast.subjectPlayerId);
+    if (!subject) throw new Error(`Unknown subjectPlayerId "${ast.subjectPlayerId}"`);
+    const team = this.teamMap.get(subject.teamId);
+    if (!team) throw new Error(`Unknown teamId "${subject.teamId}"`);
+
+    const teamPlayers = this.players.filter((p) => p.teamId === team.id);
+    const offFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'offense')}` : '';
+    const defFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'defense')}` : '';
+    const evtFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'event')}` : '';
+    const safeTeam = sqlEscape(team.id);
+
+    const nodeSelectCols = teamPlayers
+      .map((p) => {
+        const pid = sqlEscape(p.id);
+        return `
+          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${pid}_op,
+          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${pid}_opt,
+          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN fga ELSE 0 END), 0) AS n_${pid}_fga
+        `;
+      })
+      .join(',');
+
+    const nodeDefCols = teamPlayers
+      .map((p) => {
+        const pid = sqlEscape(p.id);
+        return `
+          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${pid}_dp,
+          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${pid}_dpt
+        `;
+      })
+      .join(',');
+
+    const pairs: Array<[string, string]> = [];
+    for (let i = 0; i < teamPlayers.length; i++) {
+      for (let j = i + 1; j < teamPlayers.length; j++) {
+        const a = teamPlayers[i]!;
+        const b = teamPlayers[j]!;
+        pairs.push([a.id, b.id]);
+      }
+    }
+
+    const pairOffCols = pairs
+      .map(([a, b], idx) => {
+        const sa = sqlEscape(a);
+        const sb = sqlEscape(b);
+        return `
+          COALESCE(SUM(CASE WHEN list_has_all(offense_ids, ['${sa}','${sb}']) THEN possessions ELSE 0 END), 0) AS e_${idx}_op,
+          COALESCE(SUM(CASE WHEN list_has_all(offense_ids, ['${sa}','${sb}']) THEN points ELSE 0 END), 0) AS e_${idx}_opt
+        `;
+      })
+      .join(',');
+
+    const pairDefCols = pairs
+      .map(([a, b], idx) => {
+        const sa = sqlEscape(a);
+        const sb = sqlEscape(b);
+        return `
+          COALESCE(SUM(CASE WHEN list_has_all(defense_ids, ['${sa}','${sb}']) THEN possessions ELSE 0 END), 0) AS e_${idx}_dp,
+          COALESCE(SUM(CASE WHEN list_has_all(defense_ids, ['${sa}','${sb}']) THEN points ELSE 0 END), 0) AS e_${idx}_dpt
+        `;
+      })
+      .join(',');
+
+    const [offRes, defRes, shotsRes] = await Promise.all([
+      this.conn.runAndReadAll(`
+        SELECT COALESCE(SUM(possessions), 0) AS base_op, COALESCE(SUM(points), 0) AS base_opt,
+          ${nodeSelectCols}, ${pairOffCols}
+        FROM stints
+        WHERE offense_team_id = '${safeTeam}'${offFilter}
+      `),
+      this.conn.runAndReadAll(`
+        SELECT COALESCE(SUM(possessions), 0) AS base_dp, COALESCE(SUM(points), 0) AS base_dpt,
+          ${nodeDefCols}, ${pairDefCols}
+        FROM stints
+        WHERE defense_team_id = '${safeTeam}'${defFilter}
+      `),
+      this.conn.runAndReadAll(`
+        SELECT actor_id, COUNT(*) AS shots
+        FROM events
+        WHERE team_id = '${safeTeam}' AND event_type IN ('shot_2', 'shot_3')${evtFilter}
+        GROUP BY actor_id
+      `),
+    ]);
+
+    const oRow = offRes.getRowObjects()[0] ?? {};
+    const dRow = defRes.getRowObjects()[0] ?? {};
+    const shotCounts = new Map(
+      shotsRes.getRowObjects().map((r) => [str(r['actor_id']), num(r['shots'])]),
+    );
+
+    const nodeStats: RawChemistryNodeStat[] = teamPlayers.map((p) => ({
+      playerId: p.id,
+      offPoss: num(oRow[`n_${p.id}_op`]),
+      offPts: num(oRow[`n_${p.id}_opt`]),
+      defPoss: num(dRow[`n_${p.id}_dp`]),
+      defPts: num(dRow[`n_${p.id}_dpt`]),
+      playerShots: shotCounts.get(p.id) ?? 0,
+      teamShotsWithPlayer: num(oRow[`n_${p.id}_fga`]),
+    }));
+
+    const edgeStats: RawChemistryEdgeStat[] = pairs.map(([playerA, playerB], idx) => ({
+      playerA,
+      playerB,
+      offPoss: num(oRow[`e_${idx}_op`]),
+      offPts: num(oRow[`e_${idx}_opt`]),
+      defPoss: num(dRow[`e_${idx}_dp`]),
+      defPts: num(dRow[`e_${idx}_dpt`]),
+    }));
+
+    const subjStat = nodeStats.find((n) => n.playerId === subject.id);
+    const subjectBaseShotShare =
+      subjStat && subjStat.teamShotsWithPlayer > 0
+        ? subjStat.playerShots / subjStat.teamShotsWithPlayer
+        : 0;
+
+    return computeChemistryGraphData({
+      ast,
+      team,
+      teamPlayers,
+      teamBaseline: {
+        offPoss: num(oRow['base_op']),
+        offPts: num(oRow['base_opt']),
+        defPoss: num(dRow['base_dp']),
+        defPts: num(dRow['base_dpt']),
+      },
+      nodeStats,
+      edgeStats,
+      subjectBaseShotShare,
+      queryTimeMs: Number((performance.now() - startMs).toFixed(2)),
+      footnote: formatAstFootnote(ast, this.players, plugin),
+    });
+  }
+
+  /**
+   * Computes Game Stint Ribbons + Lineup Continuity Bands + Season Trend Ribbons
+   * for the subject player's team, highlighting stints matching Cohort A.
+   */
+  async executeRibbonQuery(rawAst: QueryAST, requestedGameId?: string): Promise<StintRibbonData> {
+    const startMs = performance.now();
+    const ast = QueryASTSchema.parse(rawAst);
+    const plugin = getSportPlugin(ast.sport);
+    const subject = this.playerMap.get(ast.subjectPlayerId);
+    if (!subject) throw new Error(`Unknown subjectPlayerId "${ast.subjectPlayerId}"`);
+    const team = this.teamMap.get(subject.teamId);
+    if (!team) throw new Error(`Unknown teamId "${subject.teamId}"`);
+
+    const teamPlayers = this.players.filter((p) => p.teamId === team.id);
+    const compiled = compileQueryAstToSql(
+      ast,
+      team.id,
+      (id) => this.playerMap.get(id)?.shortName ?? id,
+    );
+    const safeTeam = sqlEscape(team.id);
+
+    // Fetch last 24 games for the team with Cohort A breakdown
+    const seasonRes = await this.conn.runAndReadAll(`
+      WITH off_g AS (
+        SELECT game_id, game_date, defense_team_id AS opp_id,
+          MAX(CASE WHEN list_has(context_flags, 'playoffs') THEN 1 ELSE 0 END) AS is_playoffs,
+          SUM(possessions) AS off_poss,
+          SUM(duration_sec) AS off_dur,
+          SUM(points) AS off_pts,
+          SUM(CASE WHEN ${compiled.offenseAWhere} THEN possessions ELSE 0 END) AS ca_off_poss,
+          SUM(CASE WHEN ${compiled.offenseAWhere} THEN points ELSE 0 END) AS ca_off_pts
+        FROM stints
+        WHERE offense_team_id = '${safeTeam}'
+        GROUP BY game_id, game_date, defense_team_id
+      ),
+      def_g AS (
+        SELECT game_id,
+          SUM(possessions) AS def_poss,
+          SUM(duration_sec) AS def_dur,
+          SUM(points) AS def_pts,
+          SUM(CASE WHEN ${compiled.defenseAWhere} THEN possessions ELSE 0 END) AS ca_def_poss,
+          SUM(CASE WHEN ${compiled.defenseAWhere} THEN points ELSE 0 END) AS ca_def_pts
+        FROM stints
+        WHERE defense_team_id = '${safeTeam}'
+        GROUP BY game_id
+      )
+      SELECT o.game_id, o.game_date, o.opp_id, o.is_playoffs,
+        o.off_poss, o.off_dur, o.off_pts, o.ca_off_poss, o.ca_off_pts,
+        d.def_poss, d.def_dur, d.def_pts, d.ca_def_poss, d.ca_def_pts
+      FROM off_g o
+      JOIN def_g d ON o.game_id = d.game_id
+      ORDER BY o.game_date DESC
+      LIMIT 24
+    `);
+
+    const seasonGames: SeasonRibbonGame[] = seasonRes
+      .getRowObjects()
+      .map((r) => {
+        const oppId = str(r['opp_id']);
+        const offPoss = num(r['off_poss']);
+        const defPoss = num(r['def_poss']);
+        const offDur = num(r['off_dur']);
+        const defDur = num(r['def_dur']);
+        const offRtg = offPoss > 0 ? (num(r['off_pts']) / offPoss) * 100 : 0;
+        const defRtg = defPoss > 0 ? (num(r['def_pts']) / defPoss) * 100 : 0;
+        const totalDur = offDur + defDur;
+        const pace = totalDur > 0 ? ((offPoss + defPoss) / 2) * (2880 / (totalDur / 2)) : 0;
+
+        const caOffPoss = num(r['ca_off_poss']);
+        const caDefPoss = num(r['ca_def_poss']);
+        const caNet =
+          caOffPoss > 0 && caDefPoss > 0
+            ? (num(r['ca_off_pts']) / caOffPoss) * 100 - (num(r['ca_def_pts']) / caDefPoss) * 100
+            : null;
+
+        return {
+          gameId: str(r['game_id']),
+          gameDate: str(r['game_date']),
+          opponentAbbr: this.teamMap.get(oppId)?.abbr ?? oppId.toUpperCase(),
+          isPlayoffs: num(r['is_playoffs']) > 0,
+          possessions: Math.round(offPoss),
+          pace,
+          netRtg: offRtg - defRtg,
+          cohortAPoss: Math.round(caOffPoss),
+          cohortANetRtg: caNet,
+        };
+      })
+      .reverse();
+
+    const availableGames = [...seasonGames].reverse();
+    const safeRequested =
+      requestedGameId && /^[a-z0-9_-]+$/i.test(requestedGameId) ? requestedGameId : undefined;
+    const selectedGameId =
+      (safeRequested && availableGames.some((g) => g.gameId === safeRequested)
+        ? safeRequested
+        : undefined) ??
+      availableGames.find((g) => g.cohortAPoss > 0)?.gameId ??
+      availableGames[0]?.gameId ??
+      null;
+
+    let gameSegments: StintRibbonSegment[] = [];
+    if (selectedGameId) {
+      const safeGid = sqlEscape(selectedGameId);
+      const segRes = await this.conn.runAndReadAll(`
+        SELECT o.stint_id, o.game_id, o.game_date, o.period, o.start_sec, o.duration_sec,
+          o.offense_ids, o.possessions AS off_poss, o.points AS off_pts,
+          o.score_diff, o.context_flags,
+          (CASE WHEN ${compiled.offenseAWhere.replace(/\b(offense_ids|defense_ids|offense_team_id|defense_team_id|context_flags|score_diff|period|duration_sec|possessions|game_date)\b/g, 'o.$1')} THEN 1 ELSE 0 END) AS match_a,
+          d.possessions AS def_poss, d.points AS def_pts
+        FROM stints o
+        LEFT JOIN stints d
+          ON d.game_id = o.game_id
+          AND d.period = o.period
+          AND d.start_sec = o.start_sec
+          AND d.defense_team_id = '${safeTeam}'
+        WHERE o.game_id = '${safeGid}' AND o.offense_team_id = '${safeTeam}'
+        ORDER BY o.period, o.start_sec
+      `);
+
+      const parseArr = (val: unknown): string[] =>
+        Array.isArray(val)
+          ? val.map(str)
+          : val && typeof val === 'object' && 'items' in val
+            ? ((val as { items: unknown[] }).items ?? []).map(str)
+            : [];
+
+      gameSegments = segRes.getRowObjects().map((r) => {
+        const period = num(r['period']);
+        const relStart = num(r['start_sec']);
+        const dur = num(r['duration_sec']);
+        const absStart = (period - 1) * 720 + relStart;
+        const absEnd = absStart + dur;
+        const offPoss = num(r['off_poss']);
+        const defPoss = num(r['def_poss']) || offPoss;
+        const offRtg = offPoss > 0 ? (num(r['off_pts']) / offPoss) * 100 : 0;
+        const defRtg = defPoss > 0 ? (num(r['def_pts']) / defPoss) * 100 : 0;
+        const pace = dur > 0 ? offPoss * (2880 / dur) : 0;
+        return {
+          stintId: str(r['stint_id']),
+          gameId: str(r['game_id']),
+          gameDate: str(r['game_date']),
+          period,
+          startSec: absStart,
+          endSec: absEnd,
+          durationSec: dur,
+          possessions: offPoss,
+          pace,
+          offRtg,
+          defRtg,
+          netRtg: offRtg - defRtg,
+          scoreDiff: num(r['score_diff']),
+          lineupIds: parseArr(r['offense_ids']),
+          matchesCohortA: num(r['match_a']) > 0,
+          contextFlags: parseArr(r['context_flags']),
+        };
+      });
+    }
+
+    const continuityBands = computeLineupContinuityBands(gameSegments, teamPlayers);
+
+    return {
+      team,
+      subjectPlayerId: subject.id,
+      selectedGameId,
+      availableGames,
+      gameSegments,
+      continuityBands,
+      seasonGames,
+      queryTimeMs: Number((performance.now() - startMs).toFixed(2)),
       footnote: formatAstFootnote(ast, this.players, plugin),
     };
   }
