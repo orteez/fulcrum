@@ -73,7 +73,11 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             value={text}
             disabled={disabled}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Ask e.g. “Jokic with Murray without Gordon non-garbage min 120 poss”"
+            placeholder={
+              presets.length > 0 || players.length === 0
+                ? 'Ask e.g. “Jokic with Murray without Gordon non-garbage min 120 poss”'
+                : `Ask e.g. “${players[0]!.shortName} on/off non-garbage”`
+            }
             aria-label="Natural language analytics query"
             aria-describedby={hasAdvancedFilters ? 'nl-advanced-note' : undefined}
           />
@@ -101,7 +105,9 @@ export const QueryBar: React.FC<QueryBarProps> = ({
 
       <div className={`presets-row${prominentPresets ? ' prominent' : ''}`}>
         <div className="presets-list" role="group" aria-label="Example questions">
-          <span className="presets-label">{prominentPresets ? 'Start with an example' : 'Examples'}</span>
+          {presets.length > 0 && (
+            <span className="presets-label">{prominentPresets ? 'Start with an example' : 'Examples'}</span>
+          )}
           {presets.map((p) => (
             <button
               key={p.id}

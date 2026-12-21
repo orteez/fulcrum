@@ -43,3 +43,7 @@ The API had no machine-readable contract, no way to take numbers out of the app 
 - `packages/api/src/__tests__/contract.test.ts`: every registered `/api/*` route (and `/metrics`) is in the spec and vice versa; real `200` bodies of query (GET/POST/empty cohort), chemistry, ribbons, meta, health (minimal/detail) and nl-to-ast (LLM unconfigured, clear and `needs_input`) validate; a negative control proves the validator rejects drift; CSV round-trips the JSON result numerically; Parquet is read back through DuckDB; no-data rows are empty cells; `413`/`400`/`429`/bucket checks; exposition output parses; `//api/query`, `/%61pi/query`, absolute-form and junk paths add no label values.
 - `pnpm eval` gate "API Contract Audit": OpenAPI coverage and shapes, export round trip and no-data honesty, metrics cardinality and bearer check (`9/9`).
 - `apps/web`: `ExportMenu.test.tsx` (roles, names, disabled-when-stale, no opacity/hex) and `client-export.test.ts` (typed `ApiError`, `AbortError` untouched).
+
+## Amendment (2026-12-21): dataset provenance in the contract
+
+`MetaResponse.dataSource` is required; the `HealthResponse` source enum gains the missing `ingested`; both come from one `DATA_SOURCES` constant in `@fulcrum/core`. Every export table ends with a `dataSource` text column (after `warnings`), and `ExportJson` has a top-level `dataSource`. The additions are append-only: existing columns keep their positions. The contract is validated against real responses of synthetic, ingested and external datasets (`packages/eval/src/data-source.test.ts`).

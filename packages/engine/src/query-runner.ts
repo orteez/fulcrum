@@ -100,6 +100,7 @@ export class FulcrumQueryRunner {
       // Late-bound through the method so every endpoint statement funnels through one choke point.
       queryAll: (sql) => this.queryAll(sql),
       leagueBaselines,
+      dataSource: datasetInfo.source,
     };
   }
 

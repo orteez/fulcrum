@@ -99,6 +99,9 @@ export function createInitialSessionState(): SessionState {
 
 export const MALFORMED_URL_NOTICE =
   'The query in this link could not be read, so the example below was loaded instead. Ask the sender to share the link again.';
+/** Same failure on a dataset with no usable example: nothing was loaded, so do not claim otherwise. */
+export const MALFORMED_URL_NO_EXAMPLE_NOTICE =
+  'The query in this link could not be read. Ask the sender to share it again, or choose a player below.';
 
 /** What the first page load should do once metadata arrives (pure; derived from the URL + presets). */
 export interface HydrationPlan {
@@ -119,7 +122,8 @@ export function planHydration(meta: MetaResponse, fromUrl: UrlViewState): Hydrat
   const nlText = fromUrl.ast?.meta?.nlQuery ??
     (fromUrl.ast ? astToNlText(fromUrl.ast, meta.players).text : (preset?.nlQuery ?? ''));
   return {
-    urlNotice: fromUrl.astStatus === 'malformed' ? MALFORMED_URL_NOTICE : null,
+    urlNotice:
+      fromUrl.astStatus === 'malformed' ? (initialAst ? MALFORMED_URL_NOTICE : MALFORMED_URL_NO_EXAMPLE_NOTICE) : null,
     urlTab: fromUrl.tab,
     queryTab: fromUrl.tab ?? 'wowy',
     gameId: fromUrl.gameId,
@@ -375,7 +379,8 @@ export function selectTabPlaceholder(state: SessionState, tab: ViewTab): string 
       : tab === 'chemistry'
         ? state.results.chemistry !== null && state.ast !== null
         : state.results.ribbons !== null;
-  if (hasData || state.error || state.metaError) return null;
+  // With metadata but no query (no preset fits the roster) nothing is loading: the start panel speaks.
+  if (hasData || state.error || state.metaError || (state.meta && !state.ast)) return null;
   return tab === 'wowy'
     ? 'Loading results…'
     : tab === 'chemistry'

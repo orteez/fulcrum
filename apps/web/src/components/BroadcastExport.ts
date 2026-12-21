@@ -1,4 +1,5 @@
-import type { QueryResult } from '@fulcrum/core';
+import type { DataSource, QueryResult } from '@fulcrum/core';
+import { DATA_SOURCE_LABEL } from '../lib/data-source';
 import {
   COURT_HEIGHT,
   NOISE_OUTLINE_DASH,
@@ -82,11 +83,14 @@ interface ExportRow {
  * Fonts: web fonts cannot be embedded into a standalone SVG/PNG reliably, so the card uses an explicit
  * system font stack. Output therefore looks the same on any machine instead of falling back unpredictably.
  */
-export function buildBroadcastCardSvg(result: QueryResult): string {
+export function buildBroadcastCardSvg(result: QueryResult, dataSource: DataSource): string {
   const { subject, team, cohortA, cohortB, deltaCourt, dateRange, footnote, gamesCount } = result;
   const labelA = cohortA.label;
   const labelB = cohortB.label;
   const headline = buildHeadline(result);
+  const sourceLabel = DATA_SOURCE_LABEL[dataSource];
+  // Monospace advance is ~0.6em; the box only has to clear the text.
+  const sourceWidth = Math.round(sourceLabel.length * 15 * 0.62) + 28;
 
   const mode = 'freq' as const;
   const scale = zoneColorScale(mode);
@@ -244,7 +248,7 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
     .join('');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-label="${escXml(`${subject.name} ${labelA} versus ${labelB}`)}">
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-label="${escXml(`${subject.name} ${labelA} versus ${labelB}. ${sourceLabel}`)}">
   <!-- Fonts: explicit system stacks (no embedded web fonts) so PNG/SVG export renders the same everywhere. -->
   <defs>
     <marker id="bc-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse">
@@ -261,6 +265,8 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
 
   <!-- Header -->
   <text x="80" y="76" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_MONO}" font-size="15" font-weight="600" letter-spacing="2">FULCRUM • WITH / WITHOUT ANALYSIS</text>
+  <rect x="${1520 - sourceWidth}" y="56" width="${sourceWidth}" height="30" rx="6" fill="none" stroke="${TOKENS.chalk}" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text data-role="data-source" x="${1520 - sourceWidth / 2}" y="76" text-anchor="middle" fill="${TOKENS.textPrimary}" font-family="${FONT_STACK_MONO}" font-size="15" font-weight="700">${escXml(sourceLabel)}</text>
   <text x="80" y="124" fill="${TOKENS.textPrimary}" font-family="${FONT_STACK_DISPLAY}" font-size="42" font-weight="700">${escXml(subject.name)} (${escXml(team.abbr)}) — ${escXml(labelA)}</text>
   <text x="80" y="156" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="20">Compared vs ${escXml(labelB)}  •  ${cohortA.possessions.toLocaleString()} vs ${cohortB.possessions.toLocaleString()} poss</text>
   <text x="80" y="186" fill="${TOKENS.textPrimary}" font-family="${FONT_STACK_SANS}" font-size="19" font-weight="600">${escXml(headline.text)}</text>
@@ -317,8 +323,8 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
 </svg>`;
 }
 
-export function exportBroadcastSvg(result: QueryResult): void {
-  const svg = buildBroadcastCardSvg(result);
+export function exportBroadcastSvg(result: QueryResult, dataSource: DataSource): void {
+  const svg = buildBroadcastCardSvg(result, dataSource);
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -330,8 +336,8 @@ export function exportBroadcastSvg(result: QueryResult): void {
   URL.revokeObjectURL(url);
 }
 
-export async function exportBroadcastPng(result: QueryResult): Promise<void> {
-  const svg = buildBroadcastCardSvg(result);
+export async function exportBroadcastPng(result: QueryResult, dataSource: DataSource): Promise<void> {
+  const svg = buildBroadcastCardSvg(result, dataSource);
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   try {

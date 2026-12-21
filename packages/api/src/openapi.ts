@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { ZodTypeAny } from 'zod';
-import { DELTA_METRIC_IDS, PlayerMetaSchema, QueryASTSchema, TeamMetaSchema } from '@fulcrum/core';
+import { DATA_SOURCES, DELTA_METRIC_IDS, PlayerMetaSchema, QueryASTSchema, TeamMetaSchema } from '@fulcrum/core';
 import { EXPORT_FORMATS, EXPORT_KINDS, NlRequestSchema } from './request-schemas.js';
 
 /**
@@ -56,6 +56,7 @@ function fromZod(name: string, schema: ZodTypeAny, defs: Record<string, Json>): 
 }
 
 const scopeEnum: Json = { type: 'string', enum: ['subject', 'team'] };
+const dataSourceEnum: Json = { type: 'string', enum: [...DATA_SOURCES] };
 const reliabilityEnum: Json = { type: 'string', enum: ['high', 'moderate', 'noisy'] };
 const seMethodEnum: Json = { type: 'string', enum: ['game_cluster', 'stint_ratio', 'binomial', 'constant_sigma'] };
 
@@ -189,6 +190,7 @@ function resultSchemas(): Record<string, Json> {
       { gameId: str, gameDate: str, opponentAbbr: str, isPlayoffs: bool, possessions: num, pace: num, netRtg: num, cohortAPoss: num, cohortANetRtg: nullable(num) },
     ),
     MetaResponse: obj({
+      dataSource: dataSourceEnum,
       sport: obj({ id: str, name: str, shortName: str, teamSize: num, periodLabel: str, surface: looseObject('Court geometry.'), zones: arr(looseObject('Shot zone.')), contextFlags: arr(looseObject('Context flag.')), metrics: arr(looseObject('Metric definition.')) }),
       teams: arr(ref('TeamMeta')),
       players: arr(ref('PlayerMeta')),
@@ -198,7 +200,7 @@ function resultSchemas(): Record<string, Json> {
     HealthResponse: obj(
       {
         status: { type: 'string', enum: ['ok', 'degraded'] },
-        dataset: obj({ source: { type: 'string', enum: ['synthetic', 'external'] } }, ['source']),
+        dataset: obj({ source: dataSourceEnum }, ['source']),
         engine: str, duckdb: str, uptimeSec: num, llmCompilerEnabled: bool,
         cache: looseObject('Result cache counters (HEALTH_DETAIL=1 and ?detail=1).'),
         queries: looseObject('Governor counters (HEALTH_DETAIL=1 and ?detail=1).'),
@@ -319,7 +321,7 @@ export function buildOpenApiDocument(options: OpenApiOptions = {}): Json {
   const exportResponses: Json = {
     '200': {
       description:
-        'One rectangular table. CSV: header + rows (CRLF, RFC 4180); empty cell = no data. JSON: `{kind, ast, warnings, footnote, extra, columns, rows[]}`. Parquet: the same typed columns. A `warnings` column repeats result-level warnings on every row (joined with " | ").',
+        'One rectangular table. CSV: header + rows (CRLF, RFC 4180); empty cell = no data. JSON: `{kind, ast, dataSource, warnings, footnote, extra, columns, rows[]}`. Parquet: the same typed columns. A `warnings` column repeats result-level warnings on every row (joined with " | "), and a `dataSource` column names the provenance.',
       headers: { 'x-request-id': requestIdHeader, 'content-disposition': { schema: str }, 'x-export-rows': { schema: int } },
       content: { 'text/csv': { schema: str }, 'application/json': { schema: ref('ExportJson') }, 'application/vnd.apache.parquet': { schema: { type: 'string', format: 'binary' } } },
     },
@@ -339,7 +341,7 @@ export function buildOpenApiDocument(options: OpenApiOptions = {}): Json {
   };
   schemas['ExportJson'] = obj(
     {
-      kind: { type: 'string', enum: [...EXPORT_KINDS] }, ast: ref('QueryAST'), warnings: arr(str), footnote: str,
+      kind: { type: 'string', enum: [...EXPORT_KINDS] }, ast: ref('QueryAST'), dataSource: dataSourceEnum, warnings: arr(str), footnote: str,
       extra: { type: 'object' }, columns: arr(obj({ name: str, type: { type: 'string', enum: ['text', 'double', 'bigint', 'boolean'] } })),
       rows: arr({ type: 'object' }),
     },

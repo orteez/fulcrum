@@ -13,6 +13,8 @@ import { ShareButton } from './components/ShareButton';
 import { ExportMenu } from './components/ExportMenu';
 import { UndoToast } from './components/UndoToast';
 import { ViewTabs } from './components/ViewTabs';
+import { DataSourceBadge } from './components/DataSourceBadge';
+import { StartPanel } from './components/StartPanel';
 import { exportBroadcastPng, exportBroadcastSvg } from './components/BroadcastExport';
 import type { SuggestionAction } from './lib/nl-view';
 import {
@@ -79,6 +81,7 @@ export const App: React.FC = () => {
     dismissToast,
     dismissUrlNotice,
     loadMeta,
+    startWithPlayer,
   } = actions;
   const handleUndo = useCallback(() => stepHistory('undo'), [stepHistory]);
   const handleRedo = useCallback(() => stepHistory('redo'), [stepHistory]);
@@ -118,6 +121,7 @@ export const App: React.FC = () => {
           <span className="brand-subtitle">
             See how a {meta?.sport.shortName ?? 'NBA'} team plays with and without a player
           </span>
+          {meta && <DataSourceBadge source={meta.dataSource} />}
         </div>
 
         <div className="header-actions">
@@ -172,7 +176,7 @@ export const App: React.FC = () => {
                 className="btn"
                 disabled={!exportable}
                 title={exportable ? undefined : 'Exports are available once the results match the current query'}
-                onClick={() => exportable && exportBroadcastSvg(exportable)}
+                onClick={() => exportable && meta && exportBroadcastSvg(exportable, meta.dataSource)}
               >
                 Export SVG
               </button>
@@ -182,7 +186,7 @@ export const App: React.FC = () => {
                 className="btn"
                 disabled={!exportable}
                 title={exportable ? undefined : 'Exports are available once the results match the current query'}
-                onClick={() => exportable && void exportBroadcastPng(exportable)}
+                onClick={() => exportable && meta && void exportBroadcastPng(exportable, meta.dataSource)}
               >
                 Export PNG
               </button>
@@ -233,6 +237,8 @@ export const App: React.FC = () => {
           </button>
         </div>
       )}
+
+      {meta && !ast && <StartPanel players={meta.players} teams={meta.teams} onStart={startWithPlayer} />}
 
       <ViewTabs active={activeTab} onSelect={handleSwitchTab} />
 

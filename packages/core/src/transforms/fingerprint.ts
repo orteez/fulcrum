@@ -2,6 +2,7 @@ import { DEFAULT_SPORT_ID } from '../ast/query-ast.js';
 import { getSportPlugin } from '../plugins/registry.js';
 import { regulationDurationSec, type RatingSigmas, type SportPlugin } from '../plugins/sport-plugin.js';
 import { normalCdf } from '../stats/inference.js';
+import type { DataSource } from '../types.js';
 import {
   NET_RATING_SIGMA,
   PACE_SIGMA_PER_SQRT_POSS,
@@ -110,6 +111,8 @@ export interface FingerprintMetricItem {
   /** Cohort A / B has no data behind this metric: it is NOT ranked (percentile 50 is a placeholder, tier `muted`). */
   emptyA: boolean;
   emptyB: boolean;
+  /** No eligible peer to compare against: percentiles are placeholders (50, tier `muted`), never shown. */
+  unranked: boolean;
   /**
    * `eb`: percentile shrunk by an identified league spread (tau^2). `raw_tau_unidentified`: the league's
    * observed spread is no larger than its sampling noise (tau^2 not identifiable from this few players), so
@@ -143,7 +146,18 @@ export interface FingerprintOptions {
   minExtremePossessions?: number;
   /** The sport (metric list, shot-diet columns, sigmas); default: the default sport module. */
   plugin?: SportPlugin;
+  /** Names the league in the caveat; omitted = no claim about where the data came from. */
+  dataSource?: DataSource;
 }
+
+/** Below this many eligible peers the caveat says the percentiles mean little. */
+export const MIN_MEANINGFUL_PEERS = 5;
+
+const LEAGUE_NOUN: Record<DataSource, string> = {
+  synthetic: 'synthetic league',
+  external: 'external dataset',
+  ingested: 'ingested dataset',
+};
 
 export const DEFAULT_MIN_BASELINE_POSSESSIONS = 500;
 export const DEFAULT_MIN_EXTREME_POSSESSIONS = 250;
@@ -239,8 +253,8 @@ export const TAU2_IDENTIFIABLE_FRACTION = 0.05;
  *   extreme tiers are capped and `shrinkage` says so, instead of silently mapping everything to P50;
  * - a cohort with no data behind a metric is never ranked (`emptyA` / `emptyB`);
  * - the tier comes from the shrunk percentile, and extreme tiers are suppressed below a possession floor.
- * A league of ~24 players is a coarse yardstick: percentiles describe rank within this synthetic
- * league, not a population norm.
+ * A small league is a coarse yardstick: percentiles describe rank within the loaded dataset, not a
+ * population norm.
  */
 export function computeOutlierFingerprint(
   cohortAValues: Record<FingerprintMetricId, number>,
@@ -318,7 +332,8 @@ export function computeOutlierFingerprint(
     const rawA = sa.empty ? 50 : percentileA;
     const rawB = sb.empty ? 50 : percentileB;
 
-    let tier: OutlierTier = sa.empty ? 'muted' : classifyOutlierTier(sa.shrunkPct);
+    const unranked = n === 0;
+    let tier: OutlierTier = sa.empty || unranked ? 'muted' : classifyOutlierTier(sa.shrunkPct);
     let suppressed = false;
     const possA = options.sampleA?.possessions;
     if (obsVar > 1e-18 && !tauIdentifiable && !sa.empty) {
@@ -364,6 +379,7 @@ export function computeOutlierFingerprint(
       suppressed,
       emptyA: sa.empty,
       emptyB: sb.empty,
+      unranked,
       shrinkage: obsVar > 1e-18 && !tauIdentifiable ? 'raw_tau_unidentified' : 'eb',
     };
   });
@@ -373,6 +389,16 @@ export function computeOutlierFingerprint(
     ...(items.some((i) => i.emptyB) ? ['Cohort B'] : []),
   ];
 
+  const n = eligible.length;
+  const league = options.dataSource ? LEAGUE_NOUN[options.dataSource] : 'loaded dataset';
+  const floor = `at least ${minBase} possessions`;
+  const rankNote =
+    n === 0
+      ? `Not ranked: no other player in this ${league} has ${floor} to compare against.`
+      : n < MIN_MEANINGFUL_PEERS
+        ? `Only ${n} other player${n === 1 ? '' : 's'} in this ${league} ${n === 1 ? 'has' : 'have'} ${floor}: too few for these percentiles to mean much.`
+        : `Ranks are within a ${n}-player ${league} (subject excluded), shrunk for sampling error; coarse, not a population norm.`;
+
   return {
     items,
     extremeHighCount,
@@ -381,7 +407,7 @@ export function computeOutlierFingerprint(
     leagueSize: leagueBaselines.length,
     shotDietScope,
     caveat:
-      `Ranks are within a ${eligible.length}-player synthetic league (subject excluded), shrunk for sampling error; coarse, not a population norm.` +
+      rankNote +
       (unidentifiedMetrics.length > 0
         ? ` For ${unidentifiedMetrics.join(', ')} the league spread is not distinguishable from sampling noise, so the raw rank is shown and extreme tiers are capped.`
         : '') +
