@@ -1,5 +1,4 @@
 import {
-  addRatioSums,
   buildCohortMetrics,
   buildResultWarnings,
   computeBalanceDiagnostics,
@@ -22,6 +21,25 @@ import { CohortSqlBuilder } from './cohort-sql.js';
 import type { EndpointDeps } from './types.js';
 import { num, str } from './util.js';
 
+/**
+ * League points-per-shot by zone: the empirical-Bayes prior for the Delta Court's shrunk PPS delta. One
+ * scan per runner (cached), on its own governed connection like every other statement.
+ */
+const leagueZonePpsCache = new WeakMap<EndpointDeps, Promise<Record<string, number>>>();
+function loadLeagueZonePps(deps: EndpointDeps): Promise<Record<string, number>> {
+  let pending = leagueZonePpsCache.get(deps);
+  if (!pending) {
+    pending = deps
+      .queryAll(
+        `SELECT shot_zone, AVG(value) AS pps FROM events WHERE event_type IN ('shot_2', 'shot_3') GROUP BY shot_zone`,
+      )
+      .then((res) => Object.fromEntries(res.getRowObjects().map((r) => [str(r['shot_zone']), num(r['pps'])])));
+    leagueZonePpsCache.set(deps, pending);
+    pending.catch(() => leagueZonePpsCache.delete(deps));
+  }
+  return pending;
+}
+
 /** The WOWY split card: cohort metrics, deltas + inference, Delta Court, fingerprint. */
 export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<QueryResult> {
   const startMs = performance.now();
@@ -30,13 +48,15 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
   const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName);
   const compiled = sql.compiled;
 
-  const [offRes, defRes, zoneRes, dotsRes, clusterRes, balanceRes] = await Promise.all([
+  const [offRes, defRes, zoneRes, dotsRes, clusterRes, balanceRes, paceRes, leagueZonePps] = await Promise.all([
     deps.queryAll(sql.stintAggregates('offense')),
     deps.queryAll(sql.stintAggregates('defense')),
     deps.queryAll(sql.zoneAggregates(subject.id)),
     deps.queryAll(sql.shotDots()),
     deps.queryAll(sql.gameClusters()),
     deps.queryAll(sql.balance()),
+    deps.queryAll(sql.paceWindows()),
+    loadLeagueZonePps(deps),
   ]);
 
   const offRows = offRes.getRowObjects();
@@ -116,15 +136,20 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
   const clustersA = [...clusterRows.a.values()];
   const clustersB = [...clusterRows.b.values()];
 
+  const paceRows = paceRes.getRowObjects();
   const varianceFor = (
     off: Record<string, unknown> | undefined,
-    def: Record<string, unknown> | undefined,
+    cohort: 'a' | 'b',
     clusters: GameClusterRow[],
   ) => ({
     ts: rowToRatioSums(off, 'ts'),
     efg: rowToRatioSums(off, 'efg'),
     three: rowToRatioSums(off, 'three'),
-    pace: addRatioSums(rowToRatioSums(off, 'pace'), rowToRatioSums(def, 'pace')),
+    // One cluster per paired window (see `CohortSqlBuilder.paceWindows`).
+    pace: rowToRatioSums(
+      paceRows.find((r) => str(r['cohort']) === cohort),
+      'pace',
+    ),
     gameClusters: clusters,
   });
 
@@ -136,7 +161,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     def: rowToTotals(defARow),
     subjectRimAttempts: rimA,
     subjectTotalAttempts: cntA,
-    variance: varianceFor(offARow, defARow, clustersA),
+    variance: varianceFor(offARow, 'a', clustersA),
   });
   const cohortB = buildCohortMetrics({
     label: compiled.cohortBLabel,
@@ -145,7 +170,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     def: rowToTotals(defBRow),
     subjectRimAttempts: rimB,
     subjectTotalAttempts: cntB,
-    variance: varianceFor(offBRow, defBRow, clustersB),
+    variance: varianceFor(offBRow, 'b', clustersB),
   });
 
   const subjectId = ast.subjectPlayerId;
@@ -199,6 +224,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     centroidA: cntA > 0 ? { x: sumXA / cntA, y: sumYA / cntA, count: cntA } : null,
     centroidB: cntB > 0 ? { x: sumXB / cntB, y: sumYB / cntB, count: cntB } : null,
     shotDots,
+    leagueZonePps,
   });
 
   const { start: minDate, end: maxDate } = dateExtent(

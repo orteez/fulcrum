@@ -109,6 +109,11 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Fetching, abort, URL hydration order and the NL compile flow live in `lib/session-controller.ts` with an injected `SessionApi` (test races with deferred fakes). `hooks/useQuerySession.ts` only binds lifecycle (subscribe, unmount abort, address-bar sync, keyboard shortcut).
     - Every HTTP call goes through `request<T>()` in `apps/web/src/api/client.ts` (typed `ApiError` with `status`, `body`, `requestId`; `AbortError` propagates untouched); do not call `fetch` directly from components or the controller.
 
+24. **Empty or concentrated cohorts are never inferred on, and luck is out of sample (ADR-0019 Amendment A)**
+    - A delta whose cohort has no data (`CohortMetrics.noData` / `DeltaInference.noData`) is never `distinguishable`, never in the BH family, and warns; non-finite `z` means `p = 1`; the fingerprint never ranks an empty cohort (`emptyA` / `emptyB`). Placeholder `0`s keep their `number` type, so read the flags before treating them as values.
+    - Clustered delta SEs need `MIN_CLUSTER_GAMES` games in EACH cohort (else constant sigma), use Student `t` with `G - 1` df, and nothing is flagged below `MIN_GAMES_TO_FLAG` games. Cluster pace per paired offense/defense window, never per stint side.
+    - Expected points / luck come only from information out of sample for the shot (cross-fitted, no fitted intercept, no generator truth); the generator's true talent may appear only in tests and `pnpm eval` to prove its absence. Statistical gates need a deterministic simulation with a known truth and a legacy-bug control that the simulation must still catch.
+
 ## Testing & Eval Discipline
 
 1. **Break shared-assumption oracle blind spots**

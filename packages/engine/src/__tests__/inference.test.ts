@@ -3,10 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { buildCohortMetrics, NBAPlugin, QueryASTSchema, regulationDurationSec, type QueryAST, type RawTeamTotals } from '@fulcrum/core';
+import { buildCohortMetrics, NBAPlugin, QueryASTSchema, ratioSumsFromPairs, ratioVariance, regulationDurationSec, tCritical, type QueryAST, type RawTeamTotals } from '@fulcrum/core';
 import {
+  applyOutOfSampleExpectedValues,
   compileQueryAstToSql,
+  diagnoseExpectedValues,
   evaluateChemistryPairWithOracle,
+  GENERATOR_VERSION,
   evaluateQueryWithOracle,
   FulcrumQueryRunner,
   generateNbaDataset,
@@ -230,7 +233,9 @@ describe('statistical inference & oracle independence (ADR-0019)', () => {
       expect(res.deltaHalos.tsPct.seMethod).toBe('stint_ratio');
       const raw1 = res.deltaHalos.netRtg;
       expect(raw1.delta).toBeCloseTo(res.deltas.netRtg, 9);
-      expect(raw1.ciHigh - raw1.delta).toBeCloseTo(1.959964 * raw1.se, 4);
+      // Clustered intervals use Student t with (smaller cohort's games - 1) df, not 1.96.
+      expect(raw1.df).not.toBeNull();
+      expect(raw1.ciHigh - raw1.delta).toBeCloseTo(tCritical(raw1.df!) * raw1.se, 4);
       // Clustered SE is the same order as the constant-sigma SE on near-independent synthetic stints.
       const constSe = 158 * Math.sqrt(1 / Math.min(res.cohortA.possessions, res.cohortA.defPossessions) + 1 / Math.min(res.cohortB.possessions, res.cohortB.defPossessions));
       expect(raw1.se / constSe).toBeGreaterThan(0.5);
@@ -367,6 +372,183 @@ describe('statistical inference & oracle independence (ADR-0019)', () => {
       }
       expect(segments).toBeGreaterThan(100);
       expect(unequal).toBeGreaterThan(0);
+    });
+  });
+
+  describe('expected points are out-of-sample, not leaked from the generator (finding 4)', () => {
+    it('keeps the seeded dataset bit-identical in outcomes and bumps GENERATOR_VERSION', () => {
+      expect(GENERATOR_VERSION).toBe('1.2.0');
+      const d = generateNbaDataset({});
+      expect(d.stints).toHaveLength(12_096);
+      expect(d.events).toHaveLength(26_735);
+      // Outcomes (not expected values) of the default seed, unchanged since generator 1.1.0.
+      expect(d.events.reduce((a, e) => a + e.value, 0)).toBe(30_583);
+      expect(d.stints.reduce((a, s) => a + s.points, 0)).toBe(36_067);
+      expect(d.stints.reduce((a, s) => a + s.possessions, 0)).toBe(34_417);
+      expect(d.stints.reduce((a, s) => a + s.fta, 0)).toBe(6_880);
+    });
+
+    it('a shot\'s expected value cannot depend on ANY outcome in its own game (strictly out of sample)', () => {
+      const d = generateNbaDataset({ games: 30, seed: 5 });
+      const gameId = d.events[Math.floor(d.events.length / 2)]!.game_id;
+      const flipped = {
+        stints: d.stints.map((s) => ({ ...s })),
+        events: d.events.map((e) => (e.game_id === gameId ? { ...e, value: e.value > 0 ? 0 : e.event_type === 'shot_3' ? 3 : 2 } : { ...e })),
+      };
+      applyOutOfSampleExpectedValues(flipped.stints, flipped.events);
+      const inGame = d.events.filter((e) => e.game_id === gameId);
+      expect(inGame.length).toBeGreaterThan(50);
+      d.events.forEach((e, i) => {
+        if (e.game_id === gameId) expect(flipped.events[i]!.expected_value, e.event_id).toBe(e.expected_value);
+      });
+      // ...but other games DO learn from it (the check is not vacuous).
+      expect(d.events.some((e, i) => e.game_id !== gameId && flipped.events[i]!.expected_value !== e.expected_value)).toBe(true);
+    });
+
+    it('per-shooter residuals show no leakage of true skill, and the zone-only control proves the check has power', () => {
+      const bySeed = [11, 22, 33].map((seed) => diagnoseExpectedValues(generateNbaDataset({ games: 168, seed }).events));
+      for (const g of bySeed) {
+        // Shrinkage leaves a little talent in the residual; leakage would show up as ~0 (perfect) or negative.
+        expect(g.skillSlope, JSON.stringify({ ...g, shooters: undefined })).toBeGreaterThanOrEqual(-0.05);
+        expect(g.skillSlope).toBeLessThan(0.3 * g.controlSkillSlope);
+        expect(g.controlSkillSlope).toBeGreaterThan(1);
+        expect(Math.abs(g.pooledZ)).toBeLessThan(2.5);
+        expect(g.calibrationSlope).toBeGreaterThan(0.8);
+        expect(g.calibrationSlope).toBeLessThan(1.2);
+        // Mean squared shooter z ~ 1 or below (it can be < 1: leave-one-game-out is conservative), never inflated.
+        expect(g.meanShooterZ2).toBeLessThan(1.5);
+        expect(g.shooters.length).toBe(24);
+      }
+    });
+
+    it('the old "true-talent + intercept" construction is detected as circular by the diagnostics', () => {
+      // Build the OLD style expected value (true talent + realised-mean intercept) and show the slope check
+      // would have flagged it: it removes (almost) all of the skill signal, i.e. slope ~ 0 and z ~ 0 by construction.
+      const d = generateNbaDataset({ games: 168, seed: 11 });
+      const events = d.events.map((e) => ({ ...e }));
+      const trueSkill = (id: string) => diagnoseExpectedValues(d.events).shooters.find((x) => x.playerId === id)!.trueSkill;
+      const skill = new Map<string, number>();
+      for (const e of events) if (!skill.has(e.actor_id)) skill.set(e.actor_id, trueSkill(e.actor_id));
+      const actualBy = new Map<string, { s: number; n: number }>();
+      for (const e of events) {
+        const a = actualBy.get(e.actor_id) ?? { s: 0, n: 0 };
+        a.s += e.value;
+        a.n++;
+        actualBy.set(e.actor_id, a);
+      }
+      // "Cheating" model: each shooter's expected value = their own realised mean (perfect per-unit calibration).
+      for (const e of events) e.expected_value = actualBy.get(e.actor_id)!.s / actualBy.get(e.actor_id)!.n;
+      const cheat = diagnoseExpectedValues(events);
+      expect(Math.abs(cheat.pooledMean)).toBeLessThan(1e-9);
+      expect(cheat.meanShooterZ2).toBeLessThan(1e-9);
+      const real = diagnoseExpectedValues(d.events);
+      expect(real.meanShooterZ2).toBeGreaterThan(1e-3);
+    });
+  });
+
+  describe('pace SE: one cluster per paired window (finding 3)', () => {
+    it('matches an independent window-level recomputation from the raw stints', async () => {
+      const ast = astFor({ wowy: { withIds: [], withoutIds: [] } });
+      const res = await runner.executeQuery(ast);
+      const reg = regulationDurationSec(NBAPlugin);
+      const windowSe = (cohortA: boolean) => {
+        const inCohort = (ids: string[]) => ids.includes('nikola_jokic') === cohortA;
+        const win = new Map<string, { y: number; x: number }>();
+        const add = (s: (typeof raw.stints)[number]) => {
+          const k = `${s.game_id}|${s.period}|${s.start_sec}`;
+          const w = win.get(k) ?? { y: 0, x: 0 };
+          w.y += s.possessions;
+          w.x += s.duration_sec;
+          win.set(k, w);
+        };
+        for (const s of raw.stints) {
+          if (s.offense_team_id === 'den' && inCohort(s.offense_ids)) add(s);
+          if (s.defense_team_id === 'den' && inCohort(s.defense_ids)) add(s);
+        }
+        const sums = ratioSumsFromPairs([...win.values()]);
+        return { se: Math.sqrt(ratioVariance(sums)!) * reg, n: win.size };
+      };
+      const a = windowSe(true);
+      const b = windowSe(false);
+      expect(res.cohortA.halos['pace']!.se).toBeCloseTo(a.se, 9);
+      expect(res.cohortB.halos['pace']!.se).toBeCloseTo(b.se, 9);
+      expect(res.cohortA.halos['pace']!.seMethod).toBe('stint_ratio');
+      // The legacy per-stint-side clustering has twice the clusters, hence an SE ~ 1/sqrt(2) too small.
+      const legacy = ratioSumsFromPairs(
+        raw.stints.filter((s) => (s.offense_team_id === 'den' && s.offense_ids.includes('nikola_jokic')) || (s.defense_team_id === 'den' && s.defense_ids.includes('nikola_jokic'))).map((s) => ({ y: s.possessions, x: s.duration_sec })),
+      );
+      expect(Math.sqrt(ratioVariance(legacy)!) * reg).toBeLessThan(a.se * 0.9);
+    });
+  });
+
+  describe('empty cohorts and filters on real queries (findings 1, 10)', () => {
+    it('a query that matches no stints flags nothing, ranks nothing and says so', async () => {
+      const res = await runner.executeQuery(astFor({ filter: { type: 'range', field: 'period', min: 9 } }));
+      expect(res.cohortA.cohortEmpty).toBe(true);
+      expect(res.cohortB.cohortEmpty).toBe(true);
+      for (const d of Object.values(res.deltaHalos)) {
+        expect(d.noData).toBe(true);
+        expect(d.distinguishable).toBe(false);
+        expect(d.p).toBe(1);
+      }
+      expect(res.inference.discoveries).toBe(0);
+      expect(res.warnings.some((w) => w.includes('Both cohorts have no possessions'))).toBe(true);
+      for (const it of res.fingerprint!.items) {
+        expect(it.emptyA).toBe(true);
+        expect(it.tier).toBe('muted');
+      }
+      expect(res.fingerprint!.extremeHighCount + res.fingerprint!.extremeLowCount).toBe(0);
+      // Delta Court: no shots anywhere, nothing significant, no vectors.
+      expect(res.deltaCourt.shiftVectors).toHaveLength(0);
+      expect(res.deltaCourt.zones.every((z) => !z.freqSignificant && !z.ppsSignificant)).toBe(true);
+    });
+
+    it('warns that fingerprint percentiles use an unfiltered whole-season baseline whenever a filter is present', async () => {
+      const clean = await runner.executeQuery(astFor());
+      expect(clean.warnings.some((w) => w.includes('unfiltered whole-season league baseline'))).toBe(false);
+      for (const filter of [
+        { type: 'context', flag: 'clutch', value: true },
+        { type: 'context', flag: 'b2b', value: true },
+        { type: 'range', field: 'period', min: 4 },
+      ] as const) {
+        const res = await runner.executeQuery(astFor({ filter: filter as QueryAST['filter'] }));
+        expect(res.warnings.some((w) => w.includes('unfiltered whole-season league baseline')), JSON.stringify(filter)).toBe(true);
+      }
+    });
+  });
+
+  describe('Delta Court league prior and chemistry flags on real queries (findings 8, 9)', () => {
+    it('shrinks per-zone PPS toward the LEAGUE zone PPS computed from every shot', async () => {
+      const res = await runner.executeQuery(astFor({ wowy: { withIds: [], withoutIds: [] } }));
+      expect(res.deltaCourt.significance.ppsShrinkTarget).toBe('league');
+      expect(res.deltaCourt.significance.familySize).toBe(2 * res.deltaCourt.significance.zonesTested);
+      const K = res.deltaCourt.significance.ppsShrinkK;
+      const league = (zone: string) => {
+        const shots = raw.events.filter((e) => e.shot_zone === zone && (e.event_type === 'shot_2' || e.event_type === 'shot_3'));
+        return shots.reduce((a, e) => a + e.value, 0) / shots.length;
+      };
+      for (const z of res.deltaCourt.zones) {
+        if (z.noData) continue;
+        const a = raw.events.filter((e) => e.shot_zone === z.zoneId && e.offense_ids.includes('nikola_jokic') && e.team_id === 'den');
+        const b = raw.events.filter((e) => e.shot_zone === z.zoneId && !e.offense_ids.includes('nikola_jokic') && e.team_id === 'den');
+        const prior = league(z.zoneId);
+        const shrunk = (evs: typeof a) => (evs.reduce((s2, e) => s2 + e.value, 0) + K * prior) / (evs.length + K);
+        expect(z.ppsDeltaShrunk, z.zoneId).toBeCloseTo(shrunk(a) - shrunk(b), 9);
+      }
+    });
+
+    it('chemistry edges carry BH flags and the exploratory label; existing fields are unchanged', async () => {
+      const chem = await runner.executeChemistryQuery(astFor());
+      expect(chem.inference).toMatchObject({ method: 'benjamini-hochberg', exploratory: true });
+      for (const e of chem.edges) {
+        expect(e.exploratory).toBe(true);
+        expect(typeof e.distinguishable).toBe('boolean');
+        if (e.lowSample || e.netRtgDelta === null) expect(e.distinguishable).toBe(false);
+        if (e.distinguishable) {
+          expect(Math.abs(e.netRtgDelta! / e.netRtgDeltaSE!)).toBeGreaterThan(1.96);
+        }
+      }
+      expect(chem.inference!.discoveries).toBe(chem.edges.filter((e) => e.distinguishable).length);
     });
   });
 

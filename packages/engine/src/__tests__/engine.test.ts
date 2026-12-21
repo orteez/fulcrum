@@ -552,8 +552,9 @@ describe('@fulcrum/engine', () => {
         const spy = queryAllSpy(cached);
         const ast = astFor();
         const results = await Promise.all(Array.from({ length: 12 }, () => cached.executeQuery(ast)));
-        // One execution = 6 isolated DuckDB statements (off, def, zones, dots, game clusters, balance).
-        expect(spy).toHaveBeenCalledTimes(6);
+        // One execution = 7 isolated DuckDB statements (off, def, zones, dots, game clusters, balance, pace
+        // windows) plus the one-time league zone PPS prior scan (cached per runner, ADR-0019 amendment).
+        expect(spy).toHaveBeenCalledTimes(8);
         expect(cached.cacheStats()).toMatchObject({ hits: 11, misses: 1, size: 1 });
         for (const r of results) expect(r).toEqual(results[0]);
         // Sharers get independent copies, not the same object.
@@ -610,7 +611,7 @@ describe('@fulcrum/engine', () => {
         const ast = astFor();
         const a = await off.executeQuery(ast);
         const b = await off.executeQuery(ast);
-        expect(spy).toHaveBeenCalledTimes(12); // both executions hit DuckDB (6 statements each)
+        expect(spy).toHaveBeenCalledTimes(15); // both executions hit DuckDB (7 statements each) + 1 league zone PPS scan
         expect(off.cacheStats()).toMatchObject({ hits: 0, misses: 0, size: 0, maxSize: 0, bytes: 0 });
         expect(stripTiming(a)).toEqual(stripTiming(b));
         expect(stripTiming(a)).toEqual(stripTiming(await runner.executeQuery(ast)));
