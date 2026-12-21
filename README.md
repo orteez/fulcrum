@@ -56,3 +56,18 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 - **API End-to-End Audit**: Fastify route tests — gate: `100%` pass & `< 100ms`
 - **ADR Governance Audit**: Validates sequential ADRs, metadata, sections, and `INDEX.md` parity — gate: `100%`
 - **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency & pair oracle parity — gate: `< 100ms` & exact match
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:
+
+- **`check`**: Node 22 + the pnpm version pinned in `package.json` (`packageManager`), `pnpm install --frozen-lockfile`, then `pnpm check` (build, typecheck, lint, test, eval, ADR governance). `eval-report.json` is uploaded as a build artifact on every run.
+- **`docker-smoke`**: builds the `Dockerfile`, starts the container, waits for `GET /api/health`, then verifies `GET /` and `POST /api/query` return `200` and tears the container down.
+
+Run the Docker smoke test locally (requires Docker; first boot generates the Parquet dataset, so allow a minute or two):
+
+```bash
+scripts/docker-smoke.sh
+```
+
+Set `SKIP_BUILD=1` to reuse an existing `IMAGE_TAG` (default `fulcrum:smoke`), or `WAIT_TIMEOUT=<seconds>` to adjust the health wait. See [ADR-0014](./docs/adr/0014-continuous-integration-and-docker-smoke.md).
