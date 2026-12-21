@@ -29,7 +29,7 @@ Add ice hockey (5 skaters + goalie, three 20-minute periods plus sudden-death ov
 
 ### Trade-offs
 - **Not end to end in the web UI.** The web client defaults to `sport=nba`. The API still defaults `/api/meta` and NL to `nba` (pass `sport=hockey`), accepts a meta/NL sport that differs from the dataset's, and has no hockey presets. It should default to `runner.sport` and reject mismatches.
-- `AUTO_SEED` always seeds basketball, the seed step does not notice that an existing basketball-default request found another sport's data, and `DatasetManifest` does not yet type `sport`.
+- `AUTO_SEED` always seeds basketball, `pnpm seed` without `SPORT` reports any existing dataset as present whatever its sport, and `DatasetManifest` does not yet type `sport`.
 - **Still basketball-only:** the basketball generator and simulations, court drawing (including the broadcast export, which draws basketball markings), split-card and export labels (Rim%, 3PAr, TS%), fingerprint base labels, web NL text regeneration (`apps/web/src/lib/ast-text.ts`, `apps/web/src/lib/nl-view.ts`), API presets.
 - Hockey `ratingSigmas` were measured on the synthetic data; the constant-sigma fallback and the hockey intervals have no dedicated simulation (coverage is proven for basketball only). Sample floors (zone attempts, pair possessions, fingerprint possessions, reliability tiers on possession counts) keep their basketball values.
 - No power plays or short-handed play; overtime is 5 on 5. Synthetic numbers are not real hockey statistics.
