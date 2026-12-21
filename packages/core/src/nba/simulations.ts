@@ -3,7 +3,8 @@
  * rates; unit tests and `pnpm eval` assert thresholds on them. They exercise the real transforms
  * (`computeDeltaCourtData`, `buildCohortMetrics`, `computeDeltaInference`), not re-implementations.
  */
-import { NBAPlugin } from '../plugins/nba.js';
+import { regulationDurationSec } from '../plugins/sport-plugin.js';
+import { NBAPlugin } from './plugin.js';
 import { computeDeltaCourtData, computeShiftVectors, type ZoneRawAggregate } from '../transforms/delta-court.js';
 import { computeDeltaInference } from '../transforms/delta-inference.js';
 import {
@@ -13,7 +14,7 @@ import {
   type GameClusterRow,
   type RawTeamTotals,
 } from '../transforms/split-card.js';
-import { ratioSumsFromPairs, ratioVariance } from './inference.js';
+import { ratioSumsFromPairs, ratioVariance } from '../stats/inference.js';
 
 export function createSimRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -250,6 +251,7 @@ export function cohortFromSegments(label: string, segs: readonly SimSegment[]) {
   const clusters = [...byGame.values()];
   const metrics = buildCohortMetrics({
     label,
+    regulationSec: regulationDurationSec(NBAPlugin),
     off,
     def,
     subjectRimAttempts: sum((s) => s.off.rim),

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { encodeAstToUrlParam } from '@fulcrum/core';
+import { UnknownEntityError } from '@fulcrum/engine';
 import { createServer } from '../app.js';
 import { NBA_PRESET_QUERIES } from '../presets.js';
 import { classifyError, BadRequestError } from '../errors.js';
@@ -264,6 +265,13 @@ describe('@fulcrum/api', () => {
     it('classifyError maps typed errors by class, not by message text', () => {
       expect(classifyError(new BadRequestError('x', [1])).statusCode).toBe(400);
       expect(classifyError(new Error('Unknown subjectPlayerId "x"')).statusCode).toBe(500);
+      // The ONE mapping point for engine lookups: unknown player = client input (400); a dangling team is a dataset fault.
+      expect(classifyError(new UnknownEntityError('player', 'x', 'Unknown subjectPlayerId "x"'))).toMatchObject({
+        statusCode: 400,
+        body: { error: 'Unknown subjectPlayerId "x"' },
+        isServerFault: false,
+      });
+      expect(classifyError(new UnknownEntityError('team', 't9'))).toMatchObject({ statusCode: 500, isServerFault: true });
       const fastifyLike = Object.assign(new Error('too big'), { statusCode: 413 });
       expect(classifyError(fastifyLike)).toMatchObject({ statusCode: 413, isServerFault: false });
       expect(classifyError('weird')).toMatchObject({ statusCode: 500, isServerFault: true });

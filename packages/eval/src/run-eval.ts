@@ -5,7 +5,7 @@ import {
   compileNaturalLanguageToAst,
   decodeAstFromUrlParam,
   encodeAstToUrlParam,
-  GOLDEN_NL_CASES,
+  NBA_GOLDEN_NL_CASES,
   NL_AMBIGUITY_FIXTURE_PLAYERS,
   NL_TRANSPARENCY_CASES,
   NBAPlugin,
@@ -422,7 +422,7 @@ async function runEval() {
     let schemaValid = 0;
     const nlFailures: string[] = [];
 
-    for (const tc of GOLDEN_NL_CASES) {
+    for (const tc of NBA_GOLDEN_NL_CASES) {
       const compiled = compileNaturalLanguageToAst(tc.query, runner.players, NBAPlugin);
       if (!compiled.ast || compiled.state !== 'clear') {
         nlFailures.push(`${tc.id} (state=${compiled.state})`);
@@ -474,18 +474,18 @@ async function runEval() {
       else transparencyFailures.push(tc.id);
     }
 
-    const nlAccuracy = (nlExact / GOLDEN_NL_CASES.length) * 100;
+    const nlAccuracy = (nlExact / NBA_GOLDEN_NL_CASES.length) * 100;
     gates.push({
       name: 'NL → AST Compiler & Codec',
       passed:
         nlAccuracy >= 95 &&
-        schemaValid === GOLDEN_NL_CASES.length &&
-        urlRoundTrip === GOLDEN_NL_CASES.length &&
+        schemaValid === NBA_GOLDEN_NL_CASES.length &&
+        urlRoundTrip === NBA_GOLDEN_NL_CASES.length &&
         transparencyOk === NL_TRANSPARENCY_CASES.length,
-      metric: `${nlExact}/${GOLDEN_NL_CASES.length} (${nlAccuracy.toFixed(1)}%) exact, ${urlRoundTrip}/${GOLDEN_NL_CASES.length} codec, ${transparencyOk}/${NL_TRANSPARENCY_CASES.length} transparency`,
+      metric: `${nlExact}/${NBA_GOLDEN_NL_CASES.length} (${nlAccuracy.toFixed(1)}%) exact, ${urlRoundTrip}/${NBA_GOLDEN_NL_CASES.length} codec, ${transparencyOk}/${NL_TRANSPARENCY_CASES.length} transparency`,
       threshold: '>= 95% exact, 100% valid/codec/transparency',
       details: {
-        total: GOLDEN_NL_CASES.length,
+        total: NBA_GOLDEN_NL_CASES.length,
         nlExact,
         schemaValid,
         urlRoundTrip,

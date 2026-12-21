@@ -5,6 +5,7 @@ import {
   Z_95,
   type RatioSums,
 } from '../stats/inference.js';
+import { paceFromTotals, ratingPer100 } from '../stats/rates.js';
 
 export type ReliabilityTier = 'high' | 'moderate' | 'noisy';
 
@@ -251,6 +252,8 @@ function empiricalSe(sums: RatioSums | undefined, scale = 1): number | undefined
 
 export function buildCohortMetrics(params: {
   label: string;
+  /** Regulation game length in seconds (`regulationDurationSec(plugin)`); scales pace. */
+  regulationSec: number;
   off: RawTeamTotals;
   def: RawTeamTotals;
   subjectRimAttempts: number;
@@ -259,22 +262,22 @@ export function buildCohortMetrics(params: {
   /** League FT prior used to split expected points into field-goal and free-throw parts. */
   leagueFtPct?: number;
 }): CohortMetrics {
-  const { label, off, def, subjectRimAttempts, subjectTotalAttempts, variance } = params;
+  const { label, regulationSec, off, def, subjectRimAttempts, subjectTotalAttempts, variance } = params;
   const ftPrior = params.leagueFtPct ?? DEFAULT_LEAGUE_FT_PCT;
 
   const offPoss = off.possessions;
   const defPoss = def.possessions;
 
-  const offRtg = offPoss > 0 ? (off.points / offPoss) * 100 : 0;
-  const xOffRtg = offPoss > 0 ? (off.expectedPoints / offPoss) * 100 : 0;
-  const defRtg = defPoss > 0 ? (def.points / defPoss) * 100 : 0;
-  const xDefRtg = defPoss > 0 ? (def.expectedPoints / defPoss) * 100 : 0;
+  const offRtg = ratingPer100(off.points, offPoss);
+  const xOffRtg = ratingPer100(off.expectedPoints, offPoss);
+  const defRtg = ratingPer100(def.points, defPoss);
+  const xDefRtg = ratingPer100(def.expectedPoints, defPoss);
 
   const netRtg = offRtg - defRtg;
   const xNetRtg = xOffRtg - xDefRtg;
 
   const totalDur = off.durationSec + def.durationSec;
-  const pace = totalDur > 0 ? ((offPoss + defPoss) / 2) * (2880 / (totalDur / 2)) : 0;
+  const pace = paceFromTotals(offPoss, defPoss, totalDur, regulationSec);
 
   const tsa = off.fga + 0.44 * off.fta;
   const tsPct = tsa > 0 ? off.points / (2 * tsa) : 0;
@@ -308,8 +311,8 @@ export function buildCohortMetrics(params: {
     defRtg: computeConfidenceHalo(defRtg, xDefRtg, defPoss, 'rating', clustered(seDef)),
     tsPct: computeConfidenceHalo(tsPct, xTsPct, tsa, 'percent', stint(variance?.ts)),
     efgPct: computeConfidenceHalo(efgPct, xEfgPct, off.fga, 'percent', stint(variance?.efg)),
-    // Pace = (sum poss / sum seconds) x 2880: the ratio SE is scaled by the 2880s of a regulation game.
-    pace: computeConfidenceHalo(pace, null, (offPoss + defPoss) / 2, 'pace', stint(variance?.pace, 2880)),
+    // Pace = (sum poss / sum seconds) x regulation seconds: the ratio SE is scaled by the same game length.
+    pace: computeConfidenceHalo(pace, null, (offPoss + defPoss) / 2, 'pace', stint(variance?.pace, regulationSec)),
     threeFreq: computeConfidenceHalo(threeFreq, null, off.fga, 'percent', stint(variance?.three)),
     rimFreq: computeConfidenceHalo(rimFreq, null, subjectTotalAttempts, 'percent'),
   };

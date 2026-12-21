@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { DEFAULT_LEAGUE_FT_PCT, NBAPlugin, type SportEvent, type Stint } from '@fulcrum/core';
+import { DEFAULT_LEAGUE_FT_PCT, NBAPlugin, regulationDurationSec, type SportEvent, type Stint } from '@fulcrum/core';
 import { NBA_PLAYERS, NBA_TEAMS, PLAYER_MAP, type PlayerSimProfile } from './roster-data.js';
 import {
   DATASET_FILES,
@@ -17,6 +17,9 @@ import {
   writeManifest,
   type DatasetManifest,
 } from './dataset.js';
+
+/** Regulation length from the NBA plugin (2880s); the generator is the NBA dataset writer. */
+const NBA_REGULATION_SEC = regulationDurationSec(NBAPlugin);
 
 /** Deterministic Mulberry32 PRNG */
 function createRng(seed: number): () => number {
@@ -411,7 +414,7 @@ export function generateNbaDataset(options: GenerateOptions = {}): GeneratedData
           // Lineup pace calibrated near 96-103 poss/48m
           const paceBase = isPlayoffs ? 95.5 : isClutch ? 94.0 : 99.5;
           const paceNoise = (rng() - 0.5) * 8;
-          const possFloat = (durationSec / 2880) * (paceBase + paceNoise);
+          const possFloat = (durationSec / NBA_REGULATION_SEC) * (paceBase + paceNoise);
           const possessions = Math.max(1, Math.round(possFloat));
 
           // Team-level defensive suppression from defenders on court

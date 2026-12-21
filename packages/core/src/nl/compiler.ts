@@ -360,7 +360,7 @@ export function compileNaturalLanguageToAst(
   const subjectPlayer: PlayerMeta | undefined = subjectMention?.players[0];
   if (!subjectMention || !subjectPlayer) {
     warnings.push(
-      'No player name recognized. Start with the player you want to analyze, e.g. "Jokic with Murray".',
+      `No player name recognized. Start with the player you want to analyze, e.g. "${plugin.nlExampleQuery}".`,
     );
     // Suggest near-miss spellings so a typo'd subject is one click away.
     for (const w of norm.split(' ')) {
@@ -451,39 +451,14 @@ export function compileNaturalLanguageToAst(
     matchedTokens.push(`ctx:${label}`);
   };
 
-  // Context flags
-  if (hit(/\b(?:non[- ]?garbage|no garbage(?: time)?|exclud\w* garbage(?: time)?|without garbage(?: time)?)\b/)) {
-    addContext('garbage_time', false, 'no_garbage');
-  } else if (hit(/\bgarbage(?: time)?\b/)) {
-    addContext('garbage_time', true, 'garbage_time');
-  }
-
-  if (hit(/\b(?:non[- ]?clutch|no clutch|exclud\w* clutch)\b/)) {
-    addContext('clutch', false, 'no_clutch');
-  } else if (hit(/\bclutch\b/)) {
-    addContext('clutch', true, 'clutch');
-  }
-
-  if (hit(/\b(?:regular season|reg season|non[- ]?playoffs?|no playoffs?)\b/)) {
-    addContext('playoffs', false, 'regular_season');
-  } else if (hit(/\b(?:playoffs?|postseason|post[- ]?season)\b/)) {
-    addContext('playoffs', true, 'playoffs');
-  }
-
-  if (hit(/\b(?:b2b|back[- ]to[- ]back|no rest|0 days rest)\b/)) {
-    addContext('b2b', true, 'b2b');
-  }
-
-  if (hit(/\b(?:rest advantage|rest adv|rested|more rest)\b/)) {
-    addContext('rest_adv', true, 'rest_adv');
-  }
-
-  if (hit(/\b(?:vs\.?|against)?\s*(?:top[- ]?10|elite)\s*(?:def|defense|defenses)\b/)) {
-    addContext('vs_top10_def', true, 'vs_top10_def');
-  }
-
-  if (hit(/\b(?:vs\.?|against)?\s*(?:top[- ]?10|elite)\s*(?:off|offense|offenses)\b/)) {
-    addContext('vs_top10_off', true, 'vs_top10_off');
+  // Context flags: phrasings come from the sport plugin; the first hit per flag wins (negated first).
+  const resolvedFlags = new Set<string>();
+  for (const rule of plugin.nlContextRules) {
+    if (resolvedFlags.has(rule.flag)) continue;
+    if (hit(rule.pattern)) {
+      resolvedFlags.add(rule.flag);
+      addContext(rule.flag, rule.value, rule.label);
+    }
   }
 
   // Min possessions
@@ -656,7 +631,7 @@ export async function compileNaturalLanguageWithLlm(
   const systemPrompt = [
     'You are a strict semantic compiler translating sports analytics questions into a typed QueryAST JSON object.',
     'Never compute or invent statistics. Output ONLY valid JSON matching the schema below.',
-    'Schema: { "version": 1, "sport": "nba", "subjectPlayerId": string, "wowy": { "withIds": string[], "withoutIds": string[] }, "filter"?: FilterNode, "minPossessions": number, "customMetrics": [] }',
+    `Schema: { "version": 1, "sport": ${JSON.stringify(plugin.id)}, "subjectPlayerId": string, "wowy": { "withIds": string[], "withoutIds": string[] }, "filter"?: FilterNode, "minPossessions": number, "customMetrics": [] }`,
     `Valid players:\n${rosterSummary}`,
     `Valid context flags:\n${flagSummary}`,
   ].join('\n\n');

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { buildCohortMetrics, QueryASTSchema, type QueryAST, type RawTeamTotals } from '@fulcrum/core';
+import { buildCohortMetrics, NBAPlugin, QueryASTSchema, regulationDurationSec, type QueryAST, type RawTeamTotals } from '@fulcrum/core';
 import {
   compileQueryAstToSql,
   evaluateChemistryPairWithOracle,
@@ -102,6 +102,7 @@ describe('statistical inference & oracle independence (ADR-0019)', () => {
           if (c.off.possessions === 0 || c.def.possessions === 0 || c.off.fga === 0) continue;
           const m = buildCohortMetrics({
             label: 'x',
+            regulationSec: regulationDurationSec(NBAPlugin),
             off: c.off as RawTeamTotals,
             def: c.def as RawTeamTotals,
             subjectRimAttempts: c.rimAttempts,

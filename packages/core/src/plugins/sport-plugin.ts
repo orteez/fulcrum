@@ -51,6 +51,20 @@ export interface MetricDef {
   defaultMax: number;
 }
 
+/**
+ * One natural-language phrasing of a context flag. Rules are tried in declaration order and the first
+ * rule that hits for a given flag wins, so list the negated phrasing ("non-garbage") before the plain one.
+ * `pattern` runs against the normalized (lower-cased, de-accented) query; use `(?<![a-z0-9])`-style
+ * boundaries around punctuation, never `\b` (AGENTS.md).
+ */
+export interface NlContextRule {
+  flag: string;
+  value: boolean;
+  pattern: RegExp;
+  /** Suffix of the `ctx:<label>` matched token. */
+  label: string;
+}
+
 export interface SportPlugin {
   id: string;
   name: string;
@@ -69,4 +83,18 @@ export interface SportPlugin {
   classifyZone: (x: number, y: number) => string;
   getZoneById: (id: string) => ShotZoneDef | undefined;
   getContextFlagById: (id: string) => ContextFlagDef | undefined;
+  /**
+   * Sport-specific custom-metric variables on top of the generic whitelist (`GENERIC_METRIC_VARS`),
+   * e.g. NBA `rimFreq`. The engine supplies a value for each of them.
+   */
+  customMetricVars: readonly string[];
+  /** Deterministic NL phrasings of this sport's context flags (see `NlContextRule`). */
+  nlContextRules: readonly NlContextRule[];
+  /** A short example query naming the subject first, shown in NL hints (e.g. "Jokic with Murray"). */
+  nlExampleQuery: string;
+}
+
+/** Seconds in a regulation game: the ONLY source of the pace / ribbon-axis game length. */
+export function regulationDurationSec(plugin: Pick<SportPlugin, 'periodDurationSec' | 'regulationPeriods'>): number {
+  return plugin.periodDurationSec * plugin.regulationPeriods;
 }

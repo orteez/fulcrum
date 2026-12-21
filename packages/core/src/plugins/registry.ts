@@ -1,7 +1,7 @@
-import { NBAPlugin } from './nba.js';
 import type { SportPlugin } from './sport-plugin.js';
 
-const plugins = new Map<string, SportPlugin>([[NBAPlugin.id, NBAPlugin]]);
+/** Sport modules (e.g. `../nba`) register themselves on import; generic code never names a sport. */
+const plugins = new Map<string, SportPlugin>();
 
 export function registerSportPlugin(plugin: SportPlugin): void {
   plugins.set(plugin.id, plugin);

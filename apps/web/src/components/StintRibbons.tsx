@@ -1,7 +1,7 @@
 import React, { useId, useMemo, useState } from 'react';
 import * as d3 from 'd3';
 import {
-  NBAPlugin,
+  getSportPlugin,
   type SeasonRibbonGame,
   type StintRibbonData,
   type StintRibbonSegment,
@@ -67,9 +67,11 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
     [],
   );
 
+  // Period lengths / overtime come from the team's sport plugin, never a hard-coded sport.
+  const plugin = useMemo(() => getSportPlugin(data.team.sport), [data.team.sport]);
   const maxEnd = useMemo(() => Math.max(0, ...data.gameSegments.map((s) => s.endSec)), [data.gameSegments]);
-  const axisSec = useMemo(() => gameAxisLengthSec(maxEnd, NBAPlugin), [maxEnd]);
-  const periods = useMemo(() => periodSpans(maxEnd, NBAPlugin), [maxEnd]);
+  const axisSec = useMemo(() => gameAxisLengthSec(maxEnd, plugin), [maxEnd, plugin]);
+  const periods = useMemo(() => periodSpans(maxEnd, plugin), [maxEnd, plugin]);
 
   const selectedGame = data.availableGames.find((g) => g.gameId === data.selectedGameId);
   const cohortAPossTotal = data.seasonGames.reduce((a, g) => a + g.cohortAPoss, 0);
@@ -101,7 +103,7 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
   );
 
   const stintLabel = (seg: StintRibbonSegment) =>
-    `${formatClock(seg.startSec, NBAPlugin)}, ${seg.possessions} possessions, pace ${seg.pace.toFixed(1)}, net rating ${seg.netRtg === null ? 'n/a' : `${seg.netRtg >= 0 ? '+' : ''}${seg.netRtg.toFixed(1)}`}${seg.matchesCohortA ? `, in ${cohortALabel}` : ''}`;
+    `${formatClock(seg.startSec, plugin)}, ${seg.possessions} possessions, pace ${seg.pace.toFixed(1)}, net rating ${seg.netRtg === null ? 'n/a' : `${seg.netRtg >= 0 ? '+' : ''}${seg.netRtg.toFixed(1)}`}${seg.matchesCohortA ? `, in ${cohortALabel}` : ''}`;
 
   return (
     <section className="panel" aria-labelledby="ribbons-title" style={{ gridColumn: '1 / -1' }}>
@@ -303,7 +305,7 @@ export const StintRibbons: React.FC<StintRibbonsProps> = ({
           <div className="footnote-bar" aria-live="polite">
             {activeSeg ? (
               <span className="tabular" style={{ color: 'var(--text-primary)' }}>
-                <strong>{formatClock(activeSeg.startSec, NBAPlugin)}</strong> • {activeSeg.possessions} poss • Pace{' '}
+                <strong>{formatClock(activeSeg.startSec, plugin)}</strong> • {activeSeg.possessions} poss • Pace{' '}
                 {activeSeg.pace.toFixed(1)} • Net{' '}
                 <span style={{ color: (activeSeg.netRtg ?? 0) >= 0 ? 'var(--div-pos-text)' : 'var(--div-neg-text)' }}>
                   {activeSeg.netRtg === null ? '' : activeSeg.netRtg >= 0 ? '▲ +' : '▼ '}

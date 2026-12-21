@@ -2,11 +2,11 @@ import React, { useMemo, useState, useEffect } from 'react';
 import {
   addPlayerToWowy,
   astToFilterChips,
-  CUSTOM_METRIC_VARS,
   cycleContextFlag,
   ensureRootGroup,
+  GENERIC_METRIC_VARS,
   getContextFlagState,
-  NBAPlugin,
+  getSportPlugin,
   QueryASTSchema,
   removeChipById,
   setMinPossessions,
@@ -40,9 +40,10 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
     setJsonText(JSON.stringify(ast, null, 2));
   }, [ast]);
 
+  const plugin = useMemo(() => getSportPlugin(ast.sport), [ast.sport]);
   const chips = useMemo(
-    () => astToFilterChips(ast, meta.players, NBAPlugin),
-    [ast, meta.players],
+    () => astToFilterChips(ast, meta.players, plugin),
+    [ast, meta.players, plugin],
   );
 
   const subject = meta.players.find((p) => p.id === ast.subjectPlayerId);
@@ -123,7 +124,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
       setMetricErr('Label required');
       return;
     }
-    const check = validateCustomMetricExpression(expr);
+    const check = validateCustomMetricExpression(expr, plugin.customMetricVars);
     if (!check.valid) {
       setMetricErr(check.error ?? 'Invalid expression');
       return;
@@ -572,7 +573,7 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
             </form>
             {metricErr && <div className="ast-error">{metricErr}</div>}
             <div style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', marginTop: 4 }}>
-              Vars: {CUSTOM_METRIC_VARS.join(', ')}
+              Vars: {[...GENERIC_METRIC_VARS, ...plugin.customMetricVars].join(', ')}
             </div>
             {ast.customMetrics.length > 0 && (
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>

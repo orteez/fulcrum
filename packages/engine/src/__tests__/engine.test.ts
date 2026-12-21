@@ -14,6 +14,7 @@ import {
   LruCache,
   resolveQueryCacheSize,
   ResultCache,
+  UnknownEntityError,
   writeDatasetToParquet,
 } from '../index.js';
 
@@ -581,6 +582,14 @@ describe('@fulcrum/engine', () => {
         expect(cached.cacheStats()).toMatchObject({ hits: 1, misses: 1, size: 0 });
         await expect(cached.executeQuery(ghost)).rejects.toThrow(/Unknown subjectPlayerId/);
         expect(cached.cacheStats()).toMatchObject({ misses: 2, size: 0 });
+        // Typed, so the API maps it without matching text (all three endpoints share one resolution path).
+        for (const run of [
+          () => cached.executeQuery(ghost),
+          () => cached.executeChemistryQuery(ghost),
+          () => cached.executeRibbonQuery(ghost),
+        ]) {
+          await expect(run()).rejects.toBeInstanceOf(UnknownEntityError);
+        }
       });
 
       const cache = new ResultCache(4);
