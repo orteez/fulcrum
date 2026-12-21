@@ -16,8 +16,10 @@
     "seed": "pnpm --filter @fulcrum/engine seed",
     "adr:check": "pnpm --filter @fulcrum/eval adr:check",
     "eval": "pnpm --filter @fulcrum/eval eval",
+    "bench:scale": "pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/eval bench:scale",
     "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test && pnpm eval",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "eval:scale": "pnpm --filter @fulcrum/eval eval:scale"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
