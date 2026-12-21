@@ -489,6 +489,7 @@ export function collectHardware(): ScaleHardware {
 }
 
 export async function runScaleBench(opts: ScaleOptions): Promise<ScaleReport> {
+  const hardware = collectHardware(); // load average BEFORE the benchmark adds its own load
   const runs: ScaleRunReport[] = [];
   let duckdbVersion = 'unknown';
   for (const multiplier of opts.multipliers) {
@@ -501,7 +502,7 @@ export async function runScaleBench(opts: ScaleOptions): Promise<ScaleReport> {
     schemaVersion: SCALE_REPORT_SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
     duckdbVersion,
-    hardware: collectHardware(),
+    hardware,
     runs,
   };
 }
