@@ -16,6 +16,9 @@
       "@fulcrum/engine": [
         "../engine/src/index.ts"
       ],
+      "@fulcrum/ingest": [
+        "../ingest/src/index.ts"
+      ],
       "@fulcrum/api": [
         "../api/src/exports.ts"
       ]
