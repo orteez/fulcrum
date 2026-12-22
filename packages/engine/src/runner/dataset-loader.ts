@@ -1,6 +1,7 @@
 import path from 'node:path';
-import type { DuckDBInstance } from '@duckdb/node-api';
+import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
 import type { PlayerMeta, TeamMeta } from '@fulcrum/core';
+import { TenureIndex } from './tenure.js';
 import { num, parseStringList, sqlEscape, str } from './util.js';
 
 /**
@@ -26,6 +27,7 @@ export interface LoadedDataset {
   teams: TeamMeta[];
   players: PlayerMeta[];
   stats: DatasetStats;
+  tenure: TenureIndex;
 }
 
 /**
@@ -136,8 +138,30 @@ export async function loadDataset(instance: DuckDBInstance, dataDir: string): Pr
       dateMin: str(statsRow?.['min_date']),
       dateMax: str(statsRow?.['max_date']),
     };
-    return { teams, players, stats };
+    return { teams, players, stats, tenure: await loadTenure(setupConn) };
   } finally {
     setupConn.closeSync();
   }
+}
+
+/** Who was on which team in which game (ADR-0028), from the lineups of both sides. */
+async function loadTenure(conn: DuckDBConnection): Promise<TenureIndex> {
+  const sides = (select: (side: 'offense' | 'defense') => string) =>
+    `SELECT DISTINCT * FROM (${select('offense')} UNION ALL ${select('defense')})`;
+  const appearances = await conn.runAndReadAll(
+    sides((s) => `SELECT UNNEST(${s}_ids) AS pid, ${s}_team_id AS team_id, season, game_id, game_date FROM stints`),
+  );
+  const games = await conn.runAndReadAll(
+    sides((s) => `SELECT ${s}_team_id AS team_id, season, game_id, game_date FROM stints`),
+  );
+  const teamGame = (r: Record<string, unknown>) => ({
+    teamId: str(r['team_id']),
+    season: str(r['season']),
+    gameId: str(r['game_id']),
+    gameDate: str(r['game_date']),
+  });
+  return new TenureIndex(
+    appearances.getRowObjects().map((r) => ({ playerId: str(r['pid']), ...teamGame(r) })),
+    games.getRowObjects().map(teamGame),
+  );
 }

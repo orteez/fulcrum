@@ -133,6 +133,9 @@ describe('CohortSqlBuilder', () => {
     expect(sql.offense).toContain("offense_team_id = 'aaa'");
     expect(sql.defense).toContain("defense_team_id = 'aaa'");
     expect(`${sql.offense}${sql.defense}`).not.toContain('list_has');
+    // A traded subject's tenure restricts all three statements (ADR-0028).
+    const scoped = buildChemistrySql(ast(), 'aaa', NBAPlugin, ['g1']);
+    for (const stmt of [scoped.offense, scoped.defense, scoped.shots]) expect(stmt).toContain("game_id IN ('g1')");
   });
 
   it('folds lineup totals into nodes and pairs with set membership', () => {

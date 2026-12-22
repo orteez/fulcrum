@@ -140,9 +140,14 @@ export async function validateExternalDataset(
       await check('error', 'lineup_size', 'stints', `${col} must hold ${size} distinct players`,
         `SELECT stint_id AS k FROM stints WHERE len(${col}) <> ${size} OR len(list_distinct(${col})) <> ${size}`);
       const team = col === 'offense_ids' ? 'offense_team_id' : 'defense_team_id';
-      await check('warning', 'lineup_team_mismatch', 'stints', `${col} has a player whose roster team differs from ${team} (traded players are attributed to one team)`,
+      await check('warning', 'lineup_team_mismatch', 'stints', `${col} has a player whose roster team differs from ${team} (expected after a trade; cohorts follow each player's tenure, ADR-0028)`,
         `SELECT DISTINCT s.stint_id AS k FROM (SELECT stint_id, ${team} AS t, UNNEST(${col}) AS pid FROM stints) s JOIN players p ON p.id = s.pid WHERE p.teamId <> s.t`);
     }
+    await check('error', 'player_two_teams', 'stints', 'a player is in both teams\' lineups in one game',
+      `SELECT pid AS k FROM (
+         SELECT UNNEST(offense_ids) AS pid, offense_team_id AS t, game_id FROM stints
+         UNION ALL SELECT UNNEST(defense_ids), defense_team_id, game_id FROM stints
+       ) GROUP BY pid, game_id HAVING COUNT(DISTINCT t) > 1`);
     await check('error', 'negative_value', 'stints', 'duration must be > 0; start, possessions, points and counts must be >= 0 and finite',
       `SELECT stint_id AS k FROM stints WHERE NOT (duration_sec > 0 AND isfinite(duration_sec)) OR period < 1
         OR ${['start_sec', 'possessions', 'points', 'expected_points', 'fga', 'fgm', 'fg3a', 'fg3m', 'fta', 'ftm', 'tov', 'oreb']

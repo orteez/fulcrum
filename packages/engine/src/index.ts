@@ -13,3 +13,4 @@ export * from './bootstrap.js';
 export * from './governor.js';
 export * from './errors.js';
 export * from './content-digest.js';
+export * from './traded-fixture.js';

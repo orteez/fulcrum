@@ -8,6 +8,7 @@ import {
   type StintRibbonData,
   type StintRibbonSegment,
 } from '@fulcrum/core';
+import { RIBBON_GAME_WINDOW } from './constants.js';
 import { resolveContext, type EntityIndex } from './context.js';
 import { CohortSqlBuilder } from './cohort-sql.js';
 import type { EndpointDeps } from './types.js';
@@ -24,8 +25,14 @@ export function resolveRibbonCacheGameId(
   ast: QueryAST,
   requestedGameId: string | undefined,
 ): string | null {
-  const teamId = index.player(ast.subjectPlayerId)?.teamId;
-  const selectable = teamId ? teamRibbonGameIds.get(teamId) : undefined;
+  const subject = index.player(ast.subjectPlayerId);
+  let selectable: ReadonlySet<string> | undefined;
+  if (subject) {
+    const teamId = index.tenure.analysedTeamId(subject);
+    const tenure = index.tenure.gameIds(subject, teamId);
+    // A restricted tenure has its own latest window (ADR-0028); tenure ids are oldest first.
+    selectable = tenure ? new Set(tenure.slice(-RIBBON_GAME_WINDOW)) : teamRibbonGameIds.get(teamId);
+  }
   return requestedGameId && selectable?.has(requestedGameId) ? requestedGameId : null;
 }
 
@@ -42,7 +49,7 @@ export async function computeRibbons(
   const ctx = resolveContext(deps.index, ast, deps.sport);
   const { plugin, subject, team, teamPlayers } = ctx;
   const regulationSec = regulationDurationSec(plugin);
-  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName, plugin);
+  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName, plugin, ctx.gameIds);
 
   // The team's latest games with the Cohort A breakdown
   const seasonRes = await deps.queryAll(sql.seasonGames());
