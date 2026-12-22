@@ -1,6 +1,6 @@
 # Fulcrum Agent Guide
 
-Project-specific building patterns and testing invariants derived from Fulcrum's OLAP, API, NL compiler, and UI review history. Keep new features and fixes aligned with every rule below.
+Project-specific building patterns and testing invariants derived from Fulcrum's OLAP, API, NL compiler, and UI review history. Keep new features and fixes aligned with every rule below. Rules that apply to one package live in full in that package's own `AGENTS.md` (`apps/web/AGENTS.md`, `packages/api/AGENTS.md`); read it before working there. Rule numbers are shared, because code and docs cite them.
 
 ## Workflow & Verification
 
@@ -45,9 +45,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - Never use `\b` around non-word punctuation (`/`, `&`, `,`). Use `(?<![a-z0-9])...(?![a-z0-9])` boundaries in `packages/core/src/nl/compiler.ts` and ensure `normalizeText` preserves required delimiters (`,`, `&`, `/`).
 
 9. **Race-free React queries**
-   - Route every async fetch and multi-step NL compile through the `createRequestGuard()` instances owned by `createSessionController` (one for tab queries, a separate one for NL compiles so neither aborts the other) (`apps/web/src/lib/session-controller.ts`, built on `lib/request-guard.ts`). `guard.begin()` bumps a monotonic id, aborts the previous request and returns `{ signal, isCurrent, isStale, shouldReportError }`.
-   - Check `req.isStale()` (superseded OR aborted) after every `await` before dispatching a result; settle `loading` only when `req.isCurrent()`; report errors only when `req.shouldReportError(err)` (never `AbortError`, never from a superseded request). Call `guard.abort()` on unmount (`useQuerySession` cleanup). Clear inactive tab results when the AST changes (`query/started` with `clearInactiveFor`).
-   - Read the live tab, game and AST from the controller state, never from a closure captured before an `await`. Create the controller once (stable identity) so initial metadata hydration does not re-run on tab/game switches. Add new async flows to the controller and its tests rather than ad-hoc refs in components.
+   - Every async fetch and NL compile goes through the session controller's `createRequestGuard()`; never dispatch a stale result. Full rule: `apps/web/AGENTS.md`.
 
 10. **Self-bootstrapping monorepo scripts**
     - Keep `pnpm dev` compiling workspace library dependencies (`@fulcrum/core`, `@fulcrum/engine`) before launching apps so fresh clones start cleanly.
@@ -64,8 +62,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Cache keys use normalized, resolved inputs (sorted/de-duplicated id sets, resolved ribbon `gameId`) and caches are bounded by entries AND bytes.
 
 13. **Key limiters on the matched route, never the raw URL**
-    - Rate limit via `req.routeOptions.url` (post-normalization) in a hook registered AFTER `@fastify/cors`; exempt only the exact `/api/health` route; count unmatched requests. Never test `req.raw.url` / `req.url` prefixes for security decisions (`/%61pi/query` and absolute-form request lines defeat them).
-    - Trust `X-Forwarded-For` only through the normalized `TRUST_PROXY` option; keep limiter maps size-bounded.
+    - Never make a rate-limit or security decision on the raw URL, and trust `X-Forwarded-For` only through `TRUST_PROXY`. Full rule: `packages/api/AGENTS.md`.
 
 14. **Logical identities in SQL compilers**
     - An empty `AND` is `TRUE`; an empty `OR` is `FALSE`. Keep the compiler and the reference oracle in agreement and assert the identity with an independent domain test.
@@ -87,22 +84,17 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Expected points ("luck") must not be built from the generator's true talent or include artifacts (turnovers expect 0; free throws use `fta x league prior`); filters on score state must raise a `warnings` entry.
 
 18. **Single design-token source and one meaning per colour**
-    - Define every colour and font stack once in `apps/web/src/lib/design-tokens.ts` (`TOKENS`), mirror it in the `:root` of `apps/web/src/styles/index.css`, and import `TOKENS` in components, charts, and `BroadcastExport.ts`. Never write raw hex literals in components or reintroduce retired hexes.
-    - `cohortA`/`cohortB` mean cohort identity only; `divPos`/`divNeg`/`zero` mean signed deltas only; `ghost` means expected points only. Style metrics (pace, `3PAr`, `Rim%`) are never valence-coloured (`lib/metric-valence.ts`).
-    - Never dim with `opacity` to express state; use outline, hatch, or a token with tested contrast. Colour is never the only cue: pair it with a sign, glyph, dash pattern, or text.
+    - Colours and fonts come only from `TOKENS`; never dim with `opacity` to express state. Full rule: `apps/web/AGENTS.md`.
 
 19. **No hover-only interaction**
-    - Anything reachable by hover must also be reachable by keyboard focus and by tap: use `tabIndex`, `role`, Enter/Space handlers, `:focus-visible` rings, and an accessible text alternative (zone/pair table, `<title>`/`<desc>`).
-    - Size SVG text in screen pixels with `fontUnits`/`useContainerWidth` (`lib/viewbox-text.ts`, minimum 12 px) instead of raw viewBox units, and cap numeric labels on narrow containers.
-    - Show shot-mix and other proportion differences in `pp`, never as a bare `%` delta.
+    - Whatever hover reveals must also be reachable by keyboard and tap. Full rule: `apps/web/AGENTS.md`.
 
 20. **Never silently default the NL subject, and make every parse visible**
     - `compileNaturalLanguageToAst` must return `ast: null` with `state: 'needs_input'` when no player is recognized or an alias is ambiguous; never fall back to a hard-coded or first-roster player, and never resolve a shared alias by array order.
     - Surface the categorical `state` (`clear` / `check_parse` / `needs_input`), unmatched words, assumptions, and defaults in the "Parsed as" panel. Do not reintroduce a numeric `confidence`. Neutral connectors and typo-near-misses must warn or ask, not guess.
 
 21. **Route every AST change through one undoable entry point**
-    - In `apps/web`, change the query only through the session's commit path (`ast/committed` in `lib/query-session.ts`, dispatched by `createSessionController`; undo/redo only via `stepHistory`; backed by `lib/ast-history.ts`), so NL submits, presets, chip edits, graph clicks, and URL loads are all undoable, regenerate the NL text via `astToNlText`, and show a toast describing automatic rewrites.
-    - Keep `ast`, `tab`, and `game` in the URL via `lib/url-sync.ts`; a malformed `ast` param must show a notice and fall back to the default query.
+    - Never change the query except through the session's undoable commit path. Full rule: `apps/web/AGENTS.md`.
 
 22. **Module boundaries: runner modules & sport-agnostic core (ADR-0022)**
     - Keep `FulcrumQueryRunner` to lifecycle, cache and governor; put endpoint logic in `packages/engine/src/runner/{query,chemistry,ribbons}.ts`, SQL generation in `cohort-sql.ts` (`CohortSqlBuilder`), and resolve plugin/subject/team only via `resolveContext`. Throw `UnknownEntityError` (never a bare `Error`) for unknown ids; `classifyError` is its only HTTP mapping.
@@ -110,10 +102,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Put every NBA-specific name (flag phrasings, golden cases, zones, `rimFreq`-style metric vars) in `packages/core/src/nba/` or the `SportPlugin`; generic core reads it from the plugin (`sport-boundary.test.ts` enforces this).
 
 23. **Web session state is a pure reducer; async lives in the controller (ADR-0023)**
-    - All query/session state is one `SessionState` in `apps/web/src/lib/query-session.ts`. Add a transition as a `SessionAction` + reducer case + node test; do not add `useState`/refs for query state in components, and keep each user gesture a single dispatch so no half-applied state is ever rendered.
-    - The reducer is pure (no fetches, timers, `window`, or `Date`); derived values belong in selectors (`selectActiveTabQuery`, `selectShareView`, ...). `history/step` must return the identical state object when there is nothing to undo/redo.
-    - Fetching, abort, URL hydration order and the NL compile flow live in `lib/session-controller.ts` with an injected `SessionApi` (test races with deferred fakes). `hooks/useQuerySession.ts` only binds lifecycle (subscribe, unmount abort, address-bar sync, keyboard shortcut).
-    - Every HTTP call goes through `request<T>()` in `apps/web/src/api/client.ts` (typed `ApiError` with `status`, `body`, `requestId`; `AbortError` propagates untouched); do not call `fetch` directly from components or the controller.
+    - Query state is one pure reducer; no `useState` or refs for it in components, and no direct `fetch`. Full rule: `apps/web/AGENTS.md`.
 
 24. **Every limit fails fast, every wait is bounded, every cancel reaches DuckDB (ADR-0017/0018 amendments)**
     - Parse numeric env/options with one policy: blank/unset = default, anything else invalid or non-positive = startup error naming the variable (`resolvePositiveInt`, `parsePositiveInt`); never `?? default` on a bad value.
@@ -127,8 +116,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Expected points / luck come only from information out of sample for the shot (cross-fitted, no fitted intercept, no generator truth); the generator's true talent may appear only in tests and `pnpm eval` to prove its absence. Statistical gates need a deterministic simulation with a known truth and a legacy-bug control that the simulation must still catch.
 
 26. **One delta display decision, shared by screen and export**
-    - Decide how an A-B delta is shown only through `deltaView` (`apps/web/src/lib/delta-display.ts`): a cohort with no possessions or shot attempts is `n/a` (no number, tone, glyph or interval), a non-`distinguishable` delta is muted, and the headline, hero KPIs, rows, export, fingerprint and chemistry read the same result. Wording of interval bands comes from `seMethod` in the data (`bandWording`), never a hard-coded "assumed-variance".
-    - Mute with a dashed outline, hatch, or text label (`noise-muted`, `zoneLook`, `edgeView`), never opacity; `design-tokens.test.ts` scans components for `opacity`/`fill-opacity`.
+    - Never decide how a delta is shown outside `deltaView`. Full rule: `apps/web/AGENTS.md`.
 
 27. **A constant measured elsewhere never raises a flag (ADR-0019 B1/B2)**
     - A number whose SE is a constant sigma (rating fallback, chemistry, fingerprint rating/pace) is tested only if the constant holds for the loaded data: synthetic, or a valid `CALIBRATION.json` for these exact stints and sport. Otherwise it keeps its interval, is marked `uncalibrated`, is never `distinguishable` and stays outside the BH family. A new consumer of a constant sigma takes the dataset's sigmas and honours this; screen and export read it through `deltaView` / `edgeView`. Missing, stale or damaged calibration fails closed.
@@ -138,9 +126,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 29. **Performance and scale claims cite a measurement (ADR-0026)**
     - Any statement about latency, memory or "scales to N" in docs, ADRs or reviews must cite a number from `pnpm eval:scale` (`packages/eval/src/scale-bench.ts`, thresholds in `packages/eval/scale-thresholds.json`) with its hardware and load average; do not add scaling infrastructure (load modes, partitioning, a server engine) without a benchmark showing the bottleneck it removes.
 30. **The public contract is generated, exports are honest, metrics labels are bounded (ADR-0027)**
-    - Request schemas in `packages/api/src/openapi.ts` come from the Zod schemas the routes use (`request-schemas.ts`); result schemas are hand-maintained and must validate against real responses of every endpoint (`contract.test.ts`, `API Contract Audit` gate). A new route must appear in the spec or the coverage test fails.
-    - Every exported delta row carries `se`, `ci95Low`, `ci95High`, `distinguishable`, `noData`; no-data cohorts/deltas are empty cells or null (never `0`), scopes and warnings travel with the rows, and Parquet is written only inside `runner.runGoverned`. Export is an expensive route: strict limiter bucket and a row cap.
-    - Metrics `route` labels come from `req.routeOptions.url` intersected with the registered route set (`unmatched`/`static` otherwise); never label by raw URL, query string, id or any client text.
+    - Exports never write `0` for missing data, and metrics labels never contain client text. Full rule: `packages/api/AGENTS.md`.
 31. **Sport differences are plugin declarations (ADR-0025)**
     - Zones, shot event types, scoring unit, shot-diet groups, balance covariates, score-state flags, sigmas and NL period phrasings come from the `SportPlugin`; no such literal in generic core, `engine/src/runner/` or `sql-compiler.ts`. The reference oracle keeps its own literals.
     - Keep basketball generator rows and payloads unchanged when adding a sport, and run oracle parity plus random-AST tests for every sport.
@@ -170,7 +156,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - The NL gate requires EVERY golden case exact (`NL_EXPECTED_FAILURES` in `run-eval.ts` is the only exception list, empty by default and a reviewed change).
    - Mutation-check new gates on a throwaway copy outside the repo (e.g. `/tmp`): the constant, fold count, multiplicity correction or golden you protect must flip the gate to FAIL. Never mutate the working tree.
 6. **Web testing without a DOM**
-   - Keep `apps/web` logic in hook-free modules (`src/lib/query-session.ts`, `session-controller.ts`, `request-guard.ts`, `url-sync.ts`, `wowy-toggle.ts`) and test it in node; render presentational components with `react-dom/server` `renderToStaticMarkup` and validate SVG output with `@xmldom/xmldom`. Build fixtures via `apps/web/src/test/fixtures.ts` (real `@fulcrum/core` transforms), and add new async/abort flows to `createRequestGuard` rather than ad-hoc refs.
+   - Keep web logic in hook-free modules and test it in node. Full rule: `apps/web/AGENTS.md`.
 
 7. **Prove crash and abuse fixes with real reproductions**
    - Test seed integrity with real child processes (`SIGTERM`/`SIGKILL` mid-seed via `packages/engine/src/__tests__/fixtures/seed-child.ts`) and with `scripts/docker-smoke.sh` (hardened container, SIGTERM during seed).
@@ -187,8 +173,7 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
    - The synthetic dataset is pinned by a canonical content digest (`datasetContentDigest`, `GOLDEN_DATASET_DIGEST` in `packages/engine/src/content-digest.ts`; ADR-0010). A generator change must bump `GENERATOR_VERSION` and update the golden in the same commit.
 
 10. **Contrast is a regression test, not a review comment**
-   - `apps/web/src/lib/design-tokens.test.ts` must keep text tokens at least 4.5:1, graphical tokens and the low-sample hatch at least 3:1, cohort/delta pairs CVD-distinct (via `lib/contrast.ts`), CSS `:root` parity with `TOKENS`, and no raw hex literals in components. When adding or changing a colour, extend that test instead of eyeballing it.
+    - A new or changed colour extends `design-tokens.test.ts`. Full rule: `apps/web/AGENTS.md`.
 
 11. **Test accessibility structure without a DOM**
-   - For every new interactive chart or control, add a `renderToStaticMarkup` test asserting roles, `aria-pressed`/`aria-selected`, `tabindex`, and an accessible name; for SVG, parse with `@xmldom/xmldom` and assert effective font size (at least 12 px at a 340 px container), label caps, and `<title>`/`<desc>`.
-   - Add NL cases that must not silently succeed (no subject, ambiguous alias, typo before subject, neutral connector) to `NL_TRANSPARENCY_CASES` so `pnpm eval` fails on regression.
+    - A new interactive chart or control needs a markup test for roles, names and text size. Full rule: `apps/web/AGENTS.md`.

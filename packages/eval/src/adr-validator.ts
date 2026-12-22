@@ -54,6 +54,8 @@ function statusReferences(status: string): string[] | null {
  */
 export const GUIDE_DOCS = [
   'AGENTS.md',
+  'apps/web/AGENTS.md',
+  'packages/api/AGENTS.md',
   'CLAUDE.md',
   'GEMINI.md',
   'README.md',
