@@ -1,10 +1,11 @@
-import type {
-  ChemistryGraphData,
-  MetaResponse,
-  PresetQuery,
-  QueryAST,
-  QueryResult,
-  StintRibbonData,
+import {
+  QueryASTSchema,
+  type ChemistryGraphData,
+  type MetaResponse,
+  type PresetQuery,
+  type QueryAST,
+  type QueryResult,
+  type StintRibbonData,
 } from '@fulcrum/core';
 import { ApiError, type NlApiResponse } from '../api/client';
 import {
@@ -55,6 +56,8 @@ export interface SessionController {
   /** Filter-chip edit. */
   changeAst(next: QueryAST): void;
   selectPreset(preset: PresetQuery): void;
+  /** The user picked a subject on the start panel (never chosen for them): ON/OFF split. */
+  startWithPlayer(playerId: string): void;
   toggleChemistryTeammate(playerId: string): void;
   /** Undo/redo have exactly one entry point (ADR-0020): buttons, toast and keyboard all call this. */
   stepHistory(direction: 'undo' | 'redo'): void;
@@ -213,6 +216,8 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
     submitNl,
     changeAst: (next) => commitAst(next, 'chip'),
     selectPreset: (preset) => commitAst(preset.ast, 'preset', preset.nlQuery),
+    startWithPlayer: (subjectPlayerId) =>
+      commitAst(QueryASTSchema.parse({ version: 1, sport, subjectPlayerId, wowy: { withIds: [], withoutIds: [] } }), 'chip'),
 
     toggleChemistryTeammate(playerId) {
       const current = state.ast;

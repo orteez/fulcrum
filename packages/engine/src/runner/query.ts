@@ -278,6 +278,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     {
       plugin,
       excludePlayerId: subject.id,
+      dataSource: deps.dataSource,
       // One population per metric: shot-diet shares are team shots in ON/OFF splits, subject shots otherwise.
       shotDietScope: isOnOffSplit ? 'team' : 'subject',
       sampleA: { possessions: cohortA.possessions, fga: offAFga, shots: cntA },

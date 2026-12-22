@@ -27,7 +27,7 @@ import {
   UnknownEntityError,
   type FulcrumQueryRunnerOptions,
 } from '@fulcrum/engine';
-import { presetsForSport } from './presets.js';
+import { presetsForRoster } from './presets.js';
 import {
   parseCorsOrigins,
   resolveBodyLimit,
@@ -393,6 +393,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
     const query = req.query as { sport?: string };
     const plugin = resolvePlugin(query.sport ?? DEFAULT_SPORT_ID);
     const response: MetaResponse = {
+      dataSource: dataset.source,
       sport: {
         id: plugin.id,
         name: plugin.name,
@@ -406,7 +407,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
       },
       teams: runner.teams,
       players: runner.players,
-      presets: [...presetsForSport(plugin.id)],
+      presets: presetsForRoster(plugin.id, knownPlayerIds),
       dataset: runner.stats,
     };
     return response;

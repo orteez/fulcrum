@@ -133,6 +133,38 @@ body {
   letter-spacing: 0.02em;
 }
 
+.data-source-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  border: 1px dashed var(--chalk);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
+.start-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.start-panel p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.start-panel select {
+  background: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+  max-width: 100%;
+}
+
 .header-actions {
   display: flex;
   align-items: center;

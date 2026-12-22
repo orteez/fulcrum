@@ -1,4 +1,4 @@
-import type { PlayerLeagueBaseline } from '@fulcrum/core';
+import type { DataSource, PlayerLeagueBaseline } from '@fulcrum/core';
 import type { runQueryAll } from '../governor.js';
 import type { EntityIndex } from './context.js';
 
@@ -10,4 +10,6 @@ export interface EndpointDeps {
   /** Runs one statement on its own isolated connection (`runQueryAll`, ADR-0007). */
   queryAll: (sql: string) => ReturnType<typeof runQueryAll>;
   leagueBaselines: readonly PlayerLeagueBaseline[];
+  /** Provenance of the dataset, for result wording. */
+  dataSource: DataSource;
 }

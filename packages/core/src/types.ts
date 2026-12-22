@@ -78,7 +78,12 @@ export interface PresetQuery {
   ast: QueryAST;
 }
 
+/** Where the served dataset came from (ADR-0010 / ADR-0024); synthetic numbers are never presented as real. */
+export const DATA_SOURCES = ['synthetic', 'external', 'ingested'] as const;
+export type DataSource = (typeof DATA_SOURCES)[number];
+
 export interface MetaResponse {
+  dataSource: DataSource;
   sport: {
     id: string;
     name: string;

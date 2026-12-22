@@ -12,6 +12,7 @@ export function scopeWords(scope: FingerprintMetricItem['scope']): string {
  */
 export function fingerprintDetailLines(item: FingerprintMetricItem): string[] {
   const lines = [`Population: ${scopeWords(item.scope)}.`];
+  if (item.unranked) return [...lines, 'Not ranked: no other players to compare with.'];
   lines.push(`Shown rank P${item.shrunkPercentileA} is shrunk for sampling error (raw rank P${item.percentileA}).`);
   if (item.zSeA !== null && Number.isFinite(item.zSeA)) {
     lines.push(`${item.zSeA >= 0 ? '+' : '−'}${Math.abs(item.zSeA).toFixed(1)} standard errors from the league average.`);

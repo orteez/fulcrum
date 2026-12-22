@@ -1,4 +1,4 @@
-import type { PresetQuery } from '@fulcrum/core';
+import { collectFilterPlayerIds, type PresetQuery } from '@fulcrum/core';
 
 export const NBA_PRESET_QUERIES: readonly PresetQuery[] = [
   {
@@ -127,4 +127,16 @@ const PRESETS_BY_SPORT: Readonly<Record<string, readonly PresetQuery[]>> = {
 
 export function presetsForSport(sportId: string): readonly PresetQuery[] {
   return PRESETS_BY_SPORT[sportId] ?? [];
+}
+
+/**
+ * The presets the loaded dataset can actually answer: every player a preset names (subject, WITH/WITHOUT,
+ * lineup filters) must be on the roster, so an ingested dataset never lands on an unknown-player 400.
+ */
+export function presetsForRoster(sportId: string, playerIds: ReadonlySet<string>): PresetQuery[] {
+  return presetsForSport(sportId).filter(({ ast }) =>
+    [ast.subjectPlayerId, ...ast.wowy.withIds, ...ast.wowy.withoutIds, ...collectFilterPlayerIds(ast.filter)].every((id) =>
+      playerIds.has(id),
+    ),
+  );
 }

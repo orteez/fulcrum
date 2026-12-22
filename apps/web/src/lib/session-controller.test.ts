@@ -310,6 +310,21 @@ describe('createSessionController: NL compile flow', () => {
   });
 });
 
+describe('createSessionController: start panel', () => {
+  it('runs nothing until a player is chosen, then commits their ON/OFF split', async () => {
+    const { api, calls } = makeApi({ fetchMeta: vi.fn(async () => makeMeta()) });
+    const c = await boot(api);
+    expect(c.getState().ast).toBeNull();
+    expect(c.getState().loading).toBe(false);
+    expect(calls.query).toHaveLength(0);
+
+    c.startWithPlayer('jamal_murray');
+    await flush();
+    expect(c.getState().ast).toMatchObject({ subjectPlayerId: 'jamal_murray', wowy: { withIds: [], withoutIds: [] } });
+    expect(calls.query).toHaveLength(1);
+  });
+});
+
 describe('createSessionController: undo/redo single entry point', () => {
   it('restores the previous AST, re-queries it, and redo reapplies; nothing to step = no request', async () => {
     const { api, calls } = makeApi();

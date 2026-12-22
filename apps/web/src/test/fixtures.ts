@@ -314,6 +314,7 @@ export const GORDON: PlayerMeta = {
 /** Minimal `/api/meta` payload built from the real NBA plugin definitions. */
 export function makeMeta(): MetaResponse {
   return {
+    dataSource: 'synthetic',
     sport: {
       id: NBAPlugin.id,
       name: NBAPlugin.name,
