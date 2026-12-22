@@ -33,6 +33,7 @@ import {
 import { BaselineLoader } from './runner/baseline-loader.js';
 import { computeChemistry } from './runner/chemistry.js';
 import { EntityIndex } from './runner/context.js';
+import type { DatasetCoverage } from './runner/coverage.js';
 import { loadDataset, type DatasetStats } from './runner/dataset-loader.js';
 import { computeQuery } from './runner/query.js';
 import { computeRibbons, resolveRibbonCacheGameId } from './runner/ribbons.js';
@@ -84,6 +85,8 @@ export class FulcrumQueryRunner {
     public readonly teams: TeamMeta[],
     tenure: TenureIndex,
     public readonly stats: DatasetStats,
+    /** Seasons and recorded context flags of this dataset (ADR-0029). */
+    public readonly coverage: DatasetCoverage,
     leagueBaselines: PlayerLeagueBaseline[],
     private readonly teamRibbonGameIds: Map<string, Set<string>>,
     public readonly datasetInfo: DatasetInfo,
@@ -99,6 +102,7 @@ export class FulcrumQueryRunner {
     this.deps = {
       sport,
       index: this.index,
+      coverage,
       // Late-bound through the method so every endpoint statement funnels through one choke point.
       queryAll: (sql) => this.queryAll(sql),
       leagueBaselines,
@@ -129,7 +133,7 @@ export class FulcrumQueryRunner {
     dataDir: string,
     options: FulcrumQueryRunnerOptions,
   ): Promise<FulcrumQueryRunner> {
-    const { teams, players, stats, tenure } = await loadDataset(instance, dataDir);
+    const { teams, players, stats, tenure, coverage } = await loadDataset(instance, dataDir);
 
     let manifest: SportManifest | null = null;
     try {
@@ -158,6 +162,7 @@ export class FulcrumQueryRunner {
       teams,
       tenure,
       stats,
+      coverage,
       leagueBaselines,
       teamRibbonGameIds,
       datasetInfo,

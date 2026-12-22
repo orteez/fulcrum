@@ -18,6 +18,7 @@ import {
 } from '@fulcrum/core';
 import { metricVarsForCohort, rowToRatioSums, rowToTotals } from './aggregates.js';
 import { dateExtent, resolveContext } from './context.js';
+import { coverageWarnings } from './coverage.js';
 import { CohortSqlBuilder } from './cohort-sql.js';
 import { shotEventsSql } from './shot-sql.js';
 import type { EndpointDeps } from './types.js';
@@ -45,9 +46,9 @@ function loadLeagueZonePps(deps: EndpointDeps, plugin: SportPlugin): Promise<Rec
 /** The WOWY split card: cohort metrics, deltas + inference, Delta Court, fingerprint. */
 export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<QueryResult> {
   const startMs = performance.now();
-  const ctx = resolveContext(deps.index, ast, deps.sport);
+  const ctx = resolveContext(deps.index, ast, deps.sport, deps.coverage);
   const { plugin, subject, team } = ctx;
-  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName, plugin, ctx.gameIds);
+  const sql = new CohortSqlBuilder(ctx.ast, team.id, ctx.shortName, plugin, ctx.gameIds);
   const compiled = sql.compiled;
 
   const [offRes, defRes, zoneRes, dotsRes, clusterRes, balanceRes, paceRes, leagueZonePps] = await Promise.all([
@@ -207,7 +208,10 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     };
   };
   const balance = computeBalanceDiagnostics(toBalance('a'), toBalance('b'), plugin.balanceCovariates);
-  const warnings = buildResultWarnings({ ast, inference, balance, scoreStateFlags: plugin.scoreStateFlags });
+  const warnings = [
+    ...coverageWarnings(ast, plugin, deps.coverage),
+    ...buildResultWarnings({ ast, inference, balance, scoreStateFlags: plugin.scoreStateFlags }),
+  ];
 
   const varsA = metricVarsForCohort(cohortA, plugin);
   const varsB = metricVarsForCohort(cohortB, plugin);

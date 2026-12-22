@@ -43,6 +43,9 @@ export async function runIngestGate() {
       { type: 'context', flag: 'playoffs', value: false },
       { type: 'range', field: 'period', min: 5 },
       { type: 'range', field: 'score_diff', min: 0 },
+      { type: 'context', flag: 'home', value: true },
+      { type: 'context', flag: 'home', value: false },
+      { type: 'season', seasons: ['2025-26'] },
     ];
     const subjects: Array<[string, string, string[], string[]]> = [
       ['ada_arlo', 'gul', [], []],
@@ -73,6 +76,9 @@ export async function runIngestGate() {
     }
     note('raw-total oracle parity', matched === cases);
     note('oracle cases are not vacuous', nonEmpty >= cases / 2);
+    const threeZones = new Set(NBAPlugin.zones.filter((z) => z.isThree).map((z) => z.id));
+    note('shot zones agree with recorded points', dataset.events.every((e) => threeZones.has(e.shot_zone) === (e.event_type === 'shot_3')));
+    note('shots carry their stint flags', dataset.events.some((e) => e.context_flags.includes('home')));
     note('unmutated copy validates', (await validateExternalDataset(dataDir, NBAPlugin)).ok);
 
     // Honest provenance on a real roster (ADR-0010 amendment): labelled, no foreign presets, no "synthetic" claim.

@@ -74,6 +74,35 @@ describe('mini-league ingest', () => {
     expect(dataset.stints.some((s) => s.period === 5)).toBe(true);
   });
 
+  it('marks home per perspective on stints and shots', () => {
+    const home = new Map(dataset.games.map((g) => [g.game_id, g.home_team_id]));
+    for (const s of dataset.stints) {
+      expect(s.context_flags.includes('home')).toBe(s.offense_team_id === home.get(s.game_id));
+      expect(s.defense_context_flags!.includes('home')).toBe(s.defense_team_id === home.get(s.game_id));
+    }
+    const stint = new Map(dataset.stints.map((s) => [s.stint_id, s]));
+    for (const e of dataset.events) expect(e.context_flags).toEqual(stint.get(e.stint_id)!.context_flags);
+    expect(dataset.events.some((e) => e.context_flags.includes('playoffs'))).toBe(true);
+  });
+
+  it('zones every shot on the side of the arc its recorded points say', () => {
+    const three = new Set(NBAPlugin.zones.filter((z) => z.isThree).map((z) => z.id));
+    for (const e of dataset.events) expect(three.has(e.shot_zone)).toBe(e.event_type === 'shot_3');
+  });
+
+  it('zones a three recorded inside the arc as a three, and warns', async () => {
+    const dir = tmp('short-three');
+    fs.cpSync(source, dir, { recursive: true });
+    const pbp = path.join(dir, 'pbp.csv');
+    // 23.7 ft straight on: coordinates alone say mid-range.
+    fs.writeFileSync(pbp, fs.readFileSync(pbp, 'utf8').replace(',1,3,0,29', ',1,3,0,28.45'));
+    const built = await buildDataset(nbaCsvAdapter, dir, NBAPlugin);
+    expect(built.events.find((e) => e.event_id === 'ev_mini_001_1')!.shot_zone).toBe('atb_3');
+    // The fixture already holds 4 such threes (22.9 to 23.3 ft); the edit adds the fifth.
+    expect(dataset.warnings.join()).toMatch(/4 shot\(s\) had coordinates on the other side/);
+    expect(built.warnings.join()).toMatch(/5 shot\(s\) had coordinates on the other side/);
+  });
+
   it('writes a manifest-gated dataset the boot path accepts, and refuses to overwrite without force', async () => {
     expect(hasParquetDataset(good)).toBe(true);
     expect(verifyManifestChecksums(good)).toBe(true);
@@ -131,6 +160,16 @@ describe('external dataset validation', () => {
     const report = await validateExternalDataset(await mutated(table, sql), NBAPlugin);
     expect(report.ok).toBe(false);
     expect(report.errors.map((e) => e.code)).toContain(code);
+  });
+
+  it.each([
+    ['shot_value_zone_mismatch', "UPDATE t SET shot_zone = 'mid_left' WHERE event_type = 'shot_3'"],
+    ['shot_value_zone_mismatch', "UPDATE t SET shot_zone = 'atb_3' WHERE event_type = 'shot_2'"],
+    ['event_flags_mismatch', 'UPDATE t SET context_flags = []::VARCHAR[]'],
+  ])('warns %s for a mutated events table', async (code, sql) => {
+    const report = await validateExternalDataset(await mutated('events', sql), NBAPlugin);
+    expect(report.ok).toBe(true);
+    expect(report.warnings.map((w) => w.code)).toContain(code);
   });
 
   it('boot refuses an invalid external dataset unless the unsafe override is set', async () => {

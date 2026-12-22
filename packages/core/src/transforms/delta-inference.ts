@@ -356,7 +356,7 @@ export function computeBalanceDiagnostics(
     flagged,
     imbalanced: flagged.length > 0,
     threshold: BALANCE_SMD_THRESHOLD,
-    note: 'WOWY splits are observational: cohorts differ in who else is on court, opponent mix and game state. Home/away is not recorded on stints, so it is not checked.',
+    note: 'WOWY splits are observational: cohorts differ in who else is on court, opponent mix and game state. Only the covariates listed here are checked.',
   };
 }
 

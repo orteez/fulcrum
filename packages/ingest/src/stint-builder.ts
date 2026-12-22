@@ -41,6 +41,8 @@ export interface BuiltGame {
   stints: Stint[];
   events: IngestEvent[];
   warnings: string[];
+  /** Shots whose recorded value contradicted the coordinate zone and decided it (ADR-0029). */
+  rezoned: number;
 }
 
 export function periodLengthSec(plugin: SportPlugin, period: number): number {
@@ -246,6 +248,7 @@ export function buildGameStints(plugin: SportPlugin, input: GameInput): BuiltGam
   const { game, clockRules } = input;
   const teams = [game.home_team_id, game.away_team_id] as const;
   const warnings: string[] = [];
+  let rezoned = 0;
   const stints: Stint[] = [];
   const events: IngestEvent[] = [];
   const actions = [...input.actions].sort((a, b) => a.period - b.period || a.seq - b.seq);
@@ -327,6 +330,8 @@ export function buildGameStints(plugin: SportPlugin, input: GameInput): BuiltGam
           if (a.x === undefined || a.y === undefined || a.points === undefined) {
             throw new IngestError(`${where}: seq ${a.seq} shot needs x, y and points`);
           }
+          const fromCoordinates = plugin.classifyZone(a.x, a.y);
+          if (plugin.getZoneById(fromCoordinates)?.isThree !== (a.points === 3)) rezoned += 1;
           events.push({
             event_id: `ev_${game.game_id}_${a.seq}`,
             stint_id: stintId,
@@ -343,7 +348,8 @@ export function buildGameStints(plugin: SportPlugin, input: GameInput): BuiltGam
             y: a.y,
             value: a.made ? a.points : 0,
             expected_value: 0,
-            shot_zone: plugin.classifyZone(a.x, a.y),
+            // The recorded value settles the two/three question; the coordinates only place the shot.
+            shot_zone: plugin.classifyZone(a.x, a.y, a.points === 3),
             offense_ids: [...offIds],
             defense_ids: [...defIds],
             score_diff: scoreDiff,
@@ -357,5 +363,5 @@ export function buildGameStints(plugin: SportPlugin, input: GameInput): BuiltGam
       for (const t of teams) score.set(t, score.get(t)! + totals[index]!.get(t)!.points);
     });
   }
-  return { stints, events, warnings };
+  return { stints, events, warnings, rezoned };
 }

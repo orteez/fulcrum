@@ -577,6 +577,12 @@ export const FilterChipBar: React.FC<FilterChipBarProps> = ({ ast, meta, onChang
                       </>
                     )}
 
+                    {inner.type === 'season' && (
+                      <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                        season {inner.seasons.join(', ')}
+                      </span>
+                    )}
+
                     {inner.type === 'date_range' && (
                       <span className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                         date {inner.start ?? '*'} → {inner.end ?? '*'}

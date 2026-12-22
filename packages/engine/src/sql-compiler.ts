@@ -1,4 +1,4 @@
-import type { FilterNode, QueryAST } from '@fulcrum/core';
+import { SEASON_PATTERN, type FilterNode, type QueryAST } from '@fulcrum/core';
 
 const SAFE_ID_RE = /^[a-z0-9_-]+$/i;
 const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -15,6 +15,13 @@ function assertSafeDate(dateStr: string): string {
     throw new Error(`Invalid date "${dateStr}" rejected by SQL compiler`);
   }
   return dateStr;
+}
+
+function assertSafeSeason(season: string): string {
+  if (!SEASON_PATTERN.test(season)) {
+    throw new Error(`Invalid season "${season}" rejected by SQL compiler`);
+  }
+  return season;
 }
 
 function sqlIdList(ids: readonly string[]): string {
@@ -94,6 +101,8 @@ export function compileFilterNodeToSql(
       if (node.end) clauses.push(`${dateCol} <= '${assertSafeDate(node.end)}'`);
       return clauses.length > 0 ? `(${clauses.join(' AND ')})` : 'TRUE';
     }
+    case 'season':
+      return `${colRef('season')} IN (${node.seasons.map((s) => `'${assertSafeSeason(s)}'`).join(', ')})`;
   }
 }
 

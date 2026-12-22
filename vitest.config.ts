@@ -15,6 +15,7 @@ export default defineConfig({
       { find: /^@fulcrum\/core$/, replacement: path.join(root, 'packages/core/src/index.ts') },
       { find: /^@fulcrum\/engine$/, replacement: path.join(root, 'packages/engine/src/index.ts') },
       { find: /^@fulcrum\/api$/, replacement: path.join(root, 'packages/api/src/exports.ts') },
+      { find: /^@fulcrum\/ingest$/, replacement: path.join(root, 'packages/ingest/src/index.ts') },
     ],
   },
   test: {

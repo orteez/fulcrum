@@ -521,7 +521,7 @@ async function runEval() {
     });
 
     /* ---------------------------------------------------------------------- */
-    /* Gate 3: NL → AST Compiler & URL Codec Round-Trip (26 golden cases)     */
+    /* Gate 3: NL → AST Compiler & URL Codec Round-Trip (31 golden cases)     */
     /* ---------------------------------------------------------------------- */
     let nlExact = 0;
     let urlRoundTrip = 0;

@@ -138,6 +138,8 @@ A directory of five CSV files with header rows (a complete fabricated example is
 
 `seq` orders rows within a game. `clock` is time remaining (`M:SS` or `M:SS.f`; periods past 4 are 5-minute overtimes). `event_type` is `shot` (`made` 0/1, `points` 2/3, `x` -25..25 and `y` 0..47 in half-court feet with the hoop at `0,4.75`), `free_throw` (`made`), `turnover`, `rebound` (`player_id` may be empty), or `substitution` (`player_id` leaves, `player_in_id` enters).
 
+`points` is authoritative: a shot whose coordinates sit on the other side of the three-point line is moved to the matching zone, and ingest reports how many. `home_team_id` becomes the `home` filter, and `season` can be filtered ("2025-26 season") ([ADR-0029](docs/adr/0029-real-data-shot-value-home-and-season.md)).
+
 Other layouts need their own `DatasetAdapter` (`packages/ingest/src/types.ts`).
 
 ### Bringing your own Parquet
@@ -172,7 +174,7 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 - **Luck Calibration**: out-of-sample expected points over 5 seeds - gate: `|pooled z| < 2.5`, true-skill residual slope within `[-0.05, 0.3 x zone-only control]`, calibration slope in `(0.8, 1.2)`, shooter `z^2 < 1.5`, zero own-game leakage, stint xPts = shot xPts + `0.8 x FTA`
 - **Expected-Rating SE Calibration**: the SE constants (`X_RATING_SIGMA 46`, `X_NET_RATING_SIGMA 65`, `PACE_SIGMA_PER_SQRT_POSS 18`) against generator stints - gate: pooled per-possession SD within `3%` of 46, and the empirical SD of expected-net-rating differences between disjoint cohorts over the claimed `65 / sqrt(poss)` in `(0.95, 1.05)`
 - **Dataset Content Golden** (ADR-0010): canonical sha256 of the seeded dataset (`generateNbaDataset(168 games, seed 20260421)`) equals the pinned `GOLDEN_DATASET_DIGEST`, `GENERATOR_VERSION` equals the golden's, and the evaluated data directory's manifest was written by this generator version
-- **NL -> AST Compiler & URL Codec**: every one of the 26 golden queries must parse **exactly** (`nlExact === total`; the only exception is an explicit, reviewed `NL_EXPECTED_FAILURES` allowlist in `run-eval.ts`, empty by default), plus `100%` Zod-valid and lossless codec round trip and all 11 NL transparency cases (ADR-0020)
+- **NL -> AST Compiler & URL Codec**: every one of the 31 golden queries must parse **exactly** (`nlExact === total`; the only exception is an explicit, reviewed `NL_EXPECTED_FAILURES` allowlist in `run-eval.ts`, empty by default), plus `100%` Zod-valid and lossless codec round trip and all 11 NL transparency cases (ADR-0020)
 - **API End-to-End Audit**: Fastify route tests (incl. 400/500 split and request ids) on an uncached runner, 4 passes - gate: `100%` pass on every pass and `p95 < 100ms`
 - **ADR Governance Audit**: sequential ADRs, metadata, sections, `INDEX.md` parity, and every concrete `packages/...` / `apps/...` path in an ADR, `AGENTS.md`, `README.md`, `CLAUDE.md`, `GEMINI.md` or the Copilot instructions exists - gate: `100%`
 - **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency and pair oracle parity - gate: `p95 < 100ms` (10 samples after warm-up) and exact match
