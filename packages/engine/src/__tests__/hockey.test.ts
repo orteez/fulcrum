@@ -13,6 +13,7 @@ import {
   UnknownEntityError,
   writeHockeyDatasetToParquet,
 } from '../index.js';
+import { expectRawParity } from './oracle-helpers.js';
 
 /** The second sport end to end (ADR-0025): same schemas, same SQL, same independent oracle. */
 const data = generateHockeyDataset();
@@ -123,7 +124,7 @@ describe('oracle parity on hockey', () => {
       const q = ast({ filter });
       const res = await runner.executeQuery(q);
       const oracle = evaluateQueryWithOracle(q, 'hcg', data.stints, data.events);
-      expect(res.rawTotals.cohortA.def).toEqual(oracle.cohortA.def);
+      expectRawParity(filter.type, res.rawTotals, oracle); // float sums depend on row order (ADR-0026)
       expect(res.cohortA.defPossessions).toBeGreaterThan(0);
 
       const chem = await runner.executeChemistryQuery(q);

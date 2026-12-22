@@ -1,4 +1,4 @@
-import { getSportPlugin, type PlayerMeta, type QueryAST, type SportPlugin } from '@fulcrum/core';
+import { getSportPlugin, type QueryAST, type SportPlugin } from '@fulcrum/core';
 import { compileFilterNodeToSql, compileQueryAstToSql, type CompiledWowySql } from '../sql-compiler.js';
 import { ratioSumsSql } from './aggregates.js';
 import { RIBBON_GAME_WINDOW } from './constants.js';
@@ -230,18 +230,17 @@ export interface ChemistrySql {
   offense: string;
   defense: string;
   shots: string;
-  /** Unordered roster pairs; index `i` is the `e_${i}_...` column group. */
-  pairs: Array<[string, string]>;
 }
 
 /**
- * Single-scan conditional aggregation across every roster node and pair. Column aliases are numeric
- * (`n_${idx}_...`, `e_${idx}_...`), never entity ids (AGENTS.md rule 6).
+ * The subject team's totals per on-court lineup (one row per distinct id list), for each side. Node and pair
+ * sums are folded from these rows in `chemistry.ts`: a roster has ~hundreds of lineups but, at 17 players,
+ * 136 pairs, and one conditional aggregate column per pair made the statement scale with the pair count
+ * (ADR-0026, amendment).
  */
 export function buildChemistrySql(
   ast: QueryAST,
   teamId: string,
-  teamPlayers: readonly PlayerMeta[],
   plugin: SportPlugin = getSportPlugin(ast.sport),
 ): ChemistrySql {
   const offFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'offense')}` : '';
@@ -249,58 +248,18 @@ export function buildChemistrySql(
   const evtFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'event')}` : '';
   const safeTeam = sqlEscape(teamId);
 
-  const nodeSelectCols = teamPlayers
-    .map((p, idx) => {
-      const pid = sqlEscape(p.id);
-      return `
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${idx}_op,
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${idx}_opt,
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN fga ELSE 0 END), 0) AS n_${idx}_fga
-        `;
-    })
-    .join(',');
-
-  const nodeDefCols = teamPlayers
-    .map((p, idx) => {
-      const pid = sqlEscape(p.id);
-      return `
-          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${idx}_dp,
-          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${idx}_dpt
-        `;
-    })
-    .join(',');
-
-  const pairs: Array<[string, string]> = [];
-  for (let i = 0; i < teamPlayers.length; i++) {
-    for (let j = i + 1; j < teamPlayers.length; j++) {
-      pairs.push([teamPlayers[i]!.id, teamPlayers[j]!.id]);
-    }
-  }
-
-  const pairCols = (col: 'offense_ids' | 'defense_ids', poss: string, pts: string) =>
-    pairs
-      .map(([a, b], idx) => {
-        const sa = sqlEscape(a);
-        const sb = sqlEscape(b);
-        return `
-          COALESCE(SUM(CASE WHEN list_has_all(${col}, ['${sa}','${sb}']) THEN possessions ELSE 0 END), 0) AS e_${idx}_${poss},
-          COALESCE(SUM(CASE WHEN list_has_all(${col}, ['${sa}','${sb}']) THEN points ELSE 0 END), 0) AS e_${idx}_${pts}
-        `;
-      })
-      .join(',');
-
   return {
     offense: `
-        SELECT COALESCE(SUM(possessions), 0) AS base_op, COALESCE(SUM(points), 0) AS base_opt,
-          ${nodeSelectCols}, ${pairCols('offense_ids', 'op', 'opt')}
+        SELECT offense_ids AS lineup_ids, SUM(possessions) AS poss, SUM(points) AS pts, SUM(fga) AS fga
         FROM stints
         WHERE offense_team_id = '${safeTeam}'${offFilter}
+        GROUP BY offense_ids
       `,
     defense: `
-        SELECT COALESCE(SUM(possessions), 0) AS base_dp, COALESCE(SUM(points), 0) AS base_dpt,
-          ${nodeDefCols}, ${pairCols('defense_ids', 'dp', 'dpt')}
+        SELECT defense_ids AS lineup_ids, SUM(possessions) AS poss, SUM(points) AS pts
         FROM stints
         WHERE defense_team_id = '${safeTeam}'${defFilter}
+        GROUP BY defense_ids
       `,
     shots: `
         SELECT actor_id, COUNT(*) AS shots
@@ -308,6 +267,5 @@ export function buildChemistrySql(
         WHERE team_id = '${safeTeam}' AND ${shotEventsSql(plugin)}${evtFilter}
         GROUP BY actor_id
       `,
-    pairs,
   };
 }
