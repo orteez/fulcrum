@@ -30,9 +30,15 @@ All served data was synthetic. ADR-0017 classifies Parquet files without a manif
 - The default shot model has no shooter talent or context, so both appear as "luck". Intervals and reliability constants in ADR-0019 were calibrated on synthetic data and have not been re-calibrated on real data.
 - A player carries one `teamId`; trades surface as `lineup_team_mismatch` warnings and the player is analysed on that one team. (Superseded for cohorts by ADR-0028: each team's games are restricted to the player's tenure.)
 - The whole source is held in memory and inserted row batches; very large multi-season inputs are untested.
-- Engine boot-time league baselines and the fingerprint still assume NBA zone ids.
+- ~~Engine boot-time league baselines and the fingerprint still assume NBA zone ids.~~ (Corrected, see the amendment.)
 - Overlap below 25% is tolerated (clock rounding, and the synthetic generator's own stints overlap by up to 20%).
 - The container image does not ship the ingest CLI; ingest on a host and mount the data directory.
+
+## Amendment (2026-12-21)
+
+- The limit about NBA zone ids was stale: since ADR-0025 the baselines and fingerprint build their zone columns from the plugin's `zoneGroups` and shot event types (`runner/baseline-loader.ts`).
+- ADR-0029: ingest settles zones by the recorded shot value, emits `home`, and copies schedule flags onto shot events; the validator adds `shot_value_zone_mismatch` and `event_flags_mismatch` warnings. Re-ingest older datasets to get these.
+- Remaining limit: league baselines and zone priors pool every season in the dataset (results warn).
 
 ## Measurables & Verification
 

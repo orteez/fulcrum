@@ -138,6 +138,8 @@ A directory of five CSV files with header rows (a complete fabricated example is
 
 `seq` orders rows within a game. `clock` is time remaining (`M:SS` or `M:SS.f`; periods past 4 are 5-minute overtimes). `event_type` is `shot` (`made` 0/1, `points` 2/3, `x` -25..25 and `y` 0..47 in half-court feet with the hoop at `0,4.75`), `free_throw` (`made`), `turnover`, `rebound` (`player_id` may be empty), or `substitution` (`player_id` leaves, `player_in_id` enters).
 
+`points` is authoritative: a shot whose coordinates sit on the other side of the three-point line is moved to the matching zone, and ingest reports how many. `home_team_id` becomes the `home` filter, and `season` can be filtered ("2025-26 season") ([ADR-0029](docs/adr/0029-real-data-shot-value-home-and-season.md)).
+
 Other layouts need their own `DatasetAdapter` (`packages/ingest/src/types.ts`).
 
 ### Bringing your own Parquet
