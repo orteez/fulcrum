@@ -137,7 +137,7 @@ describe('validateAdrs path check', () => {
 });
 
 describe('validateAdrs guide-doc path check (root guides and docs/)', () => {
-  it.each(['AGENTS.md', 'README.md', 'GEMINI.md', 'CLAUDE.md', 'CONTRIBUTING.md', 'SECURITY.md', 'docs/API.md', '.github/copilot-instructions.md'])('flags a dead path in %s with file and line', (rel) => {
+  it.each(['AGENTS.md', 'apps/web/AGENTS.md', 'packages/api/AGENTS.md', 'README.md', 'GEMINI.md', 'CLAUDE.md', 'CONTRIBUTING.md', 'SECURITY.md', 'docs/API.md', '.github/copilot-instructions.md'])('flags a dead path in %s with file and line', (rel) => {
     const root = makeRepo('ok', ['packages/api/src/app.ts']);
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), 'intro\nSee `packages/api/src/app.ts` and `packages/core/src/stats/simulations.ts`.\n');
