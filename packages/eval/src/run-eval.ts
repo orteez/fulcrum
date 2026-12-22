@@ -756,9 +756,9 @@ async function runEval() {
         name: 'ADR Governance Audit',
         passed: adrRes.passed,
         metric: adrRes.passed
-          ? `${adrRes.count}/${adrRes.count} valid & indexed`
+          ? `${adrRes.count}/${adrRes.count} valid, indexed & mapped`
           : `${adrRes.errors.length} error(s)`,
-        threshold: '100% sequential & indexed',
+        threshold: '100% sequential, indexed & mapped to critical areas',
         details: { count: adrRes.count, errors: adrRes.errors },
       });
 

@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0005, ADR-0020)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** query-contract
 
 > **Amendment (2026-12-21):** the `>= 95%` NL gate was replaced by an exact one (ADR-0005), and the compiler no longer guesses a subject or an ambiguous alias (ADR-0020). Period phrasings come from the sport plugin (ADR-0025) and season labels were added (ADR-0029).
 

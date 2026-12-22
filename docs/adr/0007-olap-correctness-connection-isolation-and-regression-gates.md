@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0023)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** cohort-engine, resource-governance
 
 > **Amendment:** the fetch guard of decision 6 now lives in the session controller (ADR-0023).
 

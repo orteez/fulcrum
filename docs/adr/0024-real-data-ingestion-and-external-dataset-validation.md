@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0028, ADR-0029)
 - **Date:** 2026-12-21
 - **Deciders:** Fulcrum Engineering
+- **Areas:** real-data
 
 ## Context
 
@@ -10,7 +11,7 @@ All served data was synthetic. ADR-0017 classifies Parquet files without a manif
 
 ## Decision
 
-1. **`packages/ingest`** holds a `DatasetAdapter` interface parameterised by `SportPlugin` (teams, players, games, stints, events in the core schemas, Zod-checked), a stint builder (`packages/ingest/src/stint-builder.ts`), one reference adapter for a documented NBA CSV layout (`packages/ingest/src/adapters/nba-csv.ts`) and a fabricated fixture. No network access and no scraping.
+1. **`packages/ingest`** holds a `DatasetAdapter` interface parameterised by `SportPlugin` (teams, players, games, stints, events in the core schemas, Zod-checked), a stint builder (`packages/ingest/src/stint-builder.ts`), a reference adapter for a documented NBA CSV layout (`packages/ingest/src/adapters/nba-csv.ts`), an adapter for a published NBA feed (`nba-live`, Amendment B) and a fabricated fixture. No network access and no scraping.
 2. **Attribution rules.** Lineups are constant per stint; each window yields one row per offensive side. Simultaneous substitutions apply as a net change. A free throw following substitutions at the same clock stays with the previous lineup when the shooter was on it. Possessions are counted where they end (turnover, make without and-one, made last free throw, miss not rebounded by the shooting team).
 3. **Flags.** `home` from `home_team_id` (ADR-0029); `playoffs` from game type; `b2b` / `rest_adv` from game dates; `clutch` / `garbage_time` from clock and margin at stint start (stints are cut at the 5:00 and 7:00 marks); `vs_top10_def` / `vs_top10_off` from season ratings over the ingested games, omitted when the league has no more than 10 teams.
 4. **`ShotQualityModel`** fills expected values. The default, `league-zone-prior`, is the league make rate per zone cross-fitted by game fold and shrunk to a neutral prior. It never reads the shot's own fold (ADR-0019 Amendment A, `AGENTS.md` rule 25).
@@ -24,7 +25,7 @@ All served data was synthetic. ADR-0017 classifies Parquet files without a manif
 - Real data has a checked path in, with provenance, and a bad external dataset fails at boot with a list of reasons instead of serving wrong numbers.
 
 ### Trade-offs (limits)
-- The reference layout is not any vendor's feed; a real feed needs its own adapter. There are no foul rows, so technical and flagrant free throws that retain possession count a possession, and a foul drawn at the same clock just after a substitution can be credited to the previous lineup.
+- The reference layout is not any vendor's feed; a feed other than the one `nba-live` reads needs its own adapter. In the reference layout there are no foul rows, so technical and flagrant free throws that retain possession count a possession, and a foul drawn at the same clock just after a substitution can be credited to the previous lineup.
 - Rest flags see only games present in the source; a partial season under-reports `b2b`.
 - `vs_top10_*` is in-sample: a game contributes to the rating that flags it.
 - The default shot model has no shooter talent or context, so both appear as "luck". The constant sigmas in ADR-0019 were measured on synthetic data: until `pnpm calibrate` has measured a dataset, numbers resting on them are shown but never flagged (ADR-0019 B1, B2).

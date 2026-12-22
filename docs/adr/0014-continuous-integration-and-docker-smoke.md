@@ -1,8 +1,11 @@
 # ADR-0014: Continuous Integration & Docker Smoke Test
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0017, ADR-0026)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** delivery
+
+> **Amendments:** the smoke test also runs the hardened container and kills it mid-seed (ADR-0017), and a second workflow, `nightly-scale.yml`, runs the scale benchmark outside `pnpm check` (ADR-0026).
 
 ## Context
 
@@ -10,7 +13,7 @@
 
 ## Decision
 
-Add a GitHub Actions workflow, `.github/workflows/ci.yml`, triggered on `pull_request` and on pushes to `main`, with two independent jobs:
+Add a GitHub Actions workflow, `.github/workflows/ci.yml`, triggered on `pull_request` and on pushes to `main`, with two independent jobs (the nightly benchmark is separate, ADR-0026):
 
 1. **`check`**: Node 22, pnpm resolved from the `packageManager` field of `package.json` (via `pnpm/action-setup`, no duplicated version), pnpm store cached through `actions/setup-node`, `pnpm install --frozen-lockfile`, then `pnpm check`. `eval-report.json` is uploaded as an artifact with `if: always()` so failing gates stay inspectable.
 2. **`docker-smoke`**: runs `scripts/docker-smoke.sh`, which builds the `Dockerfile`, runs the container on a free loopback port, waits for `GET /api/health` to return `200`, asserts `GET /` returns `200` (static SPA) and `POST /api/query` with a minimal valid `QueryAST` (`subjectPlayerId: nikola_jokic`) returns `200`, and always removes the container (dumping its logs on failure).

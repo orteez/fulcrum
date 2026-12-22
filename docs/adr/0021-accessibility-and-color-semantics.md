@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-21
 - **Deciders:** Fulcrum Engineering
+- **Areas:** web
 
 > **Amendment (2026-12-21, web review fixes):** State is never expressed with `opacity` or `fill-opacity` (AGENTS rule 18). Within-noise deltas and `n/a` use a dashed outline (`--zero`) plus the words "within noise"/"n/a" on the secondary text token (`.noise-muted`); within-noise court zones use a solid wash mixed toward `zero` (`mutedZoneFill`, >= 3:1 on the court, tested) with a dotted outline; low-sample ribbon stints and games use the hatch pattern instead of `possessionFade`; chemistry edges that are low-sample, within noise or `n/a` are dashed neutral lines (shape cue) and node NetRtg is an absolute value in the neutral text token; `.court-zone:hover` outlines instead of dimming. One decision feeds screen and export: `lib/delta-display.ts` (`deltaView`: `no_data` -> `n/a`, `within_noise`, `distinguishable`) and `lib/court-shared.ts` (`zoneLook`); the export prints `±` and "within noise" and no longer uses fill-opacity. Hover-only facts are also visible text: interval details table (z, BH p, SE, method, population), fingerprint scope/caveat/suppressed lines, chemistry edges focusable with the same detail sentence, and a keyboard focus or tap clears a stale hover on the court (`lib/zone-focus.ts`). `useContainerWidth` uses a callback ref so a remounted surface is observed again. `[hidden]` always wins over author `display`.
 

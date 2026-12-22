@@ -2,6 +2,12 @@
   "name": "fulcrum",
   "version": "0.1.0",
   "private": true,
+  "description": "Self-hostable basketball lineup analytics with honest uncertainty",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/orteez/fulcrum.git"
+  },
   "type": "module",
   "packageManager": "pnpm@10.0.0",
   "engines": {

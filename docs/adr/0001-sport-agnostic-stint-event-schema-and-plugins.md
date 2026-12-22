@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0022, ADR-0025)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** sport-boundary
 
 > **Amendment (2026-12-21):** as first written, "sport-agnostic" held only for the `Stint`/`SportEvent` schemas and the `QueryAST` filter nodes; basketball vocabulary lived in generic code. [ADR-0022](./0022-engine-module-boundaries-and-sport-agnostic-core.md) and [ADR-0025](./0025-second-sport-ice-hockey.md) moved it behind `SportPlugin` declarations (ADR-0025 also added the `shot` event type) and list what is still basketball-only.
 

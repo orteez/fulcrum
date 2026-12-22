@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0019, ADR-0028)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** cohort-engine, statistics
 
 ## Context
 

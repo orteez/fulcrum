@@ -6,7 +6,7 @@ import { GameSchema, IngestError, type AdapterOutput, type DatasetAdapter, type 
 import { readCsv, type CsvRow } from './csv.js';
 
 /**
- * Reference adapter: a small NBA play-by-play layout in CSV (documented in README "Using real data").
+ * Reference adapter: a small NBA play-by-play layout in CSV (documented in docs/DATA.md).
  * The clock is time REMAINING as M:SS[.f]; x/y are half-court feet (x -25..25, y 0..47).
  */
 
