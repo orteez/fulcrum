@@ -323,7 +323,7 @@ export function buildBroadcastCardSvg(result: QueryResult, dataSource: DataSourc
   <text x="860" y="740" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(interval)}${escXml(zText)}</text>
   <text x="860" y="762" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(verdictText)}</text>
   <text x="860" y="784" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(`Δ ± = ${bandsNote}. Teal better, red worse, only when distinguishable; dashed box = within noise or n/a. Pace and shot mix are style.`)}</text>
-  ${uncalibrated || luckWords.warning ? `<text data-role="basis-note" x="860" y="806" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml([uncalibrated ? 'Uncalibrated constant-sigma intervals: descriptive only.' : '', isLuck ? '' : `Actual − expected = ${luckWords.noun}, not luck.`].filter(Boolean).join(' '))}</text>` : ''}
+  ${uncalibrated || luckWords.warning ? `<text data-role="basis-note" x="860" y="806" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml([uncalibrated ? 'Uncalibrated: intervals descriptive only.' : '', isLuck ? '' : `Actual − exp. = ${luckWords.noun}, not luck.`].filter(Boolean).join(' '))}</text>` : ''}
 
   <!-- Footnote -->
   <line x1="76" y1="826" x2="1524" y2="826" stroke="rgba(255,255,255,0.14)"/>

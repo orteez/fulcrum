@@ -15,7 +15,8 @@ import {
   type RawTeamTotals,
 } from '../transforms/split-card.js';
 import { X_NET_RATING_SIGMA, X_RATING_SIGMA } from '../transforms/split-card.js';
-import { ratioSumsFromPairs, ratioVariance } from '../stats/inference.js';
+import { ratioSumsFromPairs, ratioVariance, Z_95 } from '../stats/inference.js';
+import { estimateSigmas, type CalibrationStint } from '../stats/calibration.js';
 
 export function createSimRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -559,4 +560,91 @@ export function simulatePaceSe(opts: { trials: number; seed: number }) {
     if (Math.abs(zl) > 1.96) missLegacy++;
   }
   return { trials: opts.trials, zSd: Math.sqrt(zz / opts.trials), zSdLegacy: Math.sqrt(zzLegacy / opts.trials), missRate: miss / opts.trials, missRateLegacy: missLegacy / opts.trials };
+}
+
+/** True per-possession parameters of `simulateSigmaRecovery`, in the app's units (pts/100, poss/48m). */
+export interface SigmaTruth {
+  rating: number;
+  xRating: number;
+  pace: number;
+}
+
+/**
+ * Calibration against a KNOWN truth (ADR-0019 Amendment B). Every possession scores 0 / 2 / 3 and carries
+ * an expected value of 0.8 / 1.3; window possessions vary around a fixed duration. The truth is therefore
+ * analytic, and `estimateSigmas` must recover it. Then null cohort pairs (disjoint random splits) are
+ * judged with the measured rating sigma and with the built-in one: only the measured one may hold ~5%.
+ * `scale` widens point values so the truth differs from the built-ins.
+ */
+export function simulateSigmaRecovery(opts: { seed: number; windows?: number; scale?: number; pairs?: number }) {
+  const rng = createSimRng(opts.seed);
+  const scale = opts.scale ?? 1.4;
+  const windows = opts.windows ?? 6000;
+  const outcomes = [0, 2 * scale, 3 * scale];
+  const probs = [0.52, 0.3, 0.18];
+  const xValues = [0.8 * scale, 1.3 * scale];
+  const moment = (v: number[], p: number[]) => {
+    const mean = v.reduce((a, x, i) => a + x * p[i]!, 0);
+    return Math.sqrt(v.reduce((a, x, i) => a + (x - mean) ** 2 * p[i]!, 0));
+  };
+  // Possessions of one side of a window: 1..4 uniform, independent of its 40 s duration.
+  const durationSec = 20;
+  const possVar = (4 * 4 - 1) / 12;
+  const meanPoss = 2.5;
+  const reg = regulationDurationSec(NBAPlugin);
+  const truth: SigmaTruth = {
+    rating: 100 * moment(outcomes, probs),
+    xRating: 100 * moment(xValues, [0.5, 0.5]),
+    // pace = reg * sum(poss) / sum(sec) over both sides; SE * sqrt(possessions per side).
+    pace: (reg * Math.sqrt(2 * possVar * meanPoss)) / (2 * durationSec),
+  };
+
+  const stints: CalibrationStint[] = [];
+  for (let w = 0; w < windows; w++) {
+    for (let side = 0; side < 2; side++) {
+      const possessions = 1 + Math.floor(rng() * 4);
+      let points = 0;
+      let expectedPoints = 0;
+      for (let k = 0; k < possessions; k++) {
+        const u = rng();
+        points += u < probs[0]! ? outcomes[0]! : u < probs[0]! + probs[1]! ? outcomes[1]! : outcomes[2]!;
+        expectedPoints += xValues[rng() < 0.5 ? 0 : 1]!;
+      }
+      stints.push({ gameId: `g${w % 120}`, period: 1, startSec: w, durationSec, possessions, points, expectedPoints });
+    }
+  }
+  const estimate = estimateSigmas(stints, { regulationSec: reg });
+
+  const pairs = opts.pairs ?? 1500;
+  const builtIn = NBAPlugin.ratingSigmas.rating;
+  let flaggedMeasured = 0;
+  let flaggedBuiltIn = 0;
+  for (let t = 0; t < pairs; t++) {
+    const cohorts = [0, 1].map(() => {
+      let poss = 0;
+      let pts = 0;
+      while (poss < 500) {
+        const s = stints[Math.floor(rng() * stints.length)]!;
+        poss += s.possessions;
+        pts += s.points;
+      }
+      return { poss, pts };
+    });
+    const [a, b] = cohorts as [{ poss: number; pts: number }, { poss: number; pts: number }];
+    const delta = 100 * (a.pts / a.poss - b.pts / b.poss);
+    const unit = Math.sqrt(1 / a.poss + 1 / b.poss);
+    if (Math.abs(delta) > Z_95 * estimate.sigmas.rating * unit) flaggedMeasured++;
+    if (Math.abs(delta) > Z_95 * builtIn * unit) flaggedBuiltIn++;
+  }
+  return {
+    truth,
+    estimate,
+    errors: {
+      rating: estimate.sigmas.rating / truth.rating - 1,
+      xRating: estimate.sigmas.xRating / truth.xRating - 1,
+      pace: estimate.sigmas.pace / truth.pace - 1,
+    },
+    falseFlagRateMeasured: flaggedMeasured / pairs,
+    falseFlagRateBuiltIn: flaggedBuiltIn / pairs,
+  };
 }

@@ -122,6 +122,14 @@ pnpm ingest nba-csv path/to/source-dir --out ./data --force
 # then restart the server: a running one keeps the old data in memory
 ```
 
+The uncertainty constants behind the constant-sigma intervals were measured on the synthetic generator. On any other data, measure them first; until then those numbers are shown muted and are never flagged (ADR-0019 Amendment B):
+
+```bash
+pnpm calibrate ./data   # writes ./data/CALIBRATION.json; restart the server
+```
+
+It needs at least 30 games and 1000 stints.
+
 `--out` defaults to `DATA_DIR`, then `./data`. Without `--force` a non-empty directory is left alone. The write is atomic with a `MANIFEST.json` (`source: "ingested"`); if it is interrupted mid-commit the server refuses to boot until you re-run it.
 
 ### The `nba-csv` layout

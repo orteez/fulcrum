@@ -82,6 +82,10 @@ export async function runIngestGate() {
       const validator = createSpecValidator(spec);
       const meta = (await server.app.inject({ method: 'GET', url: '/api/meta' })).json();
       note('meta says ingested', meta.dataSource === 'ingested' && validator.validateComponent('MetaResponse', meta).ok);
+      note(
+        'ingested data is uncalibrated and its luck is league-average (ADR-0019 B / 0024 A)',
+        server.runner.inferenceBasis.calibration === 'uncalibrated' && server.runner.inferenceBasis.shotModel.basis === 'league_average',
+      );
       const health = (await server.app.inject({ method: 'GET', url: '/api/health' })).json();
       note('health validates for ingested', validator.validateComponent('HealthResponse', health).ok);
       const roster = new Set(server.runner.players.map((p) => p.id));

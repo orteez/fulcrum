@@ -102,7 +102,12 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
           const items = data.items.filter((x) => x.category === grp.id);
           return (
             <div key={grp.id} className="fp-group">
-              <div className="fp-group-label">{grp.label}</div>
+              <div className="fp-group-label">
+                {/* "Luck" only when the shot model knows the shooter (core names the metric accordingly). */}
+                {grp.id === 'efficiency' && data.items.some((i) => i.metricId === 'luckOffDelta' && i.shortLabel !== 'LuckΔ')
+                  ? 'Efficiency vs Expected'
+                  : grp.label}
+              </div>
               <div className="fp-grid">
                 {items.map((item) => {
                   const tone = cohortAEmpty ? 'muted' : fingerprintTone(item);

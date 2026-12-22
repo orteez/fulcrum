@@ -19,6 +19,10 @@ import {
   simulateGlobalNullInference,
   simulateKnownShiftDetection,
   simulateXRatingSeCalibration,
+  simulateSigmaRecovery,
+  estimateSigmas,
+  regulationDurationSec,
+  RATING_SIGMA,
   X_NET_RATING_SIGMA,
   X_RATING_SIGMA,
   PACE_SIGMA_PER_SQRT_POSS,
@@ -499,6 +503,42 @@ async function runEval() {
       metric: `pooled sd ${xCal.pooledSigma.toFixed(2)} vs X_RATING_SIGMA ${X_RATING_SIGMA} (${(xPooledErr * 100).toFixed(1)}% off), empirical SD of xNetRtg differences ${xCal.empiricalSd.toFixed(3)} vs claimed ${xCal.claimedSe.toFixed(3)} (z sd ${xCal.zSd.toFixed(3)}, ${xCal.pairs} cohort pairs)`,
       threshold: 'constants 46/65/18 as measured; pooled sd within 3% of X_RATING_SIGMA; empirical/claimed SE of expected net-rating deltas in (0.95, 1.05)',
       details: { ...xCal, X_RATING_SIGMA, X_NET_RATING_SIGMA, PACE_SIGMA_PER_SQRT_POSS },
+    });
+
+    /* ---------------------------------------------------------------------- */
+    /* Gate 2e2: Calibration tool recovers known constants (ADR-0019 Amendment B) */
+    /* ---------------------------------------------------------------------- */
+    const recovery = simulateSigmaRecovery({ seed: 11 });
+    const measured = estimateSigmas(
+      oracleData.stints.map((st) => ({
+        gameId: st.game_id,
+        period: st.period,
+        startSec: st.start_sec,
+        durationSec: st.duration_sec,
+        possessions: st.possessions,
+        points: st.points,
+        expectedPoints: st.expected_points,
+      })),
+      { regulationSec: regulationDurationSec(NBAPlugin) },
+    ).sigmas;
+    const synthOff = [measured.rating / RATING_SIGMA - 1, measured.xRating / X_RATING_SIGMA - 1];
+    gates.push({
+      name: 'Uncertainty Calibration Recovery',
+      passed:
+        Math.abs(recovery.errors.rating) < 0.03 &&
+        Math.abs(recovery.errors.xRating) < 0.03 &&
+        Math.abs(recovery.errors.pace) < 0.04 &&
+        recovery.falseFlagRateMeasured > 0.03 &&
+        recovery.falseFlagRateMeasured < 0.07 &&
+        recovery.falseFlagRateBuiltIn > 0.1 &&
+        Math.abs(synthOff[0]!) < 0.03 &&
+        Math.abs(synthOff[1]!) < 0.02 &&
+        measured.pace > 14.5 &&
+        measured.pace < 16.5,
+      metric: `known-truth errors rating ${(recovery.errors.rating * 100).toFixed(1)}% / xRating ${(recovery.errors.xRating * 100).toFixed(1)}% / pace ${(recovery.errors.pace * 100).toFixed(1)}%; null false-flag rate ${(recovery.falseFlagRateMeasured * 100).toFixed(1)}% measured vs ${(recovery.falseFlagRateBuiltIn * 100).toFixed(1)}% built-in control; synthetic rating ${measured.rating.toFixed(1)}, xRating ${measured.xRating.toFixed(1)}, pace ${measured.pace.toFixed(1)}`,
+      threshold:
+        'known truth within 3/3/4%; null false-flag rate in (3%, 7%) with measured sigma and > 10% with the built-in control; synthetic rating within 3% of 112, xRating within 2% of 46, pace in (14.5, 16.5)',
+      details: { ...recovery, synthetic: measured },
     });
 
     /* ---------------------------------------------------------------------- */
