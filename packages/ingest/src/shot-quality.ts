@@ -14,6 +14,11 @@ export interface ShotInput {
 export interface ShotQualityModel {
   name: string;
   version: string;
+  /**
+   * Whether an expected value knows who is shooting. False means actual minus expected includes shooting
+   * talent and is never called "luck" (ADR-0024 Amendment A).
+   */
+  shooterTalent: boolean;
   estimate(shots: readonly ShotInput[]): number[];
 }
 
@@ -29,6 +34,7 @@ const MAX_FOLDS = 10;
 export const leagueZonePrior: ShotQualityModel = {
   name: 'league-zone-prior',
   version: '1.0.0',
+  shooterTalent: false,
   estimate(shots) {
     const games = [...new Set(shots.map((s) => s.gameId))].sort();
     const folds = Math.max(1, Math.min(MAX_FOLDS, games.length));

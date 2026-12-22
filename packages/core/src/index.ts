@@ -8,6 +8,8 @@ export * from './plugins/sport-plugin.js';
 export * from './plugins/registry.js';
 export * from './stats/inference.js';
 export * from './stats/rates.js';
+export * from './stats/calibration.js';
+export * from './stats/provenance.js';
 export * from './transforms/delta-court.js';
 export * from './transforms/split-card.js';
 export * from './transforms/delta-inference.js';

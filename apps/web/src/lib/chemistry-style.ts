@@ -40,6 +40,7 @@ export function edgeStyle(
     isSubjectEdge: boolean;
     lowSample?: boolean;
     distinguishable?: boolean | undefined;
+    uncalibrated?: boolean | undefined;
   },
   maxPossessions: number,
 ): EdgeStyle {
@@ -50,6 +51,7 @@ export function edgeStyle(
     netRtgDeltaSE: edge.netRtgDeltaSE ?? null,
     lowSample: edge.lowSample ?? false,
     distinguishable: edge.distinguishable,
+    uncalibrated: edge.uncalibrated,
   });
   // Rule 15: emphasis is gated on a sample floor / significance, not on a fixed magnitude cutoff. A muted
   // edge keeps its width (shared possessions) but loses the diverging hue and is dashed.

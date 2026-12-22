@@ -3,6 +3,7 @@ import { getSportPlugin } from '../plugins/registry.js';
 import { regulationDurationSec, type RatingSigmas, type SportPlugin } from '../plugins/sport-plugin.js';
 import { normalCdf } from '../stats/inference.js';
 import type { DataSource } from '../types.js';
+import { luckWording, type InferenceBasis } from '../stats/provenance.js';
 import {
   NET_RATING_SIGMA,
   PACE_SIGMA_PER_SQRT_POSS,
@@ -118,7 +119,12 @@ export interface FingerprintMetricItem {
    * observed spread is no larger than its sampling noise (tau^2 not identifiable from this few players), so
    * the percentile is the raw rank, extreme tiers are capped, and the caveat says so.
    */
-  shrinkage: 'eb' | 'raw_tau_unidentified';
+  shrinkage: 'eb' | 'raw_tau_unidentified' | 'raw_uncalibrated';
+  /**
+   * The sampling-error model is a constant not measured on this dataset (ADR-0019 Amendment B): the
+   * percentile is the raw rank and the tier is `muted`.
+   */
+  uncalibrated: boolean;
 }
 
 export interface OutlierFingerprintData {
@@ -148,7 +154,18 @@ export interface FingerprintOptions {
   plugin?: SportPlugin;
   /** Names the league in the caveat; omitted = no claim about where the data came from. */
   dataSource?: DataSource;
+  /** Constant sigmas (measured on this dataset, else the plugin's). */
+  sigmas?: RatingSigmas;
+  /** The sigmas were not measured on this dataset: rating / pace metrics get no shrinkage and no tier. */
+  uncalibrated?: boolean;
+  /** What "actual minus expected" may be called (default: luck). */
+  shotModel?: InferenceBasis['shotModel'];
 }
+
+/** Metrics whose sampling error comes from a constant sigma rather than from their own counts. */
+const CONSTANT_SIGMA_METRICS: ReadonlySet<string> = new Set([
+  'netRtg', 'offRtg', 'defRtg', 'xNetRtg', 'xOffRtg', 'xDefRtg', 'pace', 'luckOffDelta',
+]);
 
 /** Below this many eligible peers the caveat says the percentiles mean little. */
 export const MIN_MEANINGFUL_PEERS = 5;
@@ -217,7 +234,7 @@ export function fingerprintMetricSe(
     case 'xDefRtg':
       return poss > 0 ? (sigmas?.xRating ?? X_RATING_SIGMA) / Math.sqrt(poss) : null;
     case 'pace':
-      return poss > 0 ? PACE_SIGMA_PER_SQRT_POSS / Math.sqrt(poss) : null;
+      return poss > 0 ? (sigmas?.pace ?? PACE_SIGMA_PER_SQRT_POSS) / Math.sqrt(poss) : null;
     case 'tsPct':
     case 'efgPct':
     case 'shotShare':
@@ -275,6 +292,8 @@ export function computeOutlierFingerprint(
   let extremeLowCount = 0;
   const unidentifiedMetrics: string[] = [];
   const plugin = options.plugin ?? getSportPlugin(DEFAULT_SPORT_ID);
+  const sigmas = options.sigmas ?? plugin.ratingSigmas;
+  const luck = options.shotModel ? luckWording(options.shotModel) : null;
 
   const items: FingerprintMetricItem[] = fingerprintMetricsFor(plugin).map((def) => {
     const useTeamDiet = isShotDiet(def.id) && shotDietScope === 'team';
@@ -296,7 +315,7 @@ export function computeOutlierFingerprint(
     const obsVar = n > 1 ? dist.reduce((a, v) => a + (v - mean) ** 2, 0) / (n - 1) : 0;
     const sampVars = peers
       .map((b, i) => {
-        const se = fingerprintMetricSe(def.id, baseVals[i] ?? 0, b.sample, plugin.ratingSigmas);
+        const se = fingerprintMetricSe(def.id, baseVals[i] ?? 0, b.sample, sigmas);
         return se === null ? null : se * se;
       })
       .filter((v): v is number => v !== null);
@@ -305,17 +324,20 @@ export function computeOutlierFingerprint(
     const tau2 = Math.max(rawTau2, 0);
     // tau^2 is "not identifiable" when the league spread is no larger than its own sampling noise.
     const tauIdentifiable = obsVar > 1e-18 && rawTau2 > TAU2_IDENTIFIABLE_FRACTION * obsVar;
-    if (obsVar > 1e-18 && !tauIdentifiable) unidentifiedMetrics.push(def.shortLabel);
+    if (obsVar > 1e-18 && !tauIdentifiable && !(options.uncalibrated && CONSTANT_SIGMA_METRICS.has(def.id))) {
+      unidentifiedMetrics.push(def.shortLabel);
+    }
 
+    const uncalibrated = options.uncalibrated === true && CONSTANT_SIGMA_METRICS.has(def.id);
     const sampleFor = (which: 'a' | 'b') => (which === 'a' ? options.sampleA : options.sampleB);
     const score = (value: number, which: 'a' | 'b') => {
       if (!fingerprintHasData(def.id, sampleFor(which))) {
         // No data is not a value: do not rank the placeholder 0 against the league.
         return { se: null, zSe: null, shrunkPct: 50, empty: true };
       }
-      const se = fingerprintMetricSe(def.id, value, sampleFor(which), plugin.ratingSigmas);
+      const se = fingerprintMetricSe(def.id, value, sampleFor(which), sigmas);
       const zSe = se !== null && se > 0 ? (value - mean) / se : null;
-      if (obsVar <= 1e-18 || !tauIdentifiable) {
+      if (uncalibrated || obsVar <= 1e-18 || !tauIdentifiable) {
         // Flat league, or a spread we cannot tell from noise: the raw empirical rank (flagged in the caveat).
         return { se, zSe, shrunkPct: computeEmpiricalPercentile(value, dist, def.lowerIsBetter), empty: false };
       }
@@ -333,7 +355,7 @@ export function computeOutlierFingerprint(
     const rawB = sb.empty ? 50 : percentileB;
 
     const unranked = n === 0;
-    let tier: OutlierTier = sa.empty || unranked ? 'muted' : classifyOutlierTier(sa.shrunkPct);
+    let tier: OutlierTier = sa.empty || unranked || uncalibrated ? 'muted' : classifyOutlierTier(sa.shrunkPct);
     let suppressed = false;
     const possA = options.sampleA?.possessions;
     if (obsVar > 1e-18 && !tauIdentifiable && !sa.empty) {
@@ -360,8 +382,8 @@ export function computeOutlierFingerprint(
 
     return {
       metricId: def.id,
-      label: def.label,
-      shortLabel: def.shortLabel,
+      label: def.id === 'luckOffDelta' && luck ? luck.metric : def.label,
+      shortLabel: def.id === 'luckOffDelta' && luck ? luck.metricShort : def.shortLabel,
       category: def.category,
       format: def.format,
       scope: isShotDiet(def.id) ? shotDietScope : def.id === 'shotShare' ? 'subject' : 'team',
@@ -380,7 +402,8 @@ export function computeOutlierFingerprint(
       emptyA: sa.empty,
       emptyB: sb.empty,
       unranked,
-      shrinkage: obsVar > 1e-18 && !tauIdentifiable ? 'raw_tau_unidentified' : 'eb',
+      shrinkage: uncalibrated ? 'raw_uncalibrated' : obsVar > 1e-18 && !tauIdentifiable ? 'raw_tau_unidentified' : 'eb',
+      uncalibrated,
     };
   });
 
@@ -410,6 +433,9 @@ export function computeOutlierFingerprint(
       rankNote +
       (unidentifiedMetrics.length > 0
         ? ` For ${unidentifiedMetrics.join(', ')} the league spread is not distinguishable from sampling noise, so the raw rank is shown and extreme tiers are capped.`
+        : '') +
+      (items.some((i) => i.uncalibrated)
+        ? ' Rating and pace ranks are raw and carry no outlier tier: their sampling error is not calibrated for this dataset.'
         : '') +
       (emptyCohorts.length > 0 ? ` ${emptyCohorts.join(' and ')} has no data for some metrics: those are not ranked.` : ''),
   };

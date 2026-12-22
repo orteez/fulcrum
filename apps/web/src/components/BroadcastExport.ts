@@ -1,4 +1,4 @@
-import type { DataSource, QueryResult } from '@fulcrum/core';
+import { luckWording, type DataSource, type QueryResult } from '@fulcrum/core';
 import { DATA_SOURCE_LABEL } from '../lib/data-source';
 import {
   COURT_HEIGHT,
@@ -135,6 +135,10 @@ export function buildBroadcastCardSvg(result: QueryResult, dataSource: DataSourc
       : '';
 
   const isOnOff = result.ast.wowy.withIds.length === 0 && result.ast.wowy.withoutIds.length === 0;
+  const uncalibrated = result.inferenceBasis.calibration === 'uncalibrated';
+  const { shotModel } = result.inferenceBasis;
+  const isLuck = shotModel.basis === 'shooter_adjusted';
+  const luckWords = luckWording(shotModel);
   const lucky = (actual: number, expected: number) => fmtSigned(actual - expected);
   const luckyPp = (actual: number, expected: number) => `${actual - expected >= 0 ? '+' : ''}${((actual - expected) * 100).toFixed(1)} pp`;
 
@@ -156,7 +160,9 @@ export function buildBroadcastCardSvg(result: QueryResult, dataSource: DataSourc
     const deltaNote =
       view.state === 'no_data'
         ? `no data in ${truncate(emptyCohortLabels(result, id).join(' and '), 22)}`
-        : view.state === 'within_noise'
+        : view.state === 'uncalibrated'
+          ? `${halfText} uncalibrated`
+          : view.state === 'within_noise'
           ? `${halfText} within noise`
           : halfText;
     return {
@@ -230,13 +236,15 @@ export function buildBroadcastCardSvg(result: QueryResult, dataSource: DataSourc
     hA && hB && netView.state !== 'no_data'
       ? `NetRtg 95% band (${intervalMethodsLabel(result, ['netRtg'])}): ${labelA} ${fmtSigned(hA.ciLow)} to ${fmtSigned(hA.ciHigh)}; ${labelB} ${fmtSigned(hB.ciLow)} to ${fmtSigned(hB.ciHigh)}`
       : '';
-  const zText = netView.interval ? `  •  z = ${netView.interval.z.toFixed(2)}, BH p = ${netView.interval.pAdj.toFixed(3)}` : '';
+  const zText = netView.interval && netView.state !== 'uncalibrated' ? `  •  z = ${netView.interval.z.toFixed(2)}, BH p = ${netView.interval.pAdj.toFixed(3)}` : '';
   const verdictText =
     headline.noise === 'within_noise'
       ? 'Verdict: within noise (the A − B NetRtg interval includes 0, Benjamini-Hochberg adjusted).'
       : headline.noise === 'beyond_noise'
         ? 'Verdict: beyond noise (the A − B NetRtg interval excludes 0, Benjamini-Hochberg adjusted).'
-        : headline.noise === 'low_sample'
+        : headline.noise === 'uncalibrated'
+          ? 'Verdict: not tested. Constants are not calibrated for this dataset.'
+          : headline.noise === 'low_sample'
           ? 'Verdict: low sample, treat differences as noise.'
           : 'Verdict: no data for one group.';
   const bandsNote = bandWording(result, rows.map((r) => r.id));
@@ -306,15 +314,16 @@ export function buildBroadcastCardSvg(result: QueryResult, dataSource: DataSourc
   <text x="${COL.b}" y="252" text-anchor="end" fill="${TOKENS.cohortB}" font-family="${FONT_STACK_MONO}" font-size="13" font-weight="700">■ ${escXml(truncate(labelB, 14))}</text>
   <text x="${COL.delta}" y="252" text-anchor="end" fill="${TOKENS.textPrimary}" font-family="${FONT_STACK_MONO}" font-size="13">A − B</text>
   <text x="${COL.exp}" y="252" text-anchor="end" fill="${TOKENS.ghost}" font-family="${FONT_STACK_MONO}" font-size="13">xPts (A)</text>
-  <text x="${COL.luck}" y="252" text-anchor="end" fill="${TOKENS.ghost}" font-family="${FONT_STACK_MONO}" font-size="13">Luck (A)</text>
+  <text x="${COL.luck}" y="252" text-anchor="end" fill="${TOKENS.ghost}" font-family="${FONT_STACK_MONO}" font-size="13">${isLuck ? 'Luck (A)' : 'vs Exp (A)'}</text>
   <text x="${COL.exp}" y="270" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">expected</text>
-  <text x="${COL.luck}" y="270" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">actual − exp.</text>
+  <text x="${COL.luck}" y="270" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">${isLuck ? 'actual − exp.' : 'incl. skill'}</text>
   <text x="${COL.a}" y="270" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">${escXml(relTag(cohortA))}</text>
   <text x="${COL.b}" y="288" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">${escXml(relTag(cohortB))}</text>
   ${rowsSvg}
   <text x="860" y="740" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(interval)}${escXml(zText)}</text>
   <text x="860" y="762" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(verdictText)}</text>
   <text x="860" y="784" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(`Δ ± = ${bandsNote}. Teal better, red worse, only when distinguishable; dashed box = within noise or n/a. Pace and shot mix are style.`)}</text>
+  ${uncalibrated || luckWords.warning ? `<text data-role="basis-note" x="860" y="806" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml([uncalibrated ? 'Uncalibrated constant-sigma intervals: descriptive only.' : '', isLuck ? '' : `Actual − expected = ${luckWords.noun}, not luck.`].filter(Boolean).join(' '))}</text>` : ''}
 
   <!-- Footnote -->
   <line x1="76" y1="826" x2="1524" y2="826" stroke="rgba(255,255,255,0.14)"/>

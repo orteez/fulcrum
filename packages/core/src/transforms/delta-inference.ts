@@ -17,6 +17,7 @@ import {
   type ReliabilityTier,
   type SeMethod,
 } from './split-card.js';
+import { luckWording, SYNTHETIC_BASIS, type InferenceBasis } from '../stats/provenance.js';
 
 /** Metrics that get a displayed A - B delta interval (the multiplicity family). */
 export const DELTA_METRIC_IDS = [
@@ -55,12 +56,18 @@ export interface DeltaInference {
    * excluded from the Benjamini-Hochberg family. Render it as "n/a", not as a difference.
    */
   noData: boolean;
+  /**
+   * The SE is a constant-sigma fallback whose constant was not measured on this dataset (Amendment B): the
+   * delta and interval are descriptive only. Never `distinguishable`, `z = 0`, `p = pAdj = 1`, and outside
+   * the Benjamini-Hochberg family.
+   */
+  uncalibrated: boolean;
   /** Student-t degrees of freedom (smaller cohort's games - 1) for clustered SEs; null otherwise. */
   df: number | null;
 }
 
 export interface InferenceSummary {
-  /** Number of deltas actually tested (8 displayed minus those with no data in a cohort). */
+  /** Number of deltas actually tested (8 displayed minus those with no data or an uncalibrated SE). */
   looks: number;
   /**
    * Size `m` of the Benjamini-Hochberg family: every tested delta. NetRtg (= OffRtg - DefRtg) stays in it:
@@ -89,6 +96,8 @@ export interface InferenceSummary {
   ratingSeMethod: SeMethod;
   /** Metrics left out of inference because a cohort had no data for them. */
   excludedNoData: DeltaMetricId[];
+  /** Metrics with data but left out because their SE rests on an uncalibrated constant (Amendment B). */
+  excludedUncalibrated: DeltaMetricId[];
   /**
    * A non-empty cohort sits in fewer than `MIN_GAMES_TO_FLAG` games: it is confounded with those games, so no
    * delta is flagged `distinguishable` (intervals are still reported). Null counts = game clusters unknown.
@@ -152,6 +161,10 @@ export function computeDeltaInference(params: {
   fdrQ?: number;
   /** The sport's constant-sigma fallbacks (default: the basketball constants). */
   sigmas?: RatingSigmas;
+  /** `sigmas` were not measured on this dataset: constant-sigma deltas are not tested. */
+  uncalibrated?: boolean;
+  /** Per-possession rating SD that scales the reliability tiers to the sport's units (default `sigmas.rating`). */
+  reliabilitySigma?: number;
 }): { deltaHalos: DeltaHalos; inference: InferenceSummary; reliability: ReliabilityTier } {
   const { cohortA, cohortB, clustersA, clustersB, isOnOffSplit } = params;
   const fdrQ = params.fdrQ ?? 0.05;
@@ -195,14 +208,16 @@ export function computeDeltaInference(params: {
       seMethod = 'constant_sigma';
     }
     se = Math.max(se, 1e-12);
+    const uncalibrated = params.uncalibrated === true && seMethod === 'constant_sigma' && hasData;
+    const isTested = hasData && !uncalibrated;
     const zRaw = delta / se;
-    const z = hasData && Number.isFinite(zRaw) ? zRaw : 0;
-    const p = !hasData ? 1 : df !== null ? twoSidedPStudentT(z, df) : twoSidedP(z);
-    return { metric, delta, se, z, p, seMethod, df, hasData };
+    const z = isTested && Number.isFinite(zRaw) ? zRaw : 0;
+    const p = !isTested ? 1 : df !== null ? twoSidedPStudentT(z, df) : twoSidedP(z);
+    return { metric, delta, se, z, p, seMethod, df, hasData, uncalibrated, isTested };
   });
 
   // Benjamini-Hochberg over the metrics that have data; empty-cohort deltas never enter the family.
-  const tested = raw.map((r, i) => ({ r, i })).filter(({ r }) => r.hasData);
+  const tested = raw.map((r, i) => ({ r, i })).filter(({ r }) => r.isTested);
   const familyIdx = tested;
   const bh = benjaminiHochberg(
     familyIdx.map(({ r }) => r.p),
@@ -230,10 +245,11 @@ export function computeDeltaInference(params: {
       z: r.z,
       p: r.p,
       pAdj: pAdj[i] ?? 1,
-      distinguishable: r.hasData && (rejected[i] ?? false),
+      distinguishable: r.isTested && (rejected[i] ?? false),
       seMethod: r.seMethod,
       scope: scopes[r.metric],
       noData: !r.hasData,
+      uncalibrated: r.uncalibrated,
       df: r.df,
     };
   });
@@ -268,13 +284,19 @@ export function computeDeltaInference(params: {
     cohortsDisjoint: true,
     ratingSeMethod,
     excludedNoData,
+    excludedUncalibrated: raw.filter((r) => r.uncalibrated).map((r) => r.metric),
     tooFewGames,
     gamesInCohort,
     emptyCohorts,
     note: `${looks} deltas tested; "distinguishable" uses Benjamini-Hochberg (FDR ${(fdrQ * 100).toFixed(0)}%). Judged one-by-one at 95%, expect ~${(looks * 0.05).toFixed(1)} spurious flags even if nothing differs.`,
   };
 
-  const reliability = excludedNoData.includes('netRtg') ? 'noisy' : classifyDeltaReliability(deltaHalos.netRtg.se, (params.sigmas?.rating ?? RATING_SIGMA) / RATING_SIGMA);
+  const scaleSigma = params.reliabilitySigma ?? params.sigmas?.rating ?? RATING_SIGMA;
+  // An untested NetRtg delta has no established precision to tier.
+  const reliability =
+    excludedNoData.includes('netRtg') || deltaHalos.netRtg.uncalibrated
+      ? 'noisy'
+      : classifyDeltaReliability(deltaHalos.netRtg.se, scaleSigma / RATING_SIGMA);
   return { deltaHalos, inference, reliability };
 }
 
@@ -393,14 +415,26 @@ export function buildResultWarnings(params: {
   inference: InferenceSummary;
   balance: BalanceDiagnostics;
   scoreStateFlags?: readonly string[];
+  /** Calibration and shot model behind the numbers (default: the synthetic generator's). */
+  basis?: InferenceBasis;
 }): string[] {
   const { ast, inference, balance } = params;
+  const basis = params.basis ?? SYNTHETIC_BASIS;
+  const uncalibrated = basis.calibration === 'uncalibrated';
+  const luck = luckWording(basis.shotModel);
   const warnings: string[] = [];
+  if (uncalibrated) {
+    const untested = inference.excludedUncalibrated;
+    warnings.push(
+      `${basis.calibrationNote} Constant-sigma intervals are descriptive only and nothing based on them is flagged${untested.length > 0 ? ` (not tested: ${untested.join(', ')})` : ''}.`,
+    );
+  }
+  if (luck.warning) warnings.push(luck.warning);
 
   const terms = [...new Set(scoreConditioningTerms(ast.filter, params.scoreStateFlags))];
   if (terms.length > 0) {
     warnings.push(
-      `Luck is biased under this filter: ${terms.join(', ')} selects on the score state, which is itself driven by shooting luck, so actual-minus-expected is not centred on 0.`,
+      `${basis.shotModel.basis === 'shooter_adjusted' ? 'Luck' : 'Actual minus expected'} is biased under this filter: ${terms.join(', ')} selects on the score state, which is itself driven by shooting luck, so actual-minus-expected is not centred on 0.`,
     );
   }
   if (balance.imbalanced) {
@@ -427,7 +461,7 @@ export function buildResultWarnings(params: {
       `${inference.uncorrectedDiscoveries} of ${inference.looks} deltas look significant one-by-one at 95%, but only ${inference.discoveries} survive Benjamini-Hochberg (FDR ${(inference.fdrQ * 100).toFixed(0)}%): the rest are consistent with chance from looking at ${inference.looks} deltas at once.`,
     );
   }
-  if (inference.ratingSeMethod !== 'game_cluster' && !inference.emptyCohorts.a && !inference.emptyCohorts.b) {
+  if (!uncalibrated && inference.ratingSeMethod !== 'game_cluster' && !inference.emptyCohorts.a && !inference.emptyCohorts.b) {
     warnings.push(
       `Fewer than ${MIN_CLUSTER_GAMES} games in a cohort: rating intervals use the constant-sigma approximation, not game-clustered errors, and no interval accounts for game-level shocks; a cohort that sits in a handful of games can show a spurious flag, so treat flags as tentative.`,
     );

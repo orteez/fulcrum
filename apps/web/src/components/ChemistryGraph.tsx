@@ -358,6 +358,10 @@ export const ChemistryGraph: React.FC<ChemistryGraphProps> = ({ data, ast, onTog
           <span>Team baseline NetRtg: {formatSigned(data.teamBaselineNetRtg)}</span>
         </div>
 
+        {data.inferenceBasis?.calibration === 'uncalibrated' && data.inference && (
+          <p className="warning-banner" role="status">{data.inference.note}</p>
+        )}
+
         <details className="zone-table-wrap">
           <summary>All player pairs (table)</summary>
           <table className="zone-table">

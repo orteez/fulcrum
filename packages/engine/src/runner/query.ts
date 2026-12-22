@@ -161,7 +161,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     label: compiled.cohortALabel,
     regulationSec,
     scoringUnit: plugin.scoringUnit,
-    sigmas: plugin.ratingSigmas,
+    sigmas: deps.sigmas,
     off: rowToTotals(offARow),
     def: rowToTotals(defARow),
     subjectRimAttempts: keyA,
@@ -172,7 +172,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     label: compiled.cohortBLabel,
     regulationSec,
     scoringUnit: plugin.scoringUnit,
-    sigmas: plugin.ratingSigmas,
+    sigmas: deps.sigmas,
     off: rowToTotals(offBRow),
     def: rowToTotals(defBRow),
     subjectRimAttempts: keyB,
@@ -190,7 +190,9 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     clustersA,
     clustersB,
     isOnOffSplit,
-    sigmas: plugin.ratingSigmas,
+    sigmas: deps.sigmas,
+    uncalibrated: deps.basis.calibration === 'uncalibrated',
+    reliabilitySigma: plugin.ratingSigmas.rating,
   });
   // Reliability describes the A-vs-B comparison (SE of the NetRtg delta), not one cohort's size.
   cohortA.reliability = reliability;
@@ -207,7 +209,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     };
   };
   const balance = computeBalanceDiagnostics(toBalance('a'), toBalance('b'), plugin.balanceCovariates);
-  const warnings = buildResultWarnings({ ast, inference, balance, scoreStateFlags: plugin.scoreStateFlags });
+  const warnings = buildResultWarnings({ ast, inference, balance, scoreStateFlags: plugin.scoreStateFlags, basis: deps.basis });
 
   const varsA = metricVarsForCohort(cohortA, plugin);
   const varsB = metricVarsForCohort(cohortB, plugin);
@@ -277,6 +279,9 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     [...deps.leagueBaselines],
     {
       plugin,
+      sigmas: deps.sigmas,
+      uncalibrated: deps.basis.calibration === 'uncalibrated',
+      shotModel: deps.basis.shotModel,
       excludePlayerId: subject.id,
       dataSource: deps.dataSource,
       // One population per metric: shot-diet shares are team shots in ON/OFF splits, subject shots otherwise.
@@ -296,6 +301,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     cohortB,
     deltaHalos,
     inference,
+    inferenceBasis: deps.basis,
     reliability,
     metricScopes: metricScopes(isOnOffSplit),
     balance,
