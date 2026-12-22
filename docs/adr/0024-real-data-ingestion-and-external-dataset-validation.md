@@ -55,3 +55,13 @@ The default `league-zone-prior` model ignores the shooter, so actual minus expec
 - Only `shooter_adjusted` is labelled "luck". Otherwise results carry a warning, and the split card, fingerprint, Delta Court inspector, broadcast export and export warnings say "shooting above league expectation" (or "above expectation" when unknown). API field names (`luckOffDelta`, `luck*`) are unchanged.
 - The calibration limit noted under Trade-offs is addressed by ADR-0019 Amendment B (`pnpm calibrate`).
 
+
+## Amendment B (2026-12-21): an adapter for the NBA live feed
+
+The only adapter read a documented layout that no publisher ships. `nba-live` (`packages/ingest/src/adapters/nba-live.ts`) reads `cdnnba_*.csv` plus `shotdetail_*.csv` in the layout of github.com/shufinskiy/nba_data. It reads local files only; no data is committed (tests fabricate their feed).
+
+- **Inferred lineups.** The feed has no period-start lineups: a player started unless their first sign in the period is being substituted in; one with no sign carries over. Technical fouls and free throws are not signs.
+- **Attribution.** A team turnover is given to a player on the floor (totals are per lineup, and only shots become events). The feed's `heave` rows, which name no player, are not field-goal attempts.
+- **Rejection.** A game the stint builder rejects is skipped with a warning and still counts for rest days; more than 5% rejected fails the ingest. Each built game is compared with the feed's final score and mismatches warn.
+- **Measured** on 2025-26 (2026-12-21): 1283 of 1290 games, 87690 stints, 228134 shots, no score mismatches; about 75 s wall clock and 1.6 GB peak memory on a developer workstation.
+- **Limits.** No positions or jersey numbers. An inferred lineup can be wrong when a player plays a whole stretch without a row, and the score check cannot detect it.

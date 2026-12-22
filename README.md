@@ -10,7 +10,7 @@ Monorepo built with **pnpm**, strict **TypeScript**, **DuckDB + Parquet**, **Fas
 | --- | --- |
 | `@fulcrum/core` | Universal sport-agnostic `Stint` / `SportEvent` Zod schemas, `SportPlugin` interface + `NBAPlugin`, URL-serializable `QueryAST` (v1), safe custom metric expression parser (no `eval()`), chart data transforms, and dual NL → AST semantic compiler. |
 | `@fulcrum/engine` | DuckDB + Parquet OLAP engine (`@duckdb/node-api`), deterministic synthetic NBA dataset generator (with causal teammate chemistry effects), safe AST → SQL compiler (`list_has_all`, `list_has_any`), and independent brute-force TypeScript reference oracle. |
-| `@fulcrum/ingest` | Real-data ingestion: `DatasetAdapter` interface, lineup/stint builder, reference NBA play-by-play CSV adapter, shot-quality prior and the `pnpm ingest` CLI (ADR-0024). |
+| `@fulcrum/ingest` | Real-data ingestion: `DatasetAdapter` interface, lineup/stint builder, NBA play-by-play CSV adapters (`nba-csv`, `nba-live`), shot-quality prior and the `pnpm ingest` CLI (ADR-0024). |
 | `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query`, `/api/chemistry`, `/api/ribbons` (`GET` & `POST`), `/api/export`, and an OpenAPI 3.1 document at `/api/openapi.json`, plus optional static SPA hosting for single-container self-hosting. |
 | `@fulcrum/web` | Responsive Desktop **Workbench Mode** & Mobile **Card Mode** UI featuring the NL → Filter Chip bar, expandable Power-User AST Workbench, **WOWY Delta Court**, **Luck-Adjusted Split Card**, **Outlier Fingerprint Strip** (16-metric percentile strip), **Interactive Chemistry Graph** (force-directed click-to-toggle network), **Stint Ribbons** (game/season timeline + lineup continuity bands), and 1-click SVG / 2× PNG Broadcast Card export. |
 | `@fulcrum/eval` | Automated self-evaluation suite producing quantitative measurables (`eval-report.json`) for OLAP latency, oracle accuracy, NL compiler accuracy, API health, Chemistry/Ribbons parity, and **ADR governance**. |
@@ -147,6 +147,22 @@ A directory of five CSV files with header rows (a complete fabricated example is
 `seq` orders rows within a game. `clock` is time remaining (`M:SS` or `M:SS.f`; periods past 4 are 5-minute overtimes). `event_type` is `shot` (`made` 0/1, `points` 2/3, `x` -25..25 and `y` 0..47 in half-court feet with the hoop at `0,4.75`), `free_throw` (`made`), `turnover`, `rebound` (`player_id` may be empty), or `substitution` (`player_id` leaves, `player_in_id` enters).
 
 `points` is authoritative: a shot whose coordinates sit on the other side of the three-point line is moved to the matching zone, and ingest reports how many. `home_team_id` becomes the `home` filter, and `season` can be filtered ("2025-26 season") ([ADR-0029](docs/adr/0029-real-data-shot-value-home-and-season.md)).
+
+### The `nba-live` layout
+
+NBA live play-by-play as published by [shufinskiy/nba_data](https://github.com/shufinskiy/nba_data): `cdnnba_<year>.csv` (the plays) with `shotdetail_<year>.csv` (dates, home team, full names), plus the `_po_` pair for playoffs, where `2025` means 2025-26. Put them in one directory, or one folder below it (as the archives unpack). The repository's code is Apache-2.0; the data is the NBA's, so check you may use it. Keep it outside this repository.
+
+```bash
+mkdir -p ~/nba-source && cd ~/nba-source
+for n in cdnnba_2025 cdnnba_po_2025 shotdetail_2025 shotdetail_po_2025; do
+  curl -sSfL https://github.com/shufinskiy/nba_data/raw/main/datasets/$n.tar.xz | tar -xJ
+done
+cd - && pnpm ingest nba-live ~/nba-source --out ~/nba-dataset
+pnpm calibrate ~/nba-dataset
+DATA_DIR=~/nba-dataset pnpm dev
+```
+
+One season takes about 75 s and 1.6 GB of memory to ingest. Limits: period-start lineups are inferred, positions and jersey numbers are blank, and games that cannot be reconstructed are skipped with a warning (7 of 1290 in 2025-26); ingest fails if more than 5% are.
 
 Other layouts need their own `DatasetAdapter` (`packages/ingest/src/types.ts`).
 
