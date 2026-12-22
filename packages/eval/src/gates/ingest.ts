@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DuckDBInstance } from '@duckdb/node-api';
+import { createServer, createSpecValidator } from '@fulcrum/api';
 import { NBAPlugin, QueryASTSchema, type FilterNode } from '@fulcrum/core';
 import {
   DATASET_FILES,
@@ -42,6 +43,9 @@ export async function runIngestGate() {
       { type: 'context', flag: 'playoffs', value: false },
       { type: 'range', field: 'period', min: 5 },
       { type: 'range', field: 'score_diff', min: 0 },
+      { type: 'context', flag: 'home', value: true },
+      { type: 'context', flag: 'home', value: false },
+      { type: 'season', seasons: ['2025-26'] },
     ];
     const subjects: Array<[string, string, string[], string[]]> = [
       ['ada_arlo', 'gul', [], []],
@@ -72,7 +76,36 @@ export async function runIngestGate() {
     }
     note('raw-total oracle parity', matched === cases);
     note('oracle cases are not vacuous', nonEmpty >= cases / 2);
+    const threeZones = new Set(NBAPlugin.zones.filter((z) => z.isThree).map((z) => z.id));
+    note('shot zones agree with recorded points', dataset.events.every((e) => threeZones.has(e.shot_zone) === (e.event_type === 'shot_3')));
+    note('shots carry their stint flags', dataset.events.some((e) => e.context_flags.includes('home')));
     note('unmutated copy validates', (await validateExternalDataset(dataDir, NBAPlugin)).ok);
+
+    // Honest provenance on a real roster (ADR-0010 amendment): labelled, no foreign presets, no "synthetic" claim.
+    const server = await createServer({ dataDir, autoSeed: false, logLevel: 'silent' });
+    try {
+      const spec = (await server.app.inject({ method: 'GET', url: '/api/openapi.json' })).json();
+      const validator = createSpecValidator(spec);
+      const meta = (await server.app.inject({ method: 'GET', url: '/api/meta' })).json();
+      note('meta says ingested', meta.dataSource === 'ingested' && validator.validateComponent('MetaResponse', meta).ok);
+      note(
+        'ingested data is uncalibrated and its luck is league-average (ADR-0019 B / 0024 A)',
+        server.runner.inferenceBasis.calibration === 'uncalibrated' && server.runner.inferenceBasis.shotModel.basis === 'league_average',
+      );
+      const health = (await server.app.inject({ method: 'GET', url: '/api/health' })).json();
+      note('health validates for ingested', validator.validateComponent('HealthResponse', health).ok);
+      const roster = new Set(server.runner.players.map((p) => p.id));
+      note(
+        'no preset names a player off the roster',
+        (meta.presets as Array<{ ast: { subjectPlayerId: string } }>).every((p) => roster.has(p.ast.subjectPlayerId)),
+      );
+      const result = (
+        await server.app.inject({ method: 'POST', url: '/api/query', payload: { version: 1, subjectPlayerId: 'ada_arlo' } })
+      ).json();
+      note('fingerprint caveat claims no synthetic league', !/synthetic/i.test(result.fingerprint?.caveat ?? 'synthetic'));
+    } finally {
+      await server.app.close();
+    }
 
     const mutations: Array<[string, string, string]> = [
       ['stints', 'UPDATE t SET offense_ids = offense_ids[1:4]', 'lineup_size'],

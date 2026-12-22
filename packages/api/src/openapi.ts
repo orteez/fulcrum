@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { ZodTypeAny } from 'zod';
-import { DELTA_METRIC_IDS, PlayerMetaSchema, QueryASTSchema, TeamMetaSchema } from '@fulcrum/core';
+import { DATA_SOURCES, DELTA_METRIC_IDS, PlayerMetaSchema, QueryASTSchema, TeamMetaSchema } from '@fulcrum/core';
 import { EXPORT_FORMATS, EXPORT_KINDS, NlRequestSchema } from './request-schemas.js';
 
 /**
@@ -56,6 +56,7 @@ function fromZod(name: string, schema: ZodTypeAny, defs: Record<string, Json>): 
 }
 
 const scopeEnum: Json = { type: 'string', enum: ['subject', 'team'] };
+const dataSourceEnum: Json = { type: 'string', enum: [...DATA_SOURCES] };
 const reliabilityEnum: Json = { type: 'string', enum: ['high', 'moderate', 'noisy'] };
 const seMethodEnum: Json = { type: 'string', enum: ['game_cluster', 'stint_ratio', 'binomial', 'constant_sigma'] };
 
@@ -94,7 +95,7 @@ function resultSchemas(): Record<string, Json> {
     DeltaInference: obj(
       {
         metric: metricIds, delta: num, se: num, ciLow: num, ciHigh: num, z: num, p: num, pAdj: num,
-        distinguishable: bool, seMethod: seMethodEnum, scope: scopeEnum, noData: bool, df: nullable(num),
+        distinguishable: bool, seMethod: seMethodEnum, scope: scopeEnum, noData: bool, uncalibrated: bool, df: nullable(num),
       },
       undefined,
       { description: 'A-B delta with SE, 95% interval and BH flag (ADR-0019). When `noData` the numbers are placeholders.' },
@@ -102,10 +103,19 @@ function resultSchemas(): Record<string, Json> {
     InferenceSummary: obj(
       {
         looks: int, familySize: int, method: { const: 'benjamini-hochberg' }, fdrQ: num, discoveries: int,
-        uncorrectedDiscoveries: int, uncorrectedFlagsLikely: bool, excludedNoData: arr(metricIds), tooFewGames: bool,
+        uncorrectedDiscoveries: int, uncorrectedFlagsLikely: bool, excludedNoData: arr(metricIds), excludedUncalibrated: arr(metricIds), tooFewGames: bool,
         gamesInCohort: obj({ a: nullable(num), b: nullable(num) }), emptyCohorts: obj({ a: bool, b: bool }), note: str,
       },
-      ['looks', 'familySize', 'method', 'fdrQ', 'discoveries', 'excludedNoData', 'tooFewGames', 'emptyCohorts', 'note'],
+      ['looks', 'familySize', 'method', 'fdrQ', 'discoveries', 'excludedNoData', 'excludedUncalibrated', 'tooFewGames', 'emptyCohorts', 'note'],
+    ),
+    InferenceBasis: obj(
+      {
+        calibration: { type: 'string', enum: ['built_in', 'measured', 'uncalibrated'] },
+        calibrationNote: str,
+        shotModel: obj({ name: nullable(str), basis: { type: 'string', enum: ['shooter_adjusted', 'league_average', 'unknown'] } }),
+      },
+      undefined,
+      { description: 'What the constant-sigma intervals and expected points rest on (ADR-0019 Amendment B, ADR-0024 Amendment A).' },
     ),
     QueryResult: obj(
       {
@@ -117,6 +127,7 @@ function resultSchemas(): Record<string, Json> {
         deltas: obj({ netRtg: num, xNetRtg: num, offRtg: num, xOffRtg: num, defRtg: num, xDefRtg: num, pace: num, tsPct: num, efgPct: num, threeFreq: num, rimFreq: num, customMetrics: { type: 'object', additionalProperties: num } }),
         deltaHalos: obj(Object.fromEntries(DELTA_METRIC_IDS.map((m) => [m, ref('DeltaInference')]))),
         inference: ref('InferenceSummary'),
+        inferenceBasis: ref('InferenceBasis'),
         reliability: reliabilityEnum,
         metricScopes: obj(Object.fromEntries(DELTA_METRIC_IDS.map((m) => [m, scopeEnum]))),
         balance: looseObject('Context-balance diagnostics (covariates, flagged, imbalanced).'),
@@ -134,7 +145,7 @@ function resultSchemas(): Record<string, Json> {
         sqlPreview: obj({ cohortAWhere: str, cohortBWhere: str }),
         footnote: str,
       },
-      ['ast', 'subject', 'team', 'cohortA', 'cohortB', 'deltas', 'deltaHalos', 'inference', 'reliability', 'metricScopes', 'balance', 'rawTotals', 'warnings', 'deltaCourt', 'lowSampleWarning', 'dateRange', 'gamesCount', 'queryTimeMs', 'footnote'],
+      ['ast', 'subject', 'team', 'cohortA', 'cohortB', 'deltas', 'deltaHalos', 'inference', 'inferenceBasis', 'reliability', 'metricScopes', 'balance', 'rawTotals', 'warnings', 'deltaCourt', 'lowSampleWarning', 'dateRange', 'gamesCount', 'queryTimeMs', 'footnote'],
     ),
     ChemistryGraphData: obj(
       {
@@ -156,13 +167,13 @@ function resultSchemas(): Record<string, Json> {
               source: str, target: str, sharedPossessions: num, sharedDefPossessions: num,
               offRtg: nullable(num), defRtg: nullable(num), netRtg: nullable(num), netRtgDelta: nullable(num),
               netRtgDeltaSE: nullable(num), lowSample: bool, isSubjectEdge: bool, netRtgDeltaP: nullable(num),
-              distinguishable: bool, exploratory: bool, seMethod: { const: 'constant_sigma' },
+              distinguishable: bool, exploratory: bool, uncalibrated: bool, seMethod: { const: 'constant_sigma' },
             },
             ['source', 'target', 'sharedPossessions', 'sharedDefPossessions', 'offRtg', 'defRtg', 'netRtg', 'netRtgDelta', 'netRtgDeltaSE', 'lowSample', 'isSubjectEdge'],
           ),
         ),
         inference: obj({ method: { const: 'benjamini-hochberg' }, fdrQ: num, familySize: int, discoveries: int, exploratory: { const: true }, note: str }),
-        minEdgePossessions: num, queryTimeMs: num, footnote: str,
+        minEdgePossessions: num, queryTimeMs: num, footnote: str, inferenceBasis: ref('InferenceBasis'),
       },
       ['team', 'subjectPlayerId', 'teamBaselineNetRtg', 'teamBaselineOffRtg', 'teamBaselineDefRtg', 'nodes', 'edges', 'minEdgePossessions', 'queryTimeMs', 'footnote'],
     ),
@@ -189,6 +200,7 @@ function resultSchemas(): Record<string, Json> {
       { gameId: str, gameDate: str, opponentAbbr: str, isPlayoffs: bool, possessions: num, pace: num, netRtg: num, cohortAPoss: num, cohortANetRtg: nullable(num) },
     ),
     MetaResponse: obj({
+      dataSource: dataSourceEnum,
       sport: obj({ id: str, name: str, shortName: str, teamSize: num, periodLabel: str, surface: looseObject('Court geometry.'), zones: arr(looseObject('Shot zone.')), contextFlags: arr(looseObject('Context flag.')), metrics: arr(looseObject('Metric definition.')) }),
       teams: arr(ref('TeamMeta')),
       players: arr(ref('PlayerMeta')),
@@ -198,7 +210,7 @@ function resultSchemas(): Record<string, Json> {
     HealthResponse: obj(
       {
         status: { type: 'string', enum: ['ok', 'degraded'] },
-        dataset: obj({ source: { type: 'string', enum: ['synthetic', 'external'] } }, ['source']),
+        dataset: obj({ source: dataSourceEnum }, ['source']),
         engine: str, duckdb: str, uptimeSec: num, llmCompilerEnabled: bool,
         cache: looseObject('Result cache counters (HEALTH_DETAIL=1 and ?detail=1).'),
         queries: looseObject('Governor counters (HEALTH_DETAIL=1 and ?detail=1).'),
@@ -319,7 +331,7 @@ export function buildOpenApiDocument(options: OpenApiOptions = {}): Json {
   const exportResponses: Json = {
     '200': {
       description:
-        'One rectangular table. CSV: header + rows (CRLF, RFC 4180); empty cell = no data. JSON: `{kind, ast, warnings, footnote, extra, columns, rows[]}`. Parquet: the same typed columns. A `warnings` column repeats result-level warnings on every row (joined with " | ").',
+        'One rectangular table. CSV: header + rows (CRLF, RFC 4180); empty cell = no data. JSON: `{kind, ast, dataSource, warnings, footnote, extra, columns, rows[]}`. Parquet: the same typed columns. A `warnings` column repeats result-level warnings on every row (joined with " | "), and a `dataSource` column names the provenance.',
       headers: { 'x-request-id': requestIdHeader, 'content-disposition': { schema: str }, 'x-export-rows': { schema: int } },
       content: { 'text/csv': { schema: str }, 'application/json': { schema: ref('ExportJson') }, 'application/vnd.apache.parquet': { schema: { type: 'string', format: 'binary' } } },
     },
@@ -339,7 +351,7 @@ export function buildOpenApiDocument(options: OpenApiOptions = {}): Json {
   };
   schemas['ExportJson'] = obj(
     {
-      kind: { type: 'string', enum: [...EXPORT_KINDS] }, ast: ref('QueryAST'), warnings: arr(str), footnote: str,
+      kind: { type: 'string', enum: [...EXPORT_KINDS] }, ast: ref('QueryAST'), dataSource: dataSourceEnum, warnings: arr(str), footnote: str,
       extra: { type: 'object' }, columns: arr(obj({ name: str, type: { type: 'string', enum: ['text', 'double', 'bigint', 'boolean'] } })),
       rows: arr({ type: 'object' }),
     },

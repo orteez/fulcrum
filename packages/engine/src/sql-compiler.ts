@@ -1,4 +1,4 @@
-import type { FilterNode, QueryAST } from '@fulcrum/core';
+import { SEASON_PATTERN, type FilterNode, type QueryAST } from '@fulcrum/core';
 
 const SAFE_ID_RE = /^[a-z0-9_-]+$/i;
 const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -17,8 +17,25 @@ function assertSafeDate(dateStr: string): string {
   return dateStr;
 }
 
+function assertSafeSeason(season: string): string {
+  if (!SEASON_PATTERN.test(season)) {
+    throw new Error(`Invalid season "${season}" rejected by SQL compiler`);
+  }
+  return season;
+}
+
 function sqlIdList(ids: readonly string[]): string {
   return `[${ids.map((id) => `'${assertSafeId(id)}'`).join(', ')}]`;
+}
+
+/**
+ * ` AND game_id IN (...)` for a restricted tenure (ADR-0028); empty for `null` (the team's whole schedule).
+ * Game ids come from the dataset, not the client, and need not match the entity-id pattern: quote-escape.
+ */
+export function tenureSql(gameIds: readonly string[] | null, column = 'game_id'): string {
+  if (gameIds === null) return '';
+  if (gameIds.length === 0) return ' AND FALSE';
+  return ` AND ${column} IN (${gameIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ')})`;
 }
 
 export type QueryPerspective = 'offense' | 'defense' | 'event';
@@ -84,6 +101,8 @@ export function compileFilterNodeToSql(
       if (node.end) clauses.push(`${dateCol} <= '${assertSafeDate(node.end)}'`);
       return clauses.length > 0 ? `(${clauses.join(' AND ')})` : 'TRUE';
     }
+    case 'season':
+      return `${colRef('season')} IN (${node.seasons.map((s) => `'${assertSafeSeason(s)}'`).join(', ')})`;
   }
 }
 
@@ -107,13 +126,17 @@ export interface CompiledWowySql {
  * - with + without: A = subject + all(with) + none(without); B = subject + NOT(all(with) AND none(without))
  * - with only:      A = subject + all(with);                 B = subject + NOT all(with)
  * - without only:   A = subject + none(without);             B = subject + any(without)
- * - neither:        A = subject ON;                          B = subject OFF (same team)
+ * - neither:        A = subject ON;                          B = subject OFF
+ *
+ * Every cohort, side and shot event is restricted to the analysed team and, when `gameIds` is not `null`,
+ * to the subject's tenure games with it (ADR-0028).
  */
 export function compileQueryAstToSql(
   ast: QueryAST,
   subjectTeamId: string,
   shortNameLookup: (id: string) => string,
   tableAlias?: string,
+  gameIds: readonly string[] | null = null,
 ): CompiledWowySql {
   const alias = tableAlias ? assertSafeId(tableAlias) : undefined;
   const colRef = (name: string) => (alias ? `${alias}.${name}` : name);
@@ -124,33 +147,31 @@ export function compileQueryAstToSql(
   const withoutIds = ast.wowy.withoutIds.filter((id) => id !== subject).map(assertSafeId);
 
   const buildCohortPredicates = (col: string, teamCol: string, isEvent: boolean) => {
+    const scope = `${teamCol} = '${teamId}'${tenureSql(gameIds, colRef('game_id'))}`;
     const subjOn = `list_has(${col}, '${subject}')`;
-    const subjOff = `(${teamCol} = '${teamId}' AND NOT list_has(${col}, '${subject}'))`;
     const actorCol = colRef('actor_id');
     const actorGuard = isEvent ? `${actorCol} = '${subject}' AND ` : '';
+    const scoped = (a: string, b: string) => ({ a: `${scope} AND ${a}`, b: `${scope} AND ${b}` });
 
     if (withIds.length > 0 && withoutIds.length > 0) {
       const a = `${actorGuard}${subjOn} AND list_has_all(${col}, ${sqlIdList(withIds)}) AND NOT list_has_any(${col}, ${sqlIdList(withoutIds)})`;
       const b = isEvent
         ? `${actorCol} = '${subject}' AND ${subjOn} AND NOT (list_has_all(${col}, ${sqlIdList(withIds)}) AND NOT list_has_any(${col}, ${sqlIdList(withoutIds)}))`
         : `${subjOn} AND NOT (list_has_all(${col}, ${sqlIdList(withIds)}) AND NOT list_has_any(${col}, ${sqlIdList(withoutIds)}))`;
-      return { a, b };
+      return scoped(a, b);
     }
     if (withIds.length > 0) {
       const a = `${actorGuard}${subjOn} AND list_has_all(${col}, ${sqlIdList(withIds)})`;
       const b = `${actorGuard}${subjOn} AND NOT list_has_all(${col}, ${sqlIdList(withIds)})`;
-      return { a, b };
+      return scoped(a, b);
     }
     if (withoutIds.length > 0) {
       const a = `${actorGuard}${subjOn} AND NOT list_has_any(${col}, ${sqlIdList(withoutIds)})`;
       const b = `${actorGuard}${subjOn} AND list_has_any(${col}, ${sqlIdList(withoutIds)})`;
-      return { a, b };
+      return scoped(a, b);
     }
     // Subject ON vs OFF split (compare team shots apples-to-apples for events)
-    return {
-      a: isEvent ? `${teamCol} = '${teamId}' AND ${subjOn}` : subjOn,
-      b: isEvent ? `${teamCol} = '${teamId}' AND NOT list_has(${col}, '${subject}')` : subjOff,
-    };
+    return scoped(subjOn, `NOT ${subjOn}`);
   };
 
   const offPreds = buildCohortPredicates(colRef('offense_ids'), colRef('offense_team_id'), false);

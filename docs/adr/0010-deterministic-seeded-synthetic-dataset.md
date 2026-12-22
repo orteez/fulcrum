@@ -1,8 +1,10 @@
 # ADR-0010: Deterministic Seeded Synthetic Dataset
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0017, ADR-0019, ADR-0024)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+
+> **Amendments:** writes are atomic and manifest-gated, and auto-seed only fills an empty or interrupted directory (ADR-0017); expected values are cross-fitted and the generator version is 1.2.0 (ADR-0019); real feeds now have an ingest path (ADR-0024).
 
 ## Context
 
@@ -44,3 +46,9 @@ A mutation review showed that changing `XPTS_FOLDS` from 12 to 3 in `packages/en
 - `GOLDEN_DATASET_DIGEST` (for `generateNbaDataset({ games: 168, seed: 20260421 })`) is asserted by `packages/engine/src/__tests__/dataset-golden.test.ts` and by the `pnpm eval` "Dataset Content Golden" gate, which also verifies that the evaluated data directory's `MANIFEST.json` was written by this build's `GENERATOR_VERSION`. `pnpm eval` seeds its own temp directory unless `DATA_DIR` is set, so a stale local `./data` cannot change an eval result.
 - **Regenerating the golden on purpose** (new generator feature, RNG call order, `XPTS_FOLDS`, roster edit): (1) bump `GENERATOR_VERSION` in `packages/engine/src/dataset.ts`; (2) run `pnpm vitest run packages/engine/src/__tests__/dataset-golden.test.ts`, whose failure message prints the new digest; (3) update `GOLDEN_DATASET_DIGEST` and `GOLDEN_DATASET_GENERATOR_VERSION` together in `content-digest.ts`; (4) update the dataset-size numbers above if they moved; (5) say why in the commit. The test also fails if the version was bumped without the golden (or the reverse).
 - Mutation check: `XPTS_FOLDS = 3` changes the digest (`bcfc59f5...` vs `2d6519ca...`) and fails both the test and the eval gate.
+
+## Amendment (2026-12-21): provenance is visible, not just documented
+
+The "must not present them as actual NBA statistics" trade-off had no mechanism: the app showed real player and team names with no label. Now `/api/meta` returns `dataSource` (`synthetic` | `external` | `ingested`, from the boot-time dataset check), the web header and the SVG/PNG broadcast card print it as text (`apps/web/src/lib/data-source.ts`), and every CSV/JSON/Parquet export carries it (ADR-0027). The fingerprint caveat names the same source instead of always saying "synthetic league", says "not ranked" when no other player qualifies (items carry `unranked`) and warns below 5 peers. Example presets are served only when every player they name is on the loaded roster; with none, the web runs no query and asks the user to choose a player.
+
+Verified by `packages/eval/src/data-source.test.ts` (all three sources through the real API), `apps/web/src/components/data-source.test.tsx` and the `pnpm eval` "Real-data Ingestion Audit" gate.

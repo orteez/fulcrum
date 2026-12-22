@@ -89,6 +89,13 @@ describe('thresholds', () => {
   it('ignores multipliers without thresholds', () => {
     expect(checkThresholds(report([run({ multiplier: 100, status: 'crashed' })]), thresholds)).toEqual([]);
   });
+  it('bounds the league run by its own entry, not by the multiplier it is sized like', () => {
+    const t = parseThresholds({ version: 1, multipliers: { '8': { loadMs: 1 } }, league: { loadMs: 900 } });
+    expect(checkThresholds(report([run({ multiplier: 8, scenario: 'league' })]), t)).toEqual([]);
+    const v = checkThresholds(report([run({ multiplier: 8, scenario: 'league', loadMs: 1000 })]), t);
+    expect(v.map((x) => x.message)).toEqual(['league loadMs: 1000 exceeds limit 900.0']);
+    expect(() => parseThresholds({ version: 1, multipliers: {}, league: { bogus: 1 } })).toThrow(/unknown metric/);
+  });
   it('rejects malformed threshold files', () => {
     expect(() => parseThresholds(null)).toThrow();
     expect(() => parseThresholds({ version: 2, multipliers: {} })).toThrow();

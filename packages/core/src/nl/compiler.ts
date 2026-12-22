@@ -193,6 +193,12 @@ const MONTH_MAP: Record<string, string> = {
   december: '12',
 };
 
+/** True for the season spelling natural language understands: "2025-26" (consecutive years). */
+export function isNlSeason(season: string): boolean {
+  const m = /^(\d{4})-(\d{2})$/.exec(season);
+  return m !== null && (Number(m[1]) + 1) % 100 === Number(m[2]);
+}
+
 /** Harmless filler words that never count as "unrecognized". */
 const GLUE_WORDS = new Set([
   'and', 'the', 'a', 'an', 'in', 'on', 'of', 'for', 'at', 'to', 'when', 'while', 'is', 'are', 'was',
@@ -540,6 +546,27 @@ export function compileNaturalLanguageToAst(
       matchedTokens.push(`date_start:${start}`);
     }
   }
+
+  // Seasons ("2025-26 season", "2024-25 and 2025-26", "excluding 2024-25"). Other numbers are left alone.
+  const included: string[] = [];
+  const excluded: string[] = [];
+  const seasonRe =
+    /(?<![a-z0-9-])(?:(excluding|exclude|except|not|without|w\/o)\s+(?:the\s+)?)?(?:seasons?\s+)?(\d{4}-\d{2})(?![a-z0-9-])(?:\s+seasons?(?![a-z0-9]))?/g;
+  let previousExcluded = false;
+  let previousEnd = -1;
+  for (const m of norm.matchAll(seasonRe)) {
+    const season = m[2] ?? '';
+    if (!isNlSeason(season)) continue;
+    // "excluding 2023-24 and 2024-25": the negation carries across a bare conjunction.
+    const joined = previousEnd >= 0 && /^\s*(?:and|&|,|or)?\s*$/.test(norm.slice(previousEnd, m.index));
+    previousExcluded = m[1] !== undefined || (joined && previousExcluded);
+    previousEnd = m.index + m[0].length;
+    mark(m.index, previousEnd, 'filter');
+    (previousExcluded ? excluded : included).push(season);
+    matchedTokens.push(`${previousExcluded ? 'not_season' : 'season'}:${season}`);
+  }
+  if (included.length > 0) filters.push({ type: 'season', seasons: included });
+  if (excluded.length > 0) filters.push({ type: 'not', child: { type: 'season', seasons: excluded } });
 
   const { words, unmatched } = buildWords();
 

@@ -1,8 +1,10 @@
 # ADR-0003: Dual NL → Typed AST Semantic Compiler
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0005, ADR-0020)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+
+> **Amendment (2026-12-21):** the `>= 95%` NL gate was replaced by an exact one (ADR-0005), and the compiler no longer guesses a subject or an ambiguous alias (ADR-0020). Period phrasings come from the sport plugin (ADR-0025) and season labels were added (ADR-0029).
 
 ## Context
 
@@ -30,5 +32,5 @@ Custom user metric expressions use a safe recursive-descent arithmetic parser ov
 
 ## Measurables & Verification
 
-- `pnpm eval` gate "NL → AST Compiler & Codec": `>= 95%` exact AST match on 26 golden cases, `100%` Zod schema validity, `100%` lossless URL codec round-trip, and (ADR-0020) all `NL_TRANSPARENCY_CASES`.
+- `pnpm eval` gate "NL → AST Compiler & Codec": every golden case an exact AST match (31 NBA cases today; the only exception list is `NL_EXPECTED_FAILURES`, empty by default), `100%` Zod schema validity, `100%` lossless URL codec round-trip, and (ADR-0020) all `NL_TRANSPARENCY_CASES`.
 - Custom metric unit tests in `core.test.ts` verify malicious identifiers (`process.exit(1)`) are rejected.

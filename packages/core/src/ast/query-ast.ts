@@ -89,10 +89,19 @@ export const DateRangeFilterNodeSchema = z.object({
   end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
+/** Season labels as the dataset spells them ("2025-26"). Quote-free, so safe to inline after validation. */
+export const SEASON_PATTERN = /^[A-Za-z0-9_./ -]{1,16}$/;
+
+export const SeasonFilterNodeSchema = z.object({
+  type: z.literal('season'),
+  seasons: z.array(z.string().regex(SEASON_PATTERN)).min(1).max(AST_LIMITS.maxIdsPerList),
+});
+
 export type LineupFilterNode = z.infer<typeof LineupFilterNodeSchema>;
 export type ContextFilterNode = z.infer<typeof ContextFilterNodeSchema>;
 export type RangeFilterNode = z.infer<typeof RangeFilterNodeSchema>;
 export type DateRangeFilterNode = z.infer<typeof DateRangeFilterNodeSchema>;
+export type SeasonFilterNode = z.infer<typeof SeasonFilterNodeSchema>;
 
 export interface GroupFilterNode {
   type: 'group';
@@ -111,7 +120,8 @@ export type FilterNode =
   | LineupFilterNode
   | ContextFilterNode
   | RangeFilterNode
-  | DateRangeFilterNode;
+  | DateRangeFilterNode
+  | SeasonFilterNode;
 
 /** Structural schema without limit checks; recursion happens only through this reference. */
 const StructuralFilterNodeSchema: z.ZodType<FilterNode> = z.discriminatedUnion('type', [
@@ -128,6 +138,7 @@ const StructuralFilterNodeSchema: z.ZodType<FilterNode> = z.discriminatedUnion('
   ContextFilterNodeSchema,
   RangeFilterNodeSchema,
   DateRangeFilterNodeSchema,
+  SeasonFilterNodeSchema,
 ]);
 
 export interface FilterTreeStats {
@@ -281,6 +292,8 @@ function normalizeFilter(node: FilterNode): FilterNode {
       return { ...node, child: normalizeFilter(node.child) };
     case 'lineup':
       return { ...node, playerIds: sortedUnique(node.playerIds) };
+    case 'season':
+      return { ...node, seasons: sortedUnique(node.seasons) };
     default:
       return node;
   }

@@ -23,7 +23,7 @@ function textContents(doc: Document): string[] {
 
 describe('buildBroadcastCardSvg', () => {
   it('produces well-formed XML with a 1600x900 canvas', () => {
-    const svg = buildBroadcastCardSvg(makeQueryResult());
+    const svg = buildBroadcastCardSvg(makeQueryResult(), 'synthetic');
     expect(svg.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true);
     const doc = parseStrict(svg);
     const root = doc.documentElement;
@@ -36,7 +36,7 @@ describe('buildBroadcastCardSvg', () => {
 
   it('renders the header, all seven metric rows, zones and footnote from the result', () => {
     const result = makeQueryResult();
-    const doc = parseStrict(buildBroadcastCardSvg(result));
+    const doc = parseStrict(buildBroadcastCardSvg(result, 'synthetic'));
     const texts = textContents(doc);
     expect(texts).toContain(`${result.subject.name} (${result.team.abbr}) — ${result.cohortA.label}`);
     for (const label of ['NetRtg', 'OffRtg', 'DefRtg', 'TS%', 'eFG%', 'Pace', 'Rim%']) {
@@ -52,7 +52,7 @@ describe('buildBroadcastCardSvg', () => {
 
   it('formats signed deltas with the correct sign', () => {
     const result = makeQueryResult();
-    const texts = textContents(parseStrict(buildBroadcastCardSvg(result)));
+    const texts = textContents(parseStrict(buildBroadcastCardSvg(result, 'synthetic')));
     const num = `${result.deltas.netRtg >= 0 ? '+' : ''}${result.deltas.netRtg.toFixed(1)}`;
     // Delta cells carry a direction glyph before the signed number, so the sign is never colour-only.
     expect(texts.some((t) => t.endsWith(num) && t.length > num.length)).toBe(true);
@@ -60,7 +60,7 @@ describe('buildBroadcastCardSvg', () => {
 
   describe('trust and legibility content', () => {
     const result = makeQueryResult();
-    const svg = buildBroadcastCardSvg(result);
+    const svg = buildBroadcastCardSvg(result, 'synthetic');
     const doc = parseStrict(svg);
     const texts = textContents(doc);
 
@@ -110,7 +110,7 @@ describe('buildBroadcastCardSvg', () => {
     const result = makeQueryResult({ name: HOSTILE, label: HOSTILE, footnote: HOSTILE });
     result.team = { ...result.team, abbr: '<&>' };
     result.cohortB = { ...result.cohortB, label: HOSTILE };
-    const svg = buildBroadcastCardSvg(result);
+    const svg = buildBroadcastCardSvg(result, 'synthetic');
 
     expect(svg).not.toContain('<script>');
     expect(svg).not.toContain('<b>');
@@ -128,7 +128,7 @@ describe('buildBroadcastCardSvg', () => {
   it('escapes null date ranges safely', () => {
     const result = makeQueryResult();
     result.dateRange = { start: null, end: null };
-    const doc = parseStrict(buildBroadcastCardSvg(result));
+    const doc = parseStrict(buildBroadcastCardSvg(result, 'synthetic'));
     expect(textContents(doc).some((t) => t.startsWith(' – '))).toBe(true);
   });
 
@@ -144,18 +144,18 @@ describe('buildBroadcastCardSvg', () => {
       const result = makeQueryResult({ onOff: true });
       expect(result.ast.wowy.withIds).toHaveLength(0);
       expect(result.ast.wowy.withoutIds).toHaveLength(0);
-      expect(rimRowLuckLabel(buildBroadcastCardSvg(result))).toBe('team');
+      expect(rimRowLuckLabel(buildBroadcastCardSvg(result, 'synthetic'))).toBe('team');
     });
 
     it('says `subject` when with/without teammates are specified', () => {
       const result = makeQueryResult();
-      expect(rimRowLuckLabel(buildBroadcastCardSvg(result))).toBe('subject');
+      expect(rimRowLuckLabel(buildBroadcastCardSvg(result, 'synthetic'))).toBe('subject');
     });
 
     it('says `subject` when only one side is populated', () => {
       const result = makeQueryResult({ onOff: true });
       result.ast = { ...result.ast, wowy: { withIds: [], withoutIds: ['aaron_gordon'] } };
-      expect(rimRowLuckLabel(buildBroadcastCardSvg(result))).toBe('subject');
+      expect(rimRowLuckLabel(buildBroadcastCardSvg(result, 'synthetic'))).toBe('subject');
     });
   });
 
@@ -169,7 +169,7 @@ describe('buildBroadcastCardSvg', () => {
         offRtg: { ...result.deltaHalos.offRtg, distinguishable: true },
         pace: { ...result.deltaHalos.pace, distinguishable: false },
       };
-      const svg = buildBroadcastCardSvg(result);
+      const svg = buildBroadcastCardSvg(result, 'synthetic');
       const doc = parseStrict(svg);
       const texts = textContents(doc);
       expect(svg).not.toContain('fill-opacity');
@@ -185,11 +185,11 @@ describe('buildBroadcastCardSvg', () => {
       const result = makeQueryResult();
       result.deltas = { ...result.deltas, offRtg: 9 };
       result.deltaHalos = { ...result.deltaHalos, offRtg: { ...result.deltaHalos.offRtg, distinguishable: true } };
-      const doc = parseStrict(buildBroadcastCardSvg(result));
+      const doc = parseStrict(buildBroadcastCardSvg(result, 'synthetic'));
       const delta = Array.from(doc.getElementsByTagName('text')).find((t) => (t.textContent ?? '').startsWith('▲ +9.0'))!;
       expect(delta.getAttribute('fill')).toBe('#6de0d4'); // divPosText
       result.deltaHalos = { ...result.deltaHalos, offRtg: { ...result.deltaHalos.offRtg, distinguishable: false } };
-      const muted = Array.from(parseStrict(buildBroadcastCardSvg(result)).getElementsByTagName('text')).find((t) => (t.textContent ?? '').startsWith('▲ +9.0'))!;
+      const muted = Array.from(parseStrict(buildBroadcastCardSvg(result, 'synthetic')).getElementsByTagName('text')).find((t) => (t.textContent ?? '').startsWith('▲ +9.0'))!;
       expect(muted.getAttribute('fill')).not.toBe('#6de0d4');
     });
 
@@ -197,7 +197,7 @@ describe('buildBroadcastCardSvg', () => {
       const result = makeQueryResult();
       const zones = result.deltaCourt.zones.map((z, i) => ({ ...z, freqSignificant: i === 0 }));
       result.deltaCourt = { ...result.deltaCourt, zones };
-      const doc = parseStrict(buildBroadcastCardSvg(result));
+      const doc = parseStrict(buildBroadcastCardSvg(result, 'synthetic'));
       const paths = Array.from(doc.getElementsByTagName('path')).filter((p) => p.hasAttribute('data-zone'));
       const noisy = paths.filter((p) => p.getAttribute('data-within-noise') === 'true');
       expect(noisy.length).toBeGreaterThan(0);
@@ -212,7 +212,7 @@ describe('buildBroadcastCardSvg', () => {
       result.reliability = 'high';
       result.lowSampleWarning = false;
       result.deltaHalos = { ...result.deltaHalos, netRtg: { ...result.deltaHalos.netRtg, distinguishable: true, z: 3.21, pAdj: 0.004 } };
-      const texts = textContents(parseStrict(buildBroadcastCardSvg(result)));
+      const texts = textContents(parseStrict(buildBroadcastCardSvg(result, 'synthetic')));
       expect(texts.some((t) => t.startsWith('Verdict: beyond noise'))).toBe(true);
       expect(texts.some((t) => t.includes('z = 3.21') && t.includes('BH p = 0.004'))).toBe(true);
     });
@@ -221,7 +221,7 @@ describe('buildBroadcastCardSvg', () => {
       const result = makeQueryResult();
       for (const c of [result.cohortA, result.cohortB]) c.halos['netRtg'] = { ...c.halos['netRtg']!, seMethod: 'game_cluster' };
       (result.deltaHalos as never as Record<string, { seMethod: string }>)['netRtg']!.seMethod = 'game_cluster';
-      const texts = textContents(parseStrict(buildBroadcastCardSvg(result)));
+      const texts = textContents(parseStrict(buildBroadcastCardSvg(result, 'synthetic')));
       expect(texts.some((t) => t.startsWith('NetRtg 95% band (game-clustered)'))).toBe(true);
       expect(texts.some((t) => t.includes('assumed-variance 95% band') && t.startsWith('NetRtg'))).toBe(false);
     });
@@ -229,7 +229,7 @@ describe('buildBroadcastCardSvg', () => {
     it('prints n/a (no numbers, no tone) for a cohort with no possessions', () => {
       const result = makeQueryResult();
       result.cohortB = { ...result.cohortB, possessions: 0, defPossessions: 0 };
-      const svg = buildBroadcastCardSvg(result);
+      const svg = buildBroadcastCardSvg(result, 'synthetic');
       expect(svg).not.toContain('NaN');
       const texts = textContents(parseStrict(svg));
       expect(texts.filter((t) => t === 'n/a').length).toBeGreaterThanOrEqual(4);

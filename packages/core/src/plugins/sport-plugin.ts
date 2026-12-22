@@ -36,6 +36,11 @@ export interface ContextFlagDef {
   /** Default polarity when toggled from quick chips (e.g., garbage_time defaults to exclude=false) */
   defaultQuickValue: boolean;
   quickLabelWhenFalse?: string;
+  /**
+   * The flag only means something when the dataset records it. A dataset where it never appears
+   * matches NOTHING for either polarity, so "not home" cannot silently mean "everything" (ADR-0029).
+   */
+  requiresRecording?: boolean;
 }
 
 export interface MetricDef {
@@ -96,6 +101,8 @@ export interface RatingSigmas {
   netRating: number;
   xRating: number;
   xNetRating: number;
+  /** Pace SE x sqrt(possessions per side); default `PACE_SIGMA_PER_SQRT_POSS`. Measured by calibration. */
+  pace?: number;
 }
 
 /** Value ranges the seeded random-AST property test draws this sport's filters from. */
@@ -121,7 +128,16 @@ export interface SportPlugin {
   zones: readonly ShotZoneDef[];
   contextFlags: readonly ContextFlagDef[];
   metrics: readonly MetricDef[];
-  classifyZone: (x: number, y: number) => string;
+  /**
+   * Zone of a shot location. `isThree`, when given, is the shot's RECORDED value and settles a
+   * two/three disagreement with the coordinates (ADR-0029).
+   */
+  classifyZone: (x: number, y: number, isThree?: boolean) => string;
+  /**
+   * Event types that record the shot's value. Zones must agree with them (`ShotZoneDef.isThree`);
+   * absent when the sport's event types carry no value.
+   */
+  shotValueTypes?: readonly { eventType: string; isThree: boolean }[];
   getZoneById: (id: string) => ShotZoneDef | undefined;
   getContextFlagById: (id: string) => ContextFlagDef | undefined;
   /**

@@ -140,9 +140,14 @@ export async function validateExternalDataset(
       await check('error', 'lineup_size', 'stints', `${col} must hold ${size} distinct players`,
         `SELECT stint_id AS k FROM stints WHERE len(${col}) <> ${size} OR len(list_distinct(${col})) <> ${size}`);
       const team = col === 'offense_ids' ? 'offense_team_id' : 'defense_team_id';
-      await check('warning', 'lineup_team_mismatch', 'stints', `${col} has a player whose roster team differs from ${team} (traded players are attributed to one team)`,
+      await check('warning', 'lineup_team_mismatch', 'stints', `${col} has a player whose roster team differs from ${team} (expected after a trade; cohorts follow each player's tenure, ADR-0028)`,
         `SELECT DISTINCT s.stint_id AS k FROM (SELECT stint_id, ${team} AS t, UNNEST(${col}) AS pid FROM stints) s JOIN players p ON p.id = s.pid WHERE p.teamId <> s.t`);
     }
+    await check('error', 'player_two_teams', 'stints', 'a player is in both teams\' lineups in one game',
+      `SELECT pid AS k FROM (
+         SELECT UNNEST(offense_ids) AS pid, offense_team_id AS t, game_id FROM stints
+         UNION ALL SELECT UNNEST(defense_ids), defense_team_id, game_id FROM stints
+       ) GROUP BY pid, game_id HAVING COUNT(DISTINCT t) > 1`);
     await check('error', 'negative_value', 'stints', 'duration must be > 0; start, possessions, points and counts must be >= 0 and finite',
       `SELECT stint_id AS k FROM stints WHERE NOT (duration_sec > 0 AND isfinite(duration_sec)) OR period < 1
         OR ${['start_sec', 'possessions', 'points', 'expected_points', 'fga', 'fgm', 'fg3a', 'fg3m', 'fta', 'ftm', 'tov', 'oreb']
@@ -186,6 +191,14 @@ export async function validateExternalDataset(
     }
     const zones = plugin.zones.map((z) => lit(z.id)).join(', ');
     await check('error', 'unknown_zone', 'events', 'shot_zone not defined by the plugin', `SELECT event_id AS k FROM events WHERE event_type IN ('shot_2', 'shot_3') AND shot_zone NOT IN (${zones})`);
+    // A warning, not an error: the dataset still serves, but its zone chart and 3PA rate disagree.
+    for (const { eventType, isThree } of plugin.shotValueTypes ?? []) {
+      const wrong = plugin.zones.filter((z) => z.isThree !== isThree).map((z) => lit(z.id)).join(', ');
+      await check('warning', 'shot_value_zone_mismatch', 'events', `${eventType} shots sit in zones worth a different value`,
+        `SELECT event_id AS k FROM events WHERE event_type = ${lit(eventType)} AND shot_zone IN (${wrong})`);
+    }
+    await check('warning', 'event_flags_mismatch', 'events', 'context_flags differ from the parent stint (context filters would disagree between stints and shots)',
+      joined('list_sort(e.context_flags) <> list_sort(s.context_flags)'));
     await check('error', 'negative_value', 'events', 'value / expected_value must be finite and >= 0', 'SELECT event_id AS k FROM events WHERE NOT (value >= 0 AND expected_value >= 0 AND isfinite(value) AND isfinite(expected_value))');
 
     const limit = Math.max(1, Math.floor(options.sampleRows ?? 500));

@@ -1,10 +1,10 @@
 # ADR-0001: Sport-Agnostic Stint/Event Schema & Plugin Layer
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0022, ADR-0025)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 
-> **Amendment (2026-12-21):** "Sport-agnostic" holds for the `Stint`/`SportEvent` schemas and the `QueryAST` filter nodes, not for every consumer. Basketball vocabulary still lives in the custom-metric variable names (`rimFreq`, `threeFreq`), the `sport` default (`'nba'`), the shot-zone SQL in `packages/engine/src/query-runner.ts` (`shot_zone = 'rim'`), the NL compiler's phrasing and parts of the web layer (default `NBAPlugin`, NBA court markings). Adding a second sport is therefore "register a plugin and route these remaining spots through it", not plugin registration alone.
+> **Amendment (2026-12-21):** as first written, "sport-agnostic" held only for the `Stint`/`SportEvent` schemas and the `QueryAST` filter nodes; basketball vocabulary lived in generic code. [ADR-0022](./0022-engine-module-boundaries-and-sport-agnostic-core.md) and [ADR-0025](./0025-second-sport-ice-hockey.md) moved it behind `SportPlugin` declarations (ADR-0025 also added the `shot` event type) and list what is still basketball-only.
 
 ## Context
 
@@ -22,7 +22,7 @@ Encapsulate sport-specific surface geometry, tactical zones, metric formulas, an
 ## Consequences
 
 ### Positive
-- The storage contracts (`Stint`/`SportEvent`) and the `QueryAST` filter vocabulary (lineup, context flag, range, date range) carry no sport-specific fields, so a second sport's records flow through the same Parquet, filter, SQL and API pipeline. Sport-specific metrics, zones and labels still have to be supplied by a new `SportPlugin` (see the amendment: some basketball vocabulary has not yet moved behind the plugin).
+- The storage contracts (`Stint`/`SportEvent`) and the `QueryAST` filter vocabulary (lineup, context flag, range, date range) carry no sport-specific fields, so a second sport's records flow through the same Parquet, filter, SQL and API pipeline. Sport-specific metrics, zones and labels still have to be supplied by a new `SportPlugin` (see the amendment and ADR-0025 for what is still basketball-only).
 - Shared TypeScript + Zod contracts enforce strict runtime validation on both browser and Node.js.
 
 ### Trade-offs

@@ -209,6 +209,14 @@ export const NBA_CONTEXT_FLAGS: readonly ContextFlagDef[] = [
     defaultQuickValue: true,
   },
   {
+    id: 'home',
+    label: 'Home Games',
+    shortLabel: 'Home',
+    description: "Games played at the team's home arena (false: road games)",
+    defaultQuickValue: true,
+    requiresRecording: true,
+  },
+  {
     id: 'b2b',
     label: 'Back-to-Back',
     shortLabel: 'B2B',
@@ -329,7 +337,20 @@ export const NBA_METRICS: readonly MetricDef[] = [
   },
 ] as const;
 
-export function classifyNbaShotZone(x: number, y: number): string {
+/**
+ * The recorded value wins over the coordinates: a made three logged at 23.7 ft is a three (ADR-0029).
+ */
+export function classifyNbaShotZone(x: number, y: number, isThree?: boolean): string {
+  const zone = zoneFromCoordinates(x, y);
+  if (isThree === undefined) return zone;
+  const zoneIsThree = zone === 'atb_3' || zone === 'corner_3_left' || zone === 'corner_3_right';
+  if (isThree === zoneIsThree) return zone;
+  if (!isThree) return x < 0 ? 'mid_left' : 'mid_right';
+  if (y <= CORNER_BREAK_Y) return x < 0 ? 'corner_3_left' : 'corner_3_right';
+  return 'atb_3';
+}
+
+function zoneFromCoordinates(x: number, y: number): string {
   const dx = x - RIM_X;
   const dy = y - RIM_Y;
   const dist = Math.hypot(dx, dy);
@@ -360,6 +381,8 @@ export const NBA_NL_CONTEXT_RULES: readonly NlContextRule[] = [
   { flag: 'clutch', value: true, label: 'clutch', pattern: /\bclutch\b/ },
   { flag: 'playoffs', value: false, label: 'regular_season', pattern: /\b(?:regular season|reg season|non[- ]?playoffs?|no playoffs?)\b/ },
   { flag: 'playoffs', value: true, label: 'playoffs', pattern: /\b(?:playoffs?|postseason|post[- ]?season)\b/ },
+  { flag: 'home', value: false, label: 'away', pattern: /(?<![a-z0-9])(?:away games?|on the road|road games?)(?![a-z0-9])/ },
+  { flag: 'home', value: true, label: 'home', pattern: /(?<![a-z0-9])(?:at home|home games?|home court)(?![a-z0-9])/ },
   { flag: 'b2b', value: true, label: 'b2b', pattern: /\b(?:b2b|back[- ]to[- ]back|no rest|0 days rest)\b/ },
   { flag: 'rest_adv', value: true, label: 'rest_adv', pattern: /\b(?:rest advantage|rest adv|rested|more rest)\b/ },
   { flag: 'vs_top10_def', value: true, label: 'vs_top10_def', pattern: /\b(?:vs\.?|against)?\s*(?:top[- ]?10|elite)\s*(?:def|defense|defenses)\b/ },
@@ -380,6 +403,7 @@ export const NBA_BALANCE_COVARIATES: readonly BalanceCovariateDef[] = [
   { id: 'clutch', label: 'clutch', flag: 'clutch' },
   { id: 'playoffs', label: 'playoffs', flag: 'playoffs' },
   { id: 'b2b', label: 'back-to-back', flag: 'b2b' },
+  { id: 'home', label: 'home games', flag: 'home' },
   { id: 'lateGame', label: '4th quarter', periodAtLeast: 4 },
 ];
 
@@ -434,6 +458,10 @@ export const NBAPlugin: SportPlugin = {
   nlExampleQuery: 'Jokic with Murray',
   nlPeriodRules: NBA_NL_PERIOD_RULES,
   shotEventTypes: ['shot_2', 'shot_3'],
+  shotValueTypes: [
+    { eventType: 'shot_2', isThree: false },
+    { eventType: 'shot_3', isThree: true },
+  ],
   scoringUnit: 2,
   keyZone: { label: 'Rim Frequency', shortLabel: 'Rim%', zoneIds: ['rim'] },
   zoneGroups: NBA_ZONE_GROUPS,
@@ -442,7 +470,7 @@ export const NBAPlugin: SportPlugin = {
   ratingSigmas: { rating: 112, netRating: 158, xRating: 46, xNetRating: 65 },
   fuzz: {
     // Order matters: it fixes the seeded random-AST stream.
-    contextFlags: ['playoffs', 'clutch', 'garbage_time', 'b2b', 'rest_adv', 'vs_top10_def', 'vs_top10_off'],
+    contextFlags: ['playoffs', 'clutch', 'garbage_time', 'b2b', 'rest_adv', 'vs_top10_def', 'vs_top10_off', 'home'],
     scoreDiff: { spread: 30, span: 12 },
     durationSec: { min: 70, spread: 25, span: 10 },
     possessions: { spread: 4, span: 2 },

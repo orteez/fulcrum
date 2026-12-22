@@ -316,7 +316,7 @@ export function computeConfidenceHalo(
           ? (options.sigmas?.netRating ?? NET_RATING_SIGMA)
           : kind === 'rating'
             ? (options.sigmas?.rating ?? RATING_SIGMA)
-            : PACE_SIGMA_PER_SQRT_POSS;
+            : (options.sigmas?.pace ?? PACE_SIGMA_PER_SQRT_POSS);
       se = sigma / Math.sqrt(n);
       seMethod = 'constant_sigma';
     }
@@ -404,7 +404,7 @@ export function buildCohortMetrics(params: {
       : { sigmas };
   const stint = (sums: RatioSums | undefined, scale = 1): HaloOptions => {
     const se = empiricalSe(sums, scale);
-    return se !== undefined ? { se, seMethod: 'stint_ratio' } : {};
+    return se !== undefined ? { se, seMethod: 'stint_ratio' } : { sigmas };
   };
 
   const halos: Record<string, ConfidenceHalo> = {

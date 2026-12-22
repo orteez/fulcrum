@@ -1,20 +1,22 @@
 import { ratingPer100, type SportPlugin, type Stint } from '@fulcrum/core';
-import type { Game } from './types.js';
+import type { Game, IngestEvent } from './types.js';
 
 const DAY_MS = 86_400_000;
 
 export interface SeasonFlagOptions {
   /** How many teams count as "top" in the vs_top10_* flags. */
   topN?: number;
+  /** Shot events of these stints; they take their stint's offense flags. */
+  events?: IngestEvent[];
 }
 
 const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / DAY_MS;
 
 /**
- * Adds the flags that need the whole schedule or season: `playoffs` (game type), `b2b` and
+ * Adds the flags that need the whole schedule or season: `playoffs` (game type), `home`, `b2b` and
  * `rest_adv` (dates of the games PRESENT in the source) and `vs_top10_*` (season ratings computed
  * from these stints, in-sample). Mutates the stints; `context_flags` describe the offense's
- * perspective, `defense_context_flags` the defense's. Only flags the plugin defines are emitted.
+ * perspective, `defense_context_flags` the defense's; shot events take their stint's offense flags. Only flags the plugin defines are emitted.
  */
 export function applySeasonFlags(
   plugin: SportPlugin,
@@ -77,6 +79,7 @@ export function applySeasonFlags(
       const mine = rest.get(`${s.game_id}|${team}`);
       const theirs = rest.get(`${s.game_id}|${opponent}`);
       add('playoffs', game.game_type === 'playoffs');
+      add('home', game.home_team_id === team);
       add('b2b', mine === 1);
       add('rest_adv', mine !== undefined && theirs !== undefined && mine > theirs);
       add('vs_top10_def', topDef.has(`${s.season}|${opponent}`));
@@ -87,5 +90,7 @@ export function applySeasonFlags(
     s.context_flags = flagsFor(s.offense_team_id, s.defense_team_id, inGame);
     s.defense_context_flags = flagsFor(s.defense_team_id, s.offense_team_id, inGame);
   }
+  const offenseFlags = new Map(stints.map((s) => [s.stint_id, s.context_flags]));
+  for (const e of options.events ?? []) e.context_flags = [...(offenseFlags.get(e.stint_id) ?? e.context_flags)];
   return warnings;
 }

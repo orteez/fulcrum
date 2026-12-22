@@ -1,4 +1,5 @@
-import type { QueryResult } from '@fulcrum/core';
+import { luckWording, type DataSource, type QueryResult } from '@fulcrum/core';
+import { DATA_SOURCE_LABEL } from '../lib/data-source';
 import {
   COURT_HEIGHT,
   NOISE_OUTLINE_DASH,
@@ -82,11 +83,14 @@ interface ExportRow {
  * Fonts: web fonts cannot be embedded into a standalone SVG/PNG reliably, so the card uses an explicit
  * system font stack. Output therefore looks the same on any machine instead of falling back unpredictably.
  */
-export function buildBroadcastCardSvg(result: QueryResult): string {
+export function buildBroadcastCardSvg(result: QueryResult, dataSource: DataSource): string {
   const { subject, team, cohortA, cohortB, deltaCourt, dateRange, footnote, gamesCount } = result;
   const labelA = cohortA.label;
   const labelB = cohortB.label;
   const headline = buildHeadline(result);
+  const sourceLabel = DATA_SOURCE_LABEL[dataSource];
+  // Monospace advance is ~0.6em; the box only has to clear the text.
+  const sourceWidth = Math.round(sourceLabel.length * 15 * 0.62) + 28;
 
   const mode = 'freq' as const;
   const scale = zoneColorScale(mode);
@@ -131,6 +135,10 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
       : '';
 
   const isOnOff = result.ast.wowy.withIds.length === 0 && result.ast.wowy.withoutIds.length === 0;
+  const uncalibrated = result.inferenceBasis.calibration === 'uncalibrated';
+  const { shotModel } = result.inferenceBasis;
+  const isLuck = shotModel.basis === 'shooter_adjusted';
+  const luckWords = luckWording(shotModel);
   const lucky = (actual: number, expected: number) => fmtSigned(actual - expected);
   const luckyPp = (actual: number, expected: number) => `${actual - expected >= 0 ? '+' : ''}${((actual - expected) * 100).toFixed(1)} pp`;
 
@@ -152,7 +160,9 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
     const deltaNote =
       view.state === 'no_data'
         ? `no data in ${truncate(emptyCohortLabels(result, id).join(' and '), 22)}`
-        : view.state === 'within_noise'
+        : view.state === 'uncalibrated'
+          ? `${halfText} uncalibrated`
+          : view.state === 'within_noise'
           ? `${halfText} within noise`
           : halfText;
     return {
@@ -226,13 +236,15 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
     hA && hB && netView.state !== 'no_data'
       ? `NetRtg 95% band (${intervalMethodsLabel(result, ['netRtg'])}): ${labelA} ${fmtSigned(hA.ciLow)} to ${fmtSigned(hA.ciHigh)}; ${labelB} ${fmtSigned(hB.ciLow)} to ${fmtSigned(hB.ciHigh)}`
       : '';
-  const zText = netView.interval ? `  •  z = ${netView.interval.z.toFixed(2)}, BH p = ${netView.interval.pAdj.toFixed(3)}` : '';
+  const zText = netView.interval && netView.state !== 'uncalibrated' ? `  •  z = ${netView.interval.z.toFixed(2)}, BH p = ${netView.interval.pAdj.toFixed(3)}` : '';
   const verdictText =
     headline.noise === 'within_noise'
       ? 'Verdict: within noise (the A − B NetRtg interval includes 0, Benjamini-Hochberg adjusted).'
       : headline.noise === 'beyond_noise'
         ? 'Verdict: beyond noise (the A − B NetRtg interval excludes 0, Benjamini-Hochberg adjusted).'
-        : headline.noise === 'low_sample'
+        : headline.noise === 'uncalibrated'
+          ? 'Verdict: not tested. Constants are not calibrated for this dataset.'
+          : headline.noise === 'low_sample'
           ? 'Verdict: low sample, treat differences as noise.'
           : 'Verdict: no data for one group.';
   const bandsNote = bandWording(result, rows.map((r) => r.id));
@@ -244,7 +256,7 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
     .join('');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-label="${escXml(`${subject.name} ${labelA} versus ${labelB}`)}">
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-label="${escXml(`${subject.name} ${labelA} versus ${labelB}. ${sourceLabel}`)}">
   <!-- Fonts: explicit system stacks (no embedded web fonts) so PNG/SVG export renders the same everywhere. -->
   <defs>
     <marker id="bc-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse">
@@ -261,6 +273,8 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
 
   <!-- Header -->
   <text x="80" y="76" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_MONO}" font-size="15" font-weight="600" letter-spacing="2">FULCRUM • WITH / WITHOUT ANALYSIS</text>
+  <rect x="${1520 - sourceWidth}" y="56" width="${sourceWidth}" height="30" rx="6" fill="none" stroke="${TOKENS.chalk}" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text data-role="data-source" x="${1520 - sourceWidth / 2}" y="76" text-anchor="middle" fill="${TOKENS.textPrimary}" font-family="${FONT_STACK_MONO}" font-size="15" font-weight="700">${escXml(sourceLabel)}</text>
   <text x="80" y="124" fill="${TOKENS.textPrimary}" font-family="${FONT_STACK_DISPLAY}" font-size="42" font-weight="700">${escXml(subject.name)} (${escXml(team.abbr)}) — ${escXml(labelA)}</text>
   <text x="80" y="156" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="20">Compared vs ${escXml(labelB)}  •  ${cohortA.possessions.toLocaleString()} vs ${cohortB.possessions.toLocaleString()} poss</text>
   <text x="80" y="186" fill="${TOKENS.textPrimary}" font-family="${FONT_STACK_SANS}" font-size="19" font-weight="600">${escXml(headline.text)}</text>
@@ -300,15 +314,16 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
   <text x="${COL.b}" y="252" text-anchor="end" fill="${TOKENS.cohortB}" font-family="${FONT_STACK_MONO}" font-size="13" font-weight="700">■ ${escXml(truncate(labelB, 14))}</text>
   <text x="${COL.delta}" y="252" text-anchor="end" fill="${TOKENS.textPrimary}" font-family="${FONT_STACK_MONO}" font-size="13">A − B</text>
   <text x="${COL.exp}" y="252" text-anchor="end" fill="${TOKENS.ghost}" font-family="${FONT_STACK_MONO}" font-size="13">xPts (A)</text>
-  <text x="${COL.luck}" y="252" text-anchor="end" fill="${TOKENS.ghost}" font-family="${FONT_STACK_MONO}" font-size="13">Luck (A)</text>
+  <text x="${COL.luck}" y="252" text-anchor="end" fill="${TOKENS.ghost}" font-family="${FONT_STACK_MONO}" font-size="13">${isLuck ? 'Luck (A)' : 'vs Exp (A)'}</text>
   <text x="${COL.exp}" y="270" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">expected</text>
-  <text x="${COL.luck}" y="270" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">actual − exp.</text>
+  <text x="${COL.luck}" y="270" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">${isLuck ? 'actual − exp.' : 'incl. skill'}</text>
   <text x="${COL.a}" y="270" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">${escXml(relTag(cohortA))}</text>
   <text x="${COL.b}" y="288" text-anchor="end" fill="${TOKENS.textMuted}" font-family="${FONT_STACK_SANS}" font-size="11">${escXml(relTag(cohortB))}</text>
   ${rowsSvg}
   <text x="860" y="740" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(interval)}${escXml(zText)}</text>
   <text x="860" y="762" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(verdictText)}</text>
   <text x="860" y="784" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml(`Δ ± = ${bandsNote}. Teal better, red worse, only when distinguishable; dashed box = within noise or n/a. Pace and shot mix are style.`)}</text>
+  ${uncalibrated || luckWords.warning ? `<text data-role="basis-note" x="860" y="806" fill="${TOKENS.textSecondary}" font-family="${FONT_STACK_SANS}" font-size="13">${escXml([uncalibrated ? 'Uncalibrated: intervals descriptive only.' : '', isLuck ? '' : `Actual − exp. = ${luckWords.noun}, not luck.`].filter(Boolean).join(' '))}</text>` : ''}
 
   <!-- Footnote -->
   <line x1="76" y1="826" x2="1524" y2="826" stroke="rgba(255,255,255,0.14)"/>
@@ -317,8 +332,8 @@ export function buildBroadcastCardSvg(result: QueryResult): string {
 </svg>`;
 }
 
-export function exportBroadcastSvg(result: QueryResult): void {
-  const svg = buildBroadcastCardSvg(result);
+export function exportBroadcastSvg(result: QueryResult, dataSource: DataSource): void {
+  const svg = buildBroadcastCardSvg(result, dataSource);
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -330,8 +345,8 @@ export function exportBroadcastSvg(result: QueryResult): void {
   URL.revokeObjectURL(url);
 }
 
-export async function exportBroadcastPng(result: QueryResult): Promise<void> {
-  const svg = buildBroadcastCardSvg(result);
+export async function exportBroadcastPng(result: QueryResult, dataSource: DataSource): Promise<void> {
+  const svg = buildBroadcastCardSvg(result, dataSource);
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   try {

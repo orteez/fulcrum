@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import { getSportPlugin } from '@fulcrum/core';
 import {
+  CALIBRATION_FILE,
   DATASET_FILES,
   DATASET_SCHEMA_VERSION,
   MANIFEST_FILE,
@@ -165,6 +166,7 @@ export async function writeIngestedDataset(
     // Commit phase: synchronous, so no abort point can interleave.
     markIngestInProgress(dataDir);
     fs.rmSync(path.join(dataDir, MANIFEST_FILE), { force: true });
+    fs.rmSync(path.join(dataDir, CALIBRATION_FILE), { force: true });
     clearSeedInProgress(dataDir);
     for (const [index, name] of DATASET_FILES.entries()) {
       fs.renameSync(path.join(tmpDir, name), path.join(dataDir, name));

@@ -56,7 +56,7 @@ A micro-probe (not committed) of one WOWY-shaped stints aggregate and one events
 Not justified, so none is built:
 
 - Loading from Parquet views (`DATASET_LOAD_MODE=view`) would cut resident memory but the probe shows it never makes queries faster and makes `events` scans up to 2x slower; query latency, not RAM or load time, is what fails first (about 3x versus about 55x).
-- Sorting / partitioning by `game_date` or zone maps would not help: the benchmark filters by lineup membership (`list_has_all` over list columns) and context flags, not by date, so no row group can be skipped. Indexes do not apply to list predicates.
+- Sorting / partitioning by `game_date` or zone maps would not help: the benchmark filters by lineup membership (`list_has_all` over list columns) and context flags, not by date, so no row group can be skipped. Indexes do not apply to list predicates. (**Corrected** by the 2026-12-21 amendment: this considered date only; clustering by team does help.)
 - More threads did not help (sensitivity run).
 - The real fixes are different in kind: pre-aggregated per-(game, lineup) rollups consulted by the SQL builder (a change to `cohort-sql.ts`, outside this ADR), or a server engine. Neither is warranted by a dataset that today is 12k stints.
 
@@ -81,3 +81,39 @@ Re-evaluate, with a fresh `eval:scale` run, when any of these holds on the targe
 - `pnpm eval:scale` writes `scale-report.json` / `scale-report.md` and exits non-zero on a violation of `packages/eval/scale-thresholds.json`.
 - `packages/eval/src/scale-report.test.ts` covers percentiles, env parsing, threshold checking (exceeded, unmeasured, failed run, unknown metric) and Markdown rendering in node; `packages/eval/src/scale-smoke.test.ts` runs a real 1x, one-iteration benchmark inside `pnpm test`.
 - `.github/workflows/nightly-scale.yml` runs the 1x and 10x benchmark on a schedule and on demand and uploads the report artifact.
+
+## Amendment (2026-12-21): team clustering, lineup-grouped chemistry, league-shaped scenario
+
+The benchmark above only adds games to 4 teams with 6-man rosters. A real league has 30 teams, so one team is a small slice of the tables, and 17-man rosters, so chemistry has 136 player pairs instead of 15. `eval:scale` now also runs a **league** scenario (`packages/eval/src/scale-league.ts`; `SCALE_LEAGUE=off` skips it) with its own `league` entry in `scale-thresholds.json`: 1,312 games, 94,464 stints, 30 teams, 510 players. It re-labels generator output (teams and 5-man lineups drawn from up to 400 per team, every rostered player on court, benchmark subjects unchanged); generator rows, box-score numbers and the golden dataset digest are untouched.
+
+Two changes followed from it:
+
+1. **Both fact tables are clustered by team at load** (`dataset-loader.ts`: stints by `offense_team_id, game_date, ...`, events by `team_id, game_date, ...`). Load time rather than write time, so ingested, external and legacy Parquet benefit without being rewritten. This corrects the claim above that sorting would not help: it only considered date. Query and ribbon SQL did not change, so their difference below is the row order (cohort SQL already carries the ADR-0028 team predicate in both columns). We did not profile why DuckDB is faster on it.
+2. **Chemistry aggregates by lineup** (`GROUP BY offense_ids` / `defense_ids`) and folds node and pair sums in TypeScript, replacing one conditional SQL column per player and pair; the ADR-0028 tenure predicate stays on all three statements. On the same 1x, 10x and league data, random ASTs (200 / 40 / 40) gave byte-identical chemistry responses before and after; query and ribbon numbers differed only in floating-point summation order (relative difference under 5e-12).
+
+### Measurements
+
+Same hardware as above (AMD Ryzen 5 PRO 6650U, 12 logical CPUs, 30 GiB RAM, Linux 7.2, Node v26.13.1, DuckDB v2.0.1, production defaults, 3 iterations), machine otherwise idle: 1-minute load average 0.8-1.8 at the start of each run, at most 4.8 at the end (the benchmark's own work). "Before" is the same tree with only `dataset-loader.ts`, `cohort-sql.ts` and `chemistry.ts` reverted. 1x, 10x and league ran twice each, alternating before and after; a cell with a range covers both runs. 50x ran once each. Cold, p50 / p95 in ms (p95 only for the mixed workload).
+
+| Scale | query before | query after | chemistry before | chemistry after | mixed x12 p95 before | mixed x12 p95 after |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1x | 28 / 37 | 23-24 / 29-38 | 31 / 35-37 | 8 / 10 | 222-235 | 154-162 |
+| 10x | 142-144 / 225-228 | 79-80 / 123-126 | 227 / 261-266 | 20 / 25-27 | 1,373-1,414 | 605-607 |
+| league | 87-88 / 132-134 | 47 / 70-71 | 1,009-1,010 / 1,043-1,048 | 13 / 16-17 | 1,930-1,938 | 316-317 |
+| 50x | 653 / 1,052 | 323 / 505 | 631 / 854 | 45 / 56 | 5,448 | 2,642 |
+
+Ribbons p50 / p95: league 24 / 34-35 before, 24-25 / 31-32 after; 10x 38 / 52-53 before, 31 / 42 after. 1x, 10x and league had 0 errors, timeouts and overloads; 50x shed 4 requests with 503 before and none after.
+
+Cost of sorting at load:
+
+| Scale | load s before / after | RSS after load MiB before / after | DuckDB MiB before / after |
+| ---: | ---: | ---: | ---: |
+| 10x | 0.50 / 0.70 | 387-390 / 490-540 | 177 / 177 |
+| league | 0.61-0.62 / 0.77-0.78 | 378-404 / 439-440 | 135 / 134 |
+| 50x | 1.53 / 2.57 | 1,111 / 960 | 865 / 658 |
+
+The 50x set still loads under the default 1 GB DuckDB limit.
+
+### What this changes
+
+The decision not to build a scaling mode stands. Cold query cost still grows with rows. The `league` thresholds fail on both "before" runs (chemistry p95 1.0 s against a 200 ms bound) and pass on both "after" runs.

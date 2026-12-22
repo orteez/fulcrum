@@ -18,6 +18,7 @@ import {
 } from '@fulcrum/core';
 import { metricVarsForCohort, rowToRatioSums, rowToTotals } from './aggregates.js';
 import { dateExtent, resolveContext } from './context.js';
+import { coverageWarnings } from './coverage.js';
 import { CohortSqlBuilder } from './cohort-sql.js';
 import { shotEventsSql } from './shot-sql.js';
 import type { EndpointDeps } from './types.js';
@@ -45,9 +46,9 @@ function loadLeagueZonePps(deps: EndpointDeps, plugin: SportPlugin): Promise<Rec
 /** The WOWY split card: cohort metrics, deltas + inference, Delta Court, fingerprint. */
 export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<QueryResult> {
   const startMs = performance.now();
-  const ctx = resolveContext(deps.index, ast, deps.sport);
+  const ctx = resolveContext(deps.index, ast, deps.sport, deps.coverage);
   const { plugin, subject, team } = ctx;
-  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName, plugin);
+  const sql = new CohortSqlBuilder(ctx.ast, team.id, ctx.shortName, plugin, ctx.gameIds);
   const compiled = sql.compiled;
 
   const [offRes, defRes, zoneRes, dotsRes, clusterRes, balanceRes, paceRes, leagueZonePps] = await Promise.all([
@@ -161,7 +162,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     label: compiled.cohortALabel,
     regulationSec,
     scoringUnit: plugin.scoringUnit,
-    sigmas: plugin.ratingSigmas,
+    sigmas: deps.sigmas,
     off: rowToTotals(offARow),
     def: rowToTotals(defARow),
     subjectRimAttempts: keyA,
@@ -172,7 +173,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     label: compiled.cohortBLabel,
     regulationSec,
     scoringUnit: plugin.scoringUnit,
-    sigmas: plugin.ratingSigmas,
+    sigmas: deps.sigmas,
     off: rowToTotals(offBRow),
     def: rowToTotals(defBRow),
     subjectRimAttempts: keyB,
@@ -190,7 +191,9 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     clustersA,
     clustersB,
     isOnOffSplit,
-    sigmas: plugin.ratingSigmas,
+    sigmas: deps.sigmas,
+    uncalibrated: deps.basis.calibration === 'uncalibrated',
+    reliabilitySigma: plugin.ratingSigmas.rating,
   });
   // Reliability describes the A-vs-B comparison (SE of the NetRtg delta), not one cohort's size.
   cohortA.reliability = reliability;
@@ -207,7 +210,10 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     };
   };
   const balance = computeBalanceDiagnostics(toBalance('a'), toBalance('b'), plugin.balanceCovariates);
-  const warnings = buildResultWarnings({ ast, inference, balance, scoreStateFlags: plugin.scoreStateFlags });
+  const warnings = [
+    ...coverageWarnings(ast, plugin, deps.coverage),
+    ...buildResultWarnings({ ast, inference, balance, scoreStateFlags: plugin.scoreStateFlags, basis: deps.basis }),
+  ];
 
   const varsA = metricVarsForCohort(cohortA, plugin);
   const varsB = metricVarsForCohort(cohortB, plugin);
@@ -277,7 +283,11 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     [...deps.leagueBaselines],
     {
       plugin,
+      sigmas: deps.sigmas,
+      uncalibrated: deps.basis.calibration === 'uncalibrated',
+      shotModel: deps.basis.shotModel,
       excludePlayerId: subject.id,
+      dataSource: deps.dataSource,
       // One population per metric: shot-diet shares are team shots in ON/OFF splits, subject shots otherwise.
       shotDietScope: isOnOffSplit ? 'team' : 'subject',
       sampleA: { possessions: cohortA.possessions, fga: offAFga, shots: cntA },
@@ -295,6 +305,7 @@ export async function computeQuery(deps: EndpointDeps, ast: QueryAST): Promise<Q
     cohortB,
     deltaHalos,
     inference,
+    inferenceBasis: deps.basis,
     reliability,
     metricScopes: metricScopes(isOnOffSplit),
     balance,

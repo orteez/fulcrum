@@ -160,6 +160,7 @@ export const nbaCsvAdapter: DatasetAdapter = {
 
     const out: AdapterOutput = { teams, players, games, stints: [], events: [], warnings: [] };
     const carried: string[] = [];
+    let rezoned = 0;
     for (const game of games) {
       const rows = actions.get(game.game_id);
       if (!rows) {
@@ -175,12 +176,16 @@ export const nbaCsvAdapter: DatasetAdapter = {
       for (const s of built.stints) out.stints.push(s);
       for (const e of built.events) out.events.push(e);
       carried.push(...built.warnings);
+      rezoned += built.rezoned;
     }
     if (carried.length > 0) {
       out.warnings.push(`${carried.length} period lineup(s) were not listed and were carried over (first: ${carried[0]})`);
     }
+    if (rezoned > 0) {
+      out.warnings.push(`${rezoned} shot(s) had coordinates on the other side of the three-point line from their recorded points; the recorded value decided the zone`);
+    }
     out.games = games.filter((g) => actions.has(g.game_id));
-    for (const w of applySeasonFlags(plugin, out.games, out.stints)) out.warnings.push(w);
+    for (const w of applySeasonFlags(plugin, out.games, out.stints, { events: out.events })) out.warnings.push(w);
     return out;
   },
 };

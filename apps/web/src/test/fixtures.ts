@@ -10,6 +10,7 @@ import {
   FINGERPRINT_METRICS,
   type FingerprintMetricId,
   metricScopes,
+  SYNTHETIC_BASIS,
   NBAPlugin,
   regulationDurationSec,
   QueryASTSchema,
@@ -154,6 +155,7 @@ export function makeQueryResult(opts: { onOff?: boolean; label?: string; name?: 
     deltaHalos,
     inference,
     reliability,
+    inferenceBasis: SYNTHETIC_BASIS,
     metricScopes: metricScopes(Boolean(opts.onOff)),
     balance: computeBalanceDiagnostics(zeroSums, zeroSums),
     rawTotals: { cohortA: { off: offA, def: defA }, cohortB: { off: offB, def: defB } },
@@ -314,6 +316,7 @@ export const GORDON: PlayerMeta = {
 /** Minimal `/api/meta` payload built from the real NBA plugin definitions. */
 export function makeMeta(): MetaResponse {
   return {
+    dataSource: 'synthetic',
     sport: {
       id: NBAPlugin.id,
       name: NBAPlugin.name,

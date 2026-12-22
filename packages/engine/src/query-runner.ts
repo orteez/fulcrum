@@ -4,6 +4,7 @@ import {
   normalizeQueryAst,
   DEFAULT_SPORT_ID,
   type ChemistryGraphData,
+  type InferenceBasis,
   type PlayerLeagueBaseline,
   type PlayerMeta,
   type QueryAST,
@@ -18,6 +19,7 @@ import {
   ResultCache,
   type QueryCacheStats,
 } from './result-cache.js';
+import { resolveDatasetProvenance, type DatasetProvenance } from './calibration.js';
 import { readManifest, type DatasetManifest, type DatasetSource } from './dataset.js';
 
 /** MANIFEST.json may name the sport (`dataset.ts` passes unknown fields through); absent means the teams decide. */
@@ -33,9 +35,11 @@ import {
 import { BaselineLoader } from './runner/baseline-loader.js';
 import { computeChemistry } from './runner/chemistry.js';
 import { EntityIndex } from './runner/context.js';
+import type { DatasetCoverage } from './runner/coverage.js';
 import { loadDataset, type DatasetStats } from './runner/dataset-loader.js';
 import { computeQuery } from './runner/query.js';
 import { computeRibbons, resolveRibbonCacheGameId } from './runner/ribbons.js';
+import type { TenureIndex } from './runner/tenure.js';
 import type { EndpointDeps } from './runner/types.js';
 import { num } from './runner/util.js';
 
@@ -76,12 +80,17 @@ export class FulcrumQueryRunner {
   private readonly governor: QueryGovernor;
   private readonly index: EntityIndex;
   private readonly deps: EndpointDeps;
+  /** Calibration and shot model behind this dataset's inference. */
+  readonly inferenceBasis: InferenceBasis;
 
   private constructor(
     private readonly instance: DuckDBInstance,
     public readonly players: PlayerMeta[],
     public readonly teams: TeamMeta[],
+    tenure: TenureIndex,
     public readonly stats: DatasetStats,
+    /** Seasons and recorded context flags of this dataset (ADR-0029). */
+    public readonly coverage: DatasetCoverage,
     leagueBaselines: PlayerLeagueBaseline[],
     private readonly teamRibbonGameIds: Map<string, Set<string>>,
     public readonly datasetInfo: DatasetInfo,
@@ -90,17 +99,22 @@ export class FulcrumQueryRunner {
     cacheSize: number,
     cacheMaxBytes: number | undefined,
     governor: QueryGovernor,
+    provenance: DatasetProvenance,
   ) {
     this.cache = new ResultCache(cacheSize, cacheMaxBytes);
     this.governor = governor;
-    this.index = new EntityIndex(players, teams);
+    this.index = new EntityIndex(players, teams, tenure);
     this.deps = {
       sport,
       index: this.index,
+      coverage,
       // Late-bound through the method so every endpoint statement funnels through one choke point.
       queryAll: (sql) => this.queryAll(sql),
       leagueBaselines,
+      dataSource: datasetInfo.source,
+      ...provenance,
     };
+    this.inferenceBasis = provenance.basis;
   }
 
   private queryAll(sql: string) {
@@ -126,7 +140,7 @@ export class FulcrumQueryRunner {
     dataDir: string,
     options: FulcrumQueryRunnerOptions,
   ): Promise<FulcrumQueryRunner> {
-    const { teams, players, stats } = await loadDataset(instance, dataDir);
+    const { teams, players, stats, tenure, coverage } = await loadDataset(instance, dataDir);
 
     let manifest: SportManifest | null = null;
     try {
@@ -143,6 +157,7 @@ export class FulcrumQueryRunner {
     }
     // League baselines are normalised by that sport's regulation length. Unregistered sports fail boot.
     const baselines = new BaselineLoader(instance, getSportPlugin(sport));
+    const provenance = resolveDatasetProvenance(dataDir, datasetInfo, getSportPlugin(sport));
     const [leagueBaselines, teamRibbonGameIds] = await Promise.all([
       baselines.loadPlayerBaselines(players),
       baselines.loadRibbonGameIds(),
@@ -153,7 +168,9 @@ export class FulcrumQueryRunner {
       instance,
       players,
       teams,
+      tenure,
       stats,
+      coverage,
       leagueBaselines,
       teamRibbonGameIds,
       datasetInfo,
@@ -161,6 +178,7 @@ export class FulcrumQueryRunner {
       cacheSize,
       resolveQueryCacheMaxBytes(options.cacheMaxBytes, process.env['QUERY_CACHE_MAX_BYTES']),
       new QueryGovernor(options.governor),
+      provenance,
     );
   }
 

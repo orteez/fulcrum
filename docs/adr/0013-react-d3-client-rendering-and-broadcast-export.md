@@ -1,8 +1,10 @@
 # ADR-0013: React-Owned SVG Rendering with D3 as a Math Library & Client-Side Broadcast Export
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0021, ADR-0023, ADR-0025)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+
+> **Amendments:** colours and screen/export parity are governed by ADR-0021, the request guard is owned by the session controller (ADR-0023), and a sport without a half court shows a zone table instead of a court (ADR-0025).
 
 ## Context
 

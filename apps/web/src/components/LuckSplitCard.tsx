@@ -1,5 +1,5 @@
 import React from 'react';
-import type { ConfidenceHalo, QueryResult } from '@fulcrum/core';
+import { luckWording, UNCALIBRATED_REASON, type ConfidenceHalo, type QueryResult } from '@fulcrum/core';
 import {
   bandWording,
   cohortHasData,
@@ -142,6 +142,7 @@ const HeroKpi: React.FC<HeroKpiProps> = ({ result, id, label, side, pair }) => {
         {cohortHasData(result, 'a', id) ? pa : 'n/a'} vs {cohortHasData(result, 'b', id) ? pb : 'n/a'}
         {di && <> · ±{di.halfWidth.toFixed(1)}</>}
         {view.state === 'within_noise' && <> · within noise</>}
+        {view.state === 'uncalibrated' && <> · {UNCALIBRATED_REASON}</>}
         {view.state === 'no_data' && <> · no data in {emptyCohortLabels(result, id).join(' and ')}</>}
       </div>
     </div>
@@ -153,6 +154,9 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
   const labelA = cohortA.label;
   const labelB = cohortB.label;
   const notices = resultSampleNotices(result);
+  const { shotModel } = result.inferenceBasis;
+  const luck = luckWording(shotModel);
+  const isLuck = shotModel.basis === 'shooter_adjusted';
 
   const rows: HaloRowConfig[] = [
     {
@@ -256,10 +260,10 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
       <div className="panel-header">
         <div>
           <h2 id="split-card-title" className="panel-title">
-            Luck-Adjusted Split Card
+            {isLuck ? 'Luck-Adjusted Split Card' : 'Expected-Points Split Card'}
           </h2>
           <p className="panel-subtitle">
-            {labelA} vs {labelB}: {bands} and shooting-luck ghosts (actual vs expected points)
+            {labelA} vs {labelB}: {bands} and {isLuck ? 'shooting-luck' : 'expected-points'} ghosts ({isLuck ? 'actual vs expected points' : luck.noun})
           </p>
         </div>
       </div>
@@ -302,7 +306,7 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
           result={result}
           id="offRtg"
           label="OffRtg Δ"
-          side={`luck ${fmtMetric(cohortA.luckOffDelta, 'signed')}`}
+          side={`${luck.short} ${fmtMetric(cohortA.luckOffDelta, 'signed')}`}
           pair={[cohortA.offRtg.toFixed(1), cohortB.offRtg.toFixed(1)]}
         />
         <HeroKpi
@@ -371,7 +375,7 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
               <div className="halo-values">
                 <span
                   className={`val-delta tone-${view.tone}${view.muted ? ' noise-muted' : ''}`}
-                  title={di ? `z=${di.z.toFixed(2)}, BH-adjusted p=${di.pAdj.toFixed(3)}, SE=${di.se.toFixed(3)}` : undefined}
+                  title={di && view.state !== 'uncalibrated' ? `z=${di.z.toFixed(2)}, BH-adjusted p=${di.pAdj.toFixed(3)}, SE=${di.se.toFixed(3)}` : undefined}
                 >
                   <span className="dir" aria-hidden="true">{view.glyph}</span>
                   {view.delta === null ? 'n/a' : fmtDelta(view.delta, r.format)}
@@ -383,6 +387,7 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
                       {' '}
                       ±{r.format === 'percent' ? (di.halfWidth * 100).toFixed(1) : di.halfWidth.toFixed(1)}
                       {view.state === 'within_noise' ? ' within noise' : ''}
+                      {view.state === 'uncalibrated' ? ` ${UNCALIBRATED_REASON}` : ''}
                     </small>
                   )}
                 </span>
@@ -451,12 +456,12 @@ export const LuckSplitCard: React.FC<LuckSplitCardProps> = ({ result }) => {
                   <td>
                     {view.delta === null
                       ? 'n/a'
-                      : `${fmtDelta(view.delta, r.format)}${di ? ` ± ${pct ? (di.halfWidth * 100).toFixed(1) : di.halfWidth.toFixed(1)}` : ''}${view.state === 'within_noise' ? ' (within noise)' : ''}`}
+                      : `${fmtDelta(view.delta, r.format)}${di ? ` ± ${pct ? (di.halfWidth * 100).toFixed(1) : di.halfWidth.toFixed(1)}` : ''}${view.state === 'within_noise' ? ' (within noise)' : ''}${view.state === 'uncalibrated' ? ` (${UNCALIBRATED_REASON})` : ''}`}
                   </td>
-                  <td>{di ? di.z.toFixed(2) : 'n/a'}</td>
-                  <td>{di ? di.pAdj.toFixed(3) : 'n/a'}</td>
+                  <td>{di && view.state !== 'uncalibrated' ? di.z.toFixed(2) : 'n/a'}</td>
+                  <td>{di && view.state !== 'uncalibrated' ? di.pAdj.toFixed(3) : 'n/a'}</td>
                   <td>{di ? di.se.toFixed(pct ? 4 : 2) : 'n/a'}</td>
-                  <td>{di ? seMethodLabel(di.seMethod) : 'n/a'}</td>
+                  <td>{di ? seMethodLabel(di.seMethod, result.inferenceBasis.calibration === 'uncalibrated') : 'n/a'}</td>
                   <td>{result.metricScopes[r.id as keyof typeof result.metricScopes] ?? 'n/a'}</td>
                 </tr>
               );

@@ -9,6 +9,7 @@ import {
   DELTA_METRIC_IDS,
   summarizeZodIssues,
   type ChemistryGraphData,
+  type DataSource,
   type QueryAST,
   type QueryResult,
   type StintRibbonData,
@@ -23,7 +24,7 @@ import { ExportSelectorSchema, type ExportFormat, type ExportKind } from './requ
  * Layout: ONE rectangular table per export (CSV header row + data rows, a Parquet file with the same typed
  * columns, or JSON `{columns, rows, ...}`), so every consumer parses it with a stock reader. Result-level
  * caveats travel in a `warnings` column on every row (joined with " | ") and, for JSON, as a `warnings`
- * array. Rules 15/16: every A-B delta row carries `se`, `ci95Low`, `ci95High`, `distinguishable` and
+ * array. Provenance travels the same way in a `dataSource` column (ADR-0010). Rules 15/16: every A-B delta row carries `se`, `ci95Low`, `ci95High`, `distinguishable` and
  * `noData`; when `noData` is true the cohort values, delta, se, interval, z and p are EMPTY (null), never 0.
  */
 
@@ -42,6 +43,7 @@ export interface ExportTable {
 export interface ExportDoc {
   kind: ExportKind;
   ast: QueryAST;
+  dataSource: DataSource;
   table: ExportTable;
   warnings: string[];
   footnote: string;
@@ -60,17 +62,19 @@ const num = (v: number | null | undefined): number | null => (typeof v === 'numb
 
 const QUERY_COLUMNS: ExportColumn[] = [
   t('metric'), t('scope'), d('cohortA'), d('cohortB'), d('delta'), d('se'), d('ci95Low'), d('ci95High'),
-  d('z'), d('p'), d('pAdj'), b('distinguishable'), b('noData'), t('seMethod'), d('df'),
-  i('cohortAPossessions'), i('cohortBPossessions'), t('reliability'), t('warnings'),
+  d('z'), d('p'), d('pAdj'), b('distinguishable'), b('noData'), b('uncalibrated'), t('seMethod'), d('df'),
+  i('cohortAPossessions'), i('cohortBPossessions'), t('reliability'), t('warnings'), t('dataSource'),
 ];
 
-export function queryToDoc(result: QueryResult): ExportDoc {
+export function queryToDoc(result: QueryResult, dataSource: DataSource): ExportDoc {
   const rows: Cell[][] = DELTA_METRIC_IDS.map((metric) => {
     const h = result.deltaHalos[metric];
     const noData = h.noData;
     const aOk = cohortHasDataFor(metric, result.cohortA);
     const bOk = cohortHasDataFor(metric, result.cohortB);
     const empty = <T>(v: T): T | null => (noData ? null : v);
+    // Rule 26: an uncalibrated delta keeps its number and interval but carries no test statistics.
+    const untested = <T>(v: T): T | null => (noData || h.uncalibrated ? null : v);
     return [
       metric,
       h.scope,
@@ -80,40 +84,43 @@ export function queryToDoc(result: QueryResult): ExportDoc {
       empty(num(h.se)),
       empty(num(h.ciLow)),
       empty(num(h.ciHigh)),
-      empty(num(h.z)),
-      empty(num(h.p)),
-      empty(num(h.pAdj)),
+      untested(num(h.z)),
+      untested(num(h.p)),
+      untested(num(h.pAdj)),
       noData ? false : h.distinguishable,
       noData,
+      h.uncalibrated,
       h.seMethod,
       h.df,
       Math.round(result.cohortA.possessions),
       Math.round(result.cohortB.possessions),
       result.reliability,
       result.warnings.join(WARN_SEP),
+      dataSource,
     ];
   });
   return {
     kind: 'query',
     ast: result.ast,
+    dataSource,
     table: { columns: QUERY_COLUMNS, rows },
     warnings: result.warnings,
     footnote: result.footnote,
-    extra: { metricScopes: result.metricScopes, inference: result.inference, reliability: result.reliability },
+    extra: { metricScopes: result.metricScopes, inference: result.inference, reliability: result.reliability, inferenceBasis: result.inferenceBasis },
   };
 }
 
 const CHEM_COLUMNS: ExportColumn[] = [
   t('source'), t('target'), t('scope'), i('sharedPossessions'), i('sharedDefPossessions'),
   d('offRtg'), d('defRtg'), d('netRtg'), d('netRtgDelta'), d('se'), d('ci95Low'), d('ci95High'), d('p'),
-  b('distinguishable'), b('noData'), b('lowSample'), b('exploratory'), t('seMethod'), d('df'),
-  b('isSubjectEdge'), d('teamBaselineNetRtg'), t('warnings'),
+  b('distinguishable'), b('noData'), b('lowSample'), b('exploratory'), b('uncalibrated'), t('seMethod'), d('df'),
+  b('isSubjectEdge'), d('teamBaselineNetRtg'), t('warnings'), t('dataSource'),
 ];
 
 /** Z for a two-sided 95% normal interval (the chemistry SE is a constant-sigma, normal approximation). */
 const Z95 = 1.959963984540054;
 
-export function chemistryToDoc(ast: QueryAST, graph: ChemistryGraphData): ExportDoc {
+export function chemistryToDoc(ast: QueryAST, graph: ChemistryGraphData, dataSource: DataSource): ExportDoc {
   const warnings = [graph.inference?.note, graph.footnote].filter((w): w is string => Boolean(w));
   const rows: Cell[][] = graph.edges.map((e) => {
     const delta = num(e.netRtgDelta);
@@ -137,41 +144,45 @@ export function chemistryToDoc(ast: QueryAST, graph: ChemistryGraphData): Export
       noData,
       e.lowSample,
       e.exploratory === true,
+      e.uncalibrated === true,
       e.seMethod ?? 'constant_sigma',
       null,
       e.isSubjectEdge,
       num(graph.teamBaselineNetRtg),
       warnings.join(WARN_SEP),
+      dataSource,
     ];
   });
   return {
     kind: 'chemistry',
     ast,
+    dataSource,
     table: { columns: CHEM_COLUMNS, rows },
     warnings,
     footnote: graph.footnote,
-    extra: { inference: graph.inference ?? null, minEdgePossessions: graph.minEdgePossessions, subjectPlayerId: graph.subjectPlayerId },
+    extra: { inferenceBasis: graph.inferenceBasis ?? null, inference: graph.inference ?? null, minEdgePossessions: graph.minEdgePossessions, subjectPlayerId: graph.subjectPlayerId },
   };
 }
 
 const RIBBON_COLUMNS: ExportColumn[] = [
   t('stintId'), t('gameId'), t('gameDate'), i('period'), d('startSec'), d('endSec'), d('durationSec'),
   i('possessions'), i('defPossessions'), d('pace'), d('offRtg'), d('defRtg'), d('netRtg'), d('scoreDiff'),
-  b('matchesCohortA'), t('lineupIds'), t('contextFlags'), t('warnings'),
+  b('matchesCohortA'), t('lineupIds'), t('contextFlags'), t('warnings'), t('dataSource'),
 ];
 
-export function ribbonsToDoc(ast: QueryAST, data: StintRibbonData): ExportDoc {
+export function ribbonsToDoc(ast: QueryAST, data: StintRibbonData, dataSource: DataSource): ExportDoc {
   const warnings = [data.footnote].filter(Boolean);
   const rows: Cell[][] = data.gameSegments.map((s) => [
     s.stintId, s.gameId, s.gameDate, s.period, num(s.startSec), num(s.endSec), num(s.durationSec),
     Math.round(s.possessions), Math.round(s.defPossessions), num(s.pace), num(s.offRtg),
     // Null (no defensive possessions) stays an empty cell, never 0.
     num(s.defRtg), num(s.netRtg), num(s.scoreDiff), s.matchesCohortA,
-    s.lineupIds.join(';'), s.contextFlags.join(';'), warnings.join(WARN_SEP),
+    s.lineupIds.join(';'), s.contextFlags.join(';'), warnings.join(WARN_SEP), dataSource,
   ]);
   return {
     kind: 'ribbons',
     ast,
+    dataSource,
     table: { columns: RIBBON_COLUMNS, rows },
     warnings,
     footnote: data.footnote,
@@ -201,7 +212,7 @@ export function* csvChunks(table: ExportTable): Generator<string> {
 
 export function* jsonChunks(doc: ExportDoc): Generator<string> {
   const { columns, rows } = doc.table;
-  yield `{"kind":${JSON.stringify(doc.kind)},"ast":${JSON.stringify(doc.ast)},"warnings":${JSON.stringify(doc.warnings)},`;
+  yield `{"kind":${JSON.stringify(doc.kind)},"ast":${JSON.stringify(doc.ast)},"dataSource":${JSON.stringify(doc.dataSource)},"warnings":${JSON.stringify(doc.warnings)},`;
   yield `"footnote":${JSON.stringify(doc.footnote)},"extra":${JSON.stringify(doc.extra)},`;
   yield `"columns":${JSON.stringify(columns)},"rows":[`;
   let first = true;
@@ -321,10 +332,11 @@ export function registerExportRoutes(app: FastifyInstance, deps: ExportRouteDeps
       ast = deps.parseAstParam(q.ast);
       gameId = q.gameId;
     }
+    const { source } = deps.runner.datasetInfo;
     let doc: ExportDoc;
-    if (kind === 'query') doc = queryToDoc(await deps.runner.executeQuery(ast, { signal }));
-    else if (kind === 'chemistry') doc = chemistryToDoc(ast, await deps.runner.executeChemistryQuery(ast, { signal }));
-    else doc = ribbonsToDoc(ast, await deps.runner.executeRibbonQuery(ast, gameId, { signal }));
+    if (kind === 'query') doc = queryToDoc(await deps.runner.executeQuery(ast, { signal }), source);
+    else if (kind === 'chemistry') doc = chemistryToDoc(ast, await deps.runner.executeChemistryQuery(ast, { signal }), source);
+    else doc = ribbonsToDoc(ast, await deps.runner.executeRibbonQuery(ast, gameId, { signal }), source);
     if (doc.table.rows.length > deps.maxRows) {
       throw new ApiError(413, `Export exceeds the ${deps.maxRows}-row cap (EXPORT_MAX_ROWS); narrow the query`);
     }

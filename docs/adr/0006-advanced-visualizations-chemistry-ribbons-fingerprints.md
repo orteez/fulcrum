@@ -1,8 +1,10 @@
 # ADR-0006: Chemistry Graph, Stint Ribbons & Outlier Fingerprint Strips
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0019, ADR-0028)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+
+> **Amendments:** ADR-0019 changed the statistics behind these views (empirical-Bayes percentiles with leave-one-out baselines, chemistry deltas against the complement with intervals), and ADR-0028 restricts chemistry teammates and ribbons to the subject's tenure.
 
 ## Context
 

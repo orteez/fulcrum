@@ -10,7 +10,7 @@ Monorepo built with **pnpm**, strict **TypeScript**, **DuckDB + Parquet**, **Fas
 | --- | --- |
 | `@fulcrum/core` | Universal sport-agnostic `Stint` / `SportEvent` Zod schemas, `SportPlugin` interface + `NBAPlugin`, URL-serializable `QueryAST` (v1), safe custom metric expression parser (no `eval()`), chart data transforms, and dual NL → AST semantic compiler. |
 | `@fulcrum/engine` | DuckDB + Parquet OLAP engine (`@duckdb/node-api`), deterministic synthetic NBA dataset generator (with causal teammate chemistry effects), safe AST → SQL compiler (`list_has_all`, `list_has_any`), and independent brute-force TypeScript reference oracle. |
-| `@fulcrum/ingest` | Real-data ingestion: `DatasetAdapter` interface, lineup/stint builder, reference NBA play-by-play CSV adapter, shot-quality prior and the `pnpm ingest` CLI (ADR-0024). |
+| `@fulcrum/ingest` | Real-data ingestion: `DatasetAdapter` interface, lineup/stint builder, NBA play-by-play CSV adapters (`nba-csv`, `nba-live`), shot-quality prior and the `pnpm ingest` CLI (ADR-0024). |
 | `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query`, `/api/chemistry`, `/api/ribbons` (`GET` & `POST`), `/api/export`, and an OpenAPI 3.1 document at `/api/openapi.json`, plus optional static SPA hosting for single-container self-hosting. |
 | `@fulcrum/web` | Responsive Desktop **Workbench Mode** & Mobile **Card Mode** UI featuring the NL → Filter Chip bar, expandable Power-User AST Workbench, **WOWY Delta Court**, **Luck-Adjusted Split Card**, **Outlier Fingerprint Strip** (16-metric percentile strip), **Interactive Chemistry Graph** (force-directed click-to-toggle network), **Stint Ribbons** (game/season timeline + lineup continuity bands), and 1-click SVG / 2× PNG Broadcast Card export. |
 | `@fulcrum/eval` | Automated self-evaluation suite producing quantitative measurables (`eval-report.json`) for OLAP latency, oracle accuracy, NL compiler accuracy, API health, Chemistry/Ribbons parity, and **ADR governance**. |
@@ -107,6 +107,8 @@ See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are
 
 **Config parsing is fail-fast and consistent.** For every numeric variable above (engine and API alike), unset or blank means "use the default"; any other value that is not a valid positive integer (or `0` where `0` is documented, i.e. `RATE_LIMIT_PER_MIN` and `QUERY_CACHE_SIZE`) stops startup with an error naming the variable. A typo never silently becomes the default.
 
+`/api/meta` returns the same value as `dataSource`; the UI header, the SVG/PNG card and every data export label it, so synthetic numbers next to real names are never unmarked (ADR-0010).
+
 AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list; `sport` is at most 32 characters and is never echoed in errors or logs. `/api/health` returns `{status, dataset: {source}}` (`synthetic`, `external` or `ingested`) and `503 {status: "degraded"}` when DuckDB is unreachable; the manifest version, cache/governor stats and `dataset.warnings` (e.g. an external dataset without a `MANIFEST.json`, which is trusted by file magic only and never auto-migrated) need `HEALTH_DETAIL=1` and `?detail=1`.
 
 **Production data path.** Seeding inside server boot takes roughly 10-25 s at the default scale (measured 9-27 s on a 12-core machine under load; ~8 s idle) before the port opens, and about 10x that at 9x scale (~100 s measured once). There is no environment or CLI scale knob: scale is the `games` option of the generator (default `168` games, seed `20260421`), reachable only programmatically (`ensureDataset(dir, { generate: { games, seed } })` / `writeDatasetToParquet(dir, { games, seed })`); the default is the dataset pinned by the content golden (ADR-0010). In production run the init step once instead (idempotent, lock-protected, atomic): `docker run --rm -v fulcrum-data:/app/data fulcrum:local node packages/engine/dist/seed.js` (`--force` to regenerate). `docker-compose.yml` uses a named volume, `init: true` and `stop_grace_period: 60s` (a SIGTERM mid-seed needs time to abort and clean up), a read-only root filesystem, dropped capabilities, resource limits (`mem_limit: 3g`: DuckDB 1 GiB + the 512 MiB `/tmp` tmpfs that the cgroup also charges + Node + headroom) and a loopback-only port binding by default (`BIND_ADDR=0.0.0.0` to expose; if you bind-mount a host directory instead of the volume, `chown -R 1000:1000` it first).
@@ -119,6 +121,14 @@ No real data ships with Fulcrum and nothing is downloaded or scraped. You supply
 pnpm ingest nba-csv path/to/source-dir --out ./data --force
 # then restart the server: a running one keeps the old data in memory
 ```
+
+The uncertainty constants behind the constant-sigma intervals were measured on the synthetic generator. On any other data, measure them first; until then those numbers are shown muted and are never flagged (ADR-0019 Amendment B):
+
+```bash
+pnpm calibrate ./data   # writes ./data/CALIBRATION.json; restart the server
+```
+
+It needs at least 30 games and 1000 stints.
 
 `--out` defaults to `DATA_DIR`, then `./data`. Without `--force` a non-empty directory is left alone. The write is atomic with a `MANIFEST.json` (`source: "ingested"`); if it is interrupted mid-commit the server refuses to boot until you re-run it.
 
@@ -135,6 +145,24 @@ A directory of five CSV files with header rows (a complete fabricated example is
 | `pbp.csv` | `game_id,seq,period,clock,event_type,team_id,player_id,player_in_id,made,points,x,y` |
 
 `seq` orders rows within a game. `clock` is time remaining (`M:SS` or `M:SS.f`; periods past 4 are 5-minute overtimes). `event_type` is `shot` (`made` 0/1, `points` 2/3, `x` -25..25 and `y` 0..47 in half-court feet with the hoop at `0,4.75`), `free_throw` (`made`), `turnover`, `rebound` (`player_id` may be empty), or `substitution` (`player_id` leaves, `player_in_id` enters).
+
+`points` is authoritative: a shot whose coordinates sit on the other side of the three-point line is moved to the matching zone, and ingest reports how many. `home_team_id` becomes the `home` filter, and `season` can be filtered ("2025-26 season") ([ADR-0029](docs/adr/0029-real-data-shot-value-home-and-season.md)).
+
+### The `nba-live` layout
+
+NBA live play-by-play as published by [shufinskiy/nba_data](https://github.com/shufinskiy/nba_data): `cdnnba_<year>.csv` (the plays) with `shotdetail_<year>.csv` (dates, home team, full names), plus the `_po_` pair for playoffs, where `2025` means 2025-26. Put them in one directory, or one folder below it (as the archives unpack). The repository's code is Apache-2.0; the data is the NBA's, so check you may use it. Keep it outside this repository.
+
+```bash
+mkdir -p ~/nba-source && cd ~/nba-source
+for n in cdnnba_2025 cdnnba_po_2025 shotdetail_2025 shotdetail_po_2025; do
+  curl -sSfL https://github.com/shufinskiy/nba_data/raw/main/datasets/$n.tar.xz | tar -xJ
+done
+cd - && pnpm ingest nba-live ~/nba-source --out ~/nba-dataset
+pnpm calibrate ~/nba-dataset
+DATA_DIR=~/nba-dataset pnpm dev
+```
+
+One season takes about 75 s and 1.6 GB of memory to ingest. Limits: period-start lineups are inferred, positions and jersey numbers are blank, and games that cannot be reconstructed are skipped with a warning (7 of 1290 in 2025-26); ingest fails if more than 5% are.
 
 Other layouts need their own `DatasetAdapter` (`packages/ingest/src/types.ts`).
 
@@ -170,7 +198,7 @@ pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 - **Luck Calibration**: out-of-sample expected points over 5 seeds - gate: `|pooled z| < 2.5`, true-skill residual slope within `[-0.05, 0.3 x zone-only control]`, calibration slope in `(0.8, 1.2)`, shooter `z^2 < 1.5`, zero own-game leakage, stint xPts = shot xPts + `0.8 x FTA`
 - **Expected-Rating SE Calibration**: the SE constants (`X_RATING_SIGMA 46`, `X_NET_RATING_SIGMA 65`, `PACE_SIGMA_PER_SQRT_POSS 18`) against generator stints - gate: pooled per-possession SD within `3%` of 46, and the empirical SD of expected-net-rating differences between disjoint cohorts over the claimed `65 / sqrt(poss)` in `(0.95, 1.05)`
 - **Dataset Content Golden** (ADR-0010): canonical sha256 of the seeded dataset (`generateNbaDataset(168 games, seed 20260421)`) equals the pinned `GOLDEN_DATASET_DIGEST`, `GENERATOR_VERSION` equals the golden's, and the evaluated data directory's manifest was written by this generator version
-- **NL -> AST Compiler & URL Codec**: every one of the 26 golden queries must parse **exactly** (`nlExact === total`; the only exception is an explicit, reviewed `NL_EXPECTED_FAILURES` allowlist in `run-eval.ts`, empty by default), plus `100%` Zod-valid and lossless codec round trip and all 11 NL transparency cases (ADR-0020)
+- **NL -> AST Compiler & URL Codec**: every one of the 31 golden queries must parse **exactly** (`nlExact === total`; the only exception is an explicit, reviewed `NL_EXPECTED_FAILURES` allowlist in `run-eval.ts`, empty by default), plus `100%` Zod-valid and lossless codec round trip and all 11 NL transparency cases (ADR-0020)
 - **API End-to-End Audit**: Fastify route tests (incl. 400/500 split and request ids) on an uncached runner, 4 passes - gate: `100%` pass on every pass and `p95 < 100ms`
 - **ADR Governance Audit**: sequential ADRs, metadata, sections, `INDEX.md` parity, and every concrete `packages/...` / `apps/...` path in an ADR, `AGENTS.md`, `README.md`, `CLAUDE.md`, `GEMINI.md` or the Copilot instructions exists - gate: `100%`
 - **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency and pair oracle parity - gate: `p95 < 100ms` (10 samples after warm-up) and exact match
@@ -183,20 +211,21 @@ Unit-level companions (vitest): `oracle-independence.test.ts` (the oracle and `o
 
 Measured with `pnpm eval:scale` (not part of `pnpm check`; see [ADR-0026](./docs/adr/0026-measured-scale-benchmark-and-scaling-decision.md) for hardware, DuckDB settings and the full tables). Defaults: DuckDB 1 GB / 4 threads, 8 query slots.
 
-| Scale | Stints | Seed | Load | DuckDB RAM | Cold query p50 / p95 | Cold 12-parallel mixed p95 |
+| Scale | Stints | Load | DuckDB RAM | Cold query p50 / p95 | Cold chemistry p50 / p95 | Cold 12-parallel mixed p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1x | 12k | 8.9 s | 0.14 s | 22 MiB | 28 / 38 ms | 458 ms |
-| 10x | 121k | 89 s | 0.45 s | 177 MiB | 151 / 276 ms | 1.5 s |
-| 50x | 605k | 575 s | 1.05 s | 865 MiB | 713 / 1,418 ms | 6.7 s (20 requests shed with 503) |
+| 1x | 12k | 0.18 s | 22 MiB | 23 / 29 ms | 8 / 10 ms | 0.16 s |
+| 10x | 121k | 0.70 s | 177 MiB | 80 / 126 ms | 20 / 27 ms | 0.61 s |
+| league (30 teams, 17-man rosters) | 94k | 0.77 s | 134 MiB | 47 / 71 ms | 13 / 16 ms | 0.32 s |
+| 50x | 605k | 2.6 s | 658 MiB | 323 / 505 ms | 45 / 56 ms | 2.6 s |
 
-Repeated (cached) queries stay under ~1.3 ms p95 at every scale. Cold query latency grows linearly with rows, so the interactive 100 ms gate holds to roughly 3x the default dataset, and the default 1 GB DuckDB limit runs out near 55x. Run it yourself:
+Repeated (cached) queries have a p95 of a few ms or less. Cold query latency still grows linearly with rows. Run it yourself:
 
 ```bash
-pnpm eval:scale                                          # 1x and 10x, checked against packages/eval/scale-thresholds.json
+pnpm eval:scale                                          # 1x, 10x and league, checked against packages/eval/scale-thresholds.json
 SCALE_MULTIPLIERS=1,10,50 SCALE_REUSE_DATA=1 pnpm eval:scale   # bigger run, dataset kept for re-runs
 ```
 
-A nightly job (`.github/workflows/nightly-scale.yml`) runs 1x and 10x and uploads `scale-report.json`.
+A nightly job (`.github/workflows/nightly-scale.yml`) runs 1x, 10x and the league scenario and uploads `scale-report.json`.
 
 ## CI
 

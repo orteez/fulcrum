@@ -1,5 +1,5 @@
-import { getSportPlugin, type PlayerMeta, type QueryAST, type SportPlugin } from '@fulcrum/core';
-import { compileFilterNodeToSql, compileQueryAstToSql, type CompiledWowySql } from '../sql-compiler.js';
+import { getSportPlugin, type QueryAST, type SportPlugin } from '@fulcrum/core';
+import { compileFilterNodeToSql, compileQueryAstToSql, tenureSql, type CompiledWowySql } from '../sql-compiler.js';
 import { ratioSumsSql } from './aggregates.js';
 import { RIBBON_GAME_WINDOW } from './constants.js';
 import { shotEventsSql, sqlWordList } from './shot-sql.js';
@@ -23,8 +23,10 @@ export class CohortSqlBuilder {
     private readonly teamId: string,
     private readonly shortName: (id: string) => string,
     private readonly plugin: SportPlugin = getSportPlugin(ast.sport),
+    /** The subject's tenure games with `teamId`; `null` = all of them (ADR-0028). */
+    private readonly gameIds: readonly string[] | null = null,
   ) {
-    this.compiled = compileQueryAstToSql(ast, teamId, shortName);
+    this.compiled = compileQueryAstToSql(ast, teamId, shortName, undefined, gameIds);
   }
 
   /* ----------------------------- query endpoint ----------------------------- */
@@ -177,7 +179,7 @@ export class CohortSqlBuilder {
           SUM(CASE WHEN ${c.offenseAWhere} THEN possessions ELSE 0 END) AS ca_off_poss,
           SUM(CASE WHEN ${c.offenseAWhere} THEN points ELSE 0 END) AS ca_off_pts
         FROM stints
-        WHERE offense_team_id = '${safeTeam}'
+        WHERE offense_team_id = '${safeTeam}'${tenureSql(this.gameIds)}
         GROUP BY game_id, game_date, defense_team_id
       ),
       def_g AS (
@@ -188,7 +190,7 @@ export class CohortSqlBuilder {
           SUM(CASE WHEN ${c.defenseAWhere} THEN possessions ELSE 0 END) AS ca_def_poss,
           SUM(CASE WHEN ${c.defenseAWhere} THEN points ELSE 0 END) AS ca_def_pts
         FROM stints
-        WHERE defense_team_id = '${safeTeam}'
+        WHERE defense_team_id = '${safeTeam}'${tenureSql(this.gameIds)}
         GROUP BY game_id
       )
       SELECT o.game_id, o.game_date, o.opp_id, o.is_playoffs,
@@ -205,7 +207,7 @@ export class CohortSqlBuilder {
   gameSegments(gameId: string): string {
     const safeTeam = sqlEscape(this.teamId);
     const safeGid = sqlEscape(gameId);
-    const compiledO = compileQueryAstToSql(this.ast, this.teamId, this.shortName, 'o');
+    const compiledO = compileQueryAstToSql(this.ast, this.teamId, this.shortName, 'o', this.gameIds);
     return `
         SELECT o.stint_id, o.game_id, o.game_date, o.period, o.start_sec, o.duration_sec,
           o.offense_ids, o.possessions AS off_poss, o.points AS off_pts,
@@ -230,84 +232,45 @@ export interface ChemistrySql {
   offense: string;
   defense: string;
   shots: string;
-  /** Unordered roster pairs; index `i` is the `e_${i}_...` column group. */
-  pairs: Array<[string, string]>;
 }
 
 /**
- * Single-scan conditional aggregation across every roster node and pair. Column aliases are numeric
- * (`n_${idx}_...`, `e_${idx}_...`), never entity ids (AGENTS.md rule 6).
+ * The subject team's totals per on-court lineup (one row per distinct id list), for each side. Node and pair
+ * sums are folded from these rows in `chemistry.ts`: a roster has ~hundreds of lineups but, at 17 players,
+ * 136 pairs, and one conditional aggregate column per pair made the statement scale with the pair count
+ * (ADR-0026, amendment).
  */
 export function buildChemistrySql(
   ast: QueryAST,
   teamId: string,
-  teamPlayers: readonly PlayerMeta[],
   plugin: SportPlugin = getSportPlugin(ast.sport),
+  /** The subject's tenure games with `teamId`; `null` = all of them (ADR-0028). */
+  gameIds: readonly string[] | null = null,
 ): ChemistrySql {
   const offFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'offense')}` : '';
   const defFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'defense')}` : '';
   const evtFilter = ast.filter ? ` AND ${compileFilterNodeToSql(ast.filter, 'event')}` : '';
   const safeTeam = sqlEscape(teamId);
-
-  const nodeSelectCols = teamPlayers
-    .map((p, idx) => {
-      const pid = sqlEscape(p.id);
-      return `
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${idx}_op,
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${idx}_opt,
-          COALESCE(SUM(CASE WHEN list_has(offense_ids, '${pid}') THEN fga ELSE 0 END), 0) AS n_${idx}_fga
-        `;
-    })
-    .join(',');
-
-  const nodeDefCols = teamPlayers
-    .map((p, idx) => {
-      const pid = sqlEscape(p.id);
-      return `
-          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN possessions ELSE 0 END), 0) AS n_${idx}_dp,
-          COALESCE(SUM(CASE WHEN list_has(defense_ids, '${pid}') THEN points ELSE 0 END), 0) AS n_${idx}_dpt
-        `;
-    })
-    .join(',');
-
-  const pairs: Array<[string, string]> = [];
-  for (let i = 0; i < teamPlayers.length; i++) {
-    for (let j = i + 1; j < teamPlayers.length; j++) {
-      pairs.push([teamPlayers[i]!.id, teamPlayers[j]!.id]);
-    }
-  }
-
-  const pairCols = (col: 'offense_ids' | 'defense_ids', poss: string, pts: string) =>
-    pairs
-      .map(([a, b], idx) => {
-        const sa = sqlEscape(a);
-        const sb = sqlEscape(b);
-        return `
-          COALESCE(SUM(CASE WHEN list_has_all(${col}, ['${sa}','${sb}']) THEN possessions ELSE 0 END), 0) AS e_${idx}_${poss},
-          COALESCE(SUM(CASE WHEN list_has_all(${col}, ['${sa}','${sb}']) THEN points ELSE 0 END), 0) AS e_${idx}_${pts}
-        `;
-      })
-      .join(',');
+  const tenure = tenureSql(gameIds);
 
   return {
     offense: `
-        SELECT COALESCE(SUM(possessions), 0) AS base_op, COALESCE(SUM(points), 0) AS base_opt,
-          ${nodeSelectCols}, ${pairCols('offense_ids', 'op', 'opt')}
+        SELECT offense_ids AS lineup_ids, SUM(possessions) AS poss, SUM(points) AS pts, SUM(fga) AS fga
         FROM stints
-        WHERE offense_team_id = '${safeTeam}'${offFilter}
+        WHERE offense_team_id = '${safeTeam}'${tenure}${offFilter}
+        GROUP BY offense_ids
       `,
     defense: `
-        SELECT COALESCE(SUM(possessions), 0) AS base_dp, COALESCE(SUM(points), 0) AS base_dpt,
-          ${nodeDefCols}, ${pairCols('defense_ids', 'dp', 'dpt')}
+        SELECT defense_ids AS lineup_ids, SUM(possessions) AS poss, SUM(points) AS pts
         FROM stints
-        WHERE defense_team_id = '${safeTeam}'${defFilter}
+        WHERE defense_team_id = '${safeTeam}'${tenure}${defFilter}
+        GROUP BY defense_ids
       `,
     shots: `
         SELECT actor_id, COUNT(*) AS shots
         FROM events
-        WHERE team_id = '${safeTeam}' AND ${shotEventsSql(plugin)}${evtFilter}
+        WHERE team_id = '${safeTeam}'${tenure} AND ${shotEventsSql(plugin)}${evtFilter}
         GROUP BY actor_id
       `,
-    pairs,
   };
 }

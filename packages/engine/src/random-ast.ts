@@ -23,6 +23,9 @@ export function createSeededRng(seed: number): () => number {
 const RANGE_FIELDS = ['score_diff', 'period', 'duration_sec', 'possessions'] as const;
 const DATES = ['2025-11-15', '2025-12-31', '2026-02-01', '2026-03-15', '2026-04-20'] as const;
 
+/** Mostly includes the generators' season, sometimes one a single-season dataset does not have. */
+const SEASON_SETS = [['2025-26'], ['2024-25', '2025-26'], ['2025-26', '2026-27'], ['2024-25']] as const;
+
 function pick<T>(items: readonly T[], rng: () => number): T {
   return items[Math.floor(rng() * items.length)]!;
 }
@@ -38,7 +41,7 @@ function shuffled<T>(items: readonly T[], rng: () => number): T[] {
 
 function randomLeaf(players: readonly PlayerMeta[], rng: () => number, plugin: SportPlugin): FilterNode {
   const fuzz = plugin.fuzz;
-  const kind = Math.floor(rng() * 4);
+  const kind = Math.floor(rng() * 5);
   if (kind === 0) {
     return { type: 'context', flag: pick(fuzz.contextFlags, rng), value: rng() < 0.6 };
   }
@@ -67,6 +70,9 @@ function randomLeaf(players: readonly PlayerMeta[], rng: () => number, plugin: S
       ...(mode !== 1 ? { min: base } : {}),
       ...(mode !== 0 ? { max: base + span } : {}),
     };
+  }
+  if (kind === 4) {
+    return { type: 'season', seasons: [...pick(SEASON_SETS, rng)] };
   }
   if (kind === 2) {
     const n = 1 + Math.floor(rng() * 2);

@@ -40,6 +40,8 @@ export interface ScaleRunConfig {
 
 export interface ScaleRunReport {
   multiplier: number;
+  /** Set for the league-shaped run (30 teams, 17-man rosters), which has its own thresholds. */
+  scenario?: 'league';
   games: number;
   status: 'ok' | 'load_failed' | 'crashed' | 'generate_failed';
   failure?: string;
@@ -187,6 +189,8 @@ export interface ScaleThresholds {
   note?: string;
   /** Keyed by multiplier (`"1"`, `"10"`); each value maps a metric to its inclusive upper bound. */
   multipliers: Record<string, Partial<Record<ThresholdMetric, number>>>;
+  /** Bounds for the league-shaped run. */
+  league?: Partial<Record<ThresholdMetric, number>>;
 }
 
 export function parseThresholds(value: unknown): ScaleThresholds {
@@ -199,8 +203,7 @@ export function parseThresholds(value: unknown): ScaleThresholds {
   }
   const known = new Set<string>(THRESHOLD_METRICS);
   const multipliers: ScaleThresholds['multipliers'] = {};
-  for (const [mult, metricsRaw] of Object.entries(multipliersRaw as Record<string, unknown>)) {
-    if (!/^\d+$/.test(mult)) throw new Error(`scale thresholds: multiplier key "${mult}" is not a positive integer`);
+  const parseBounds = (mult: string, metricsRaw: unknown): Partial<Record<ThresholdMetric, number>> => {
     if (metricsRaw === null || typeof metricsRaw !== 'object' || Array.isArray(metricsRaw)) {
       throw new Error(`scale thresholds: "${mult}" must map metric names to numbers`);
     }
@@ -212,9 +215,18 @@ export function parseThresholds(value: unknown): ScaleThresholds {
       }
       entry[metric as ThresholdMetric] = bound;
     }
-    multipliers[mult] = entry;
+    return entry;
+  };
+  for (const [mult, metricsRaw] of Object.entries(multipliersRaw as Record<string, unknown>)) {
+    if (!/^\d+$/.test(mult)) throw new Error(`scale thresholds: multiplier key "${mult}" is not a positive integer`);
+    multipliers[mult] = parseBounds(mult, metricsRaw);
   }
-  return { version: 1, ...(typeof obj['note'] === 'string' ? { note: obj['note'] } : {}), multipliers };
+  return {
+    version: 1,
+    ...(typeof obj['note'] === 'string' ? { note: obj['note'] } : {}),
+    multipliers,
+    ...(obj['league'] !== undefined ? { league: parseBounds('league', obj['league']) } : {}),
+  };
 }
 
 /** The measured value of one threshold metric for a run, or `null` when it was not measured. */
@@ -254,6 +266,10 @@ export interface ThresholdViolation {
   message: string;
 }
 
+function runLabel(run: ScaleRunReport): string {
+  return run.scenario ?? `${run.multiplier}x`;
+}
+
 /**
  * Compares a report with the checked-in thresholds. Only multipliers present in BOTH are checked (a local
  * 100x run has no entry and passes). A run that did not finish (`status !== 'ok'`) or a bounded metric that
@@ -262,7 +278,8 @@ export interface ThresholdViolation {
 export function checkThresholds(report: ScaleReport, thresholds: ScaleThresholds): ThresholdViolation[] {
   const violations: ThresholdViolation[] = [];
   for (const run of report.runs) {
-    const limits = thresholds.multipliers[String(run.multiplier)];
+    const label = runLabel(run);
+    const limits = run.scenario === 'league' ? thresholds.league : thresholds.multipliers[String(run.multiplier)];
     if (!limits) continue;
     if (run.status !== 'ok') {
       violations.push({
@@ -270,7 +287,7 @@ export function checkThresholds(report: ScaleReport, thresholds: ScaleThresholds
         metric: 'status',
         actual: null,
         limit: null,
-        message: `${run.multiplier}x: run did not complete (${run.status}${run.failure ? `: ${run.failure}` : ''})`,
+        message: `${label}: run did not complete (${run.status}${run.failure ? `: ${run.failure}` : ''})`,
       });
       continue;
     }
@@ -279,14 +296,14 @@ export function checkThresholds(report: ScaleReport, thresholds: ScaleThresholds
       if (limit === undefined) continue;
       const actual = metricValue(run, metric);
       if (actual === null) {
-        violations.push({ multiplier: run.multiplier, metric, actual, limit, message: `${run.multiplier}x ${metric}: not measured (limit ${limit})` });
+        violations.push({ multiplier: run.multiplier, metric, actual, limit, message: `${label} ${metric}: not measured (limit ${limit})` });
       } else if (actual > limit) {
         violations.push({
           multiplier: run.multiplier,
           metric,
           actual,
           limit,
-          message: `${run.multiplier}x ${metric}: ${fmt(actual)} exceeds limit ${fmt(limit)}`,
+          message: `${label} ${metric}: ${fmt(actual)} exceeds limit ${fmt(limit)}`,
         });
       }
     }
@@ -327,7 +344,7 @@ export function renderMarkdown(report: ScaleReport, violations: readonly Thresho
   lines.push('| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
   for (const r of report.runs) {
     lines.push(
-      `| ${r.multiplier}x | ${r.games} | ${r.rows?.stints ?? 'n/a'} | ${r.rows?.events ?? 'n/a'} | ${mb(r.parquetBytes?.total)} | ${fmt(r.generateMs === null ? null : r.generateMs / 1000)} | ${fmt(r.loadMs === null ? null : r.loadMs / 1000, 2)} | ${fmt(r.rssAfterLoadMb)} | ${fmt(r.peakRssMb)} | ${fmt(r.duckdbMemoryMb)} | ${r.status}${r.failure ? ` (${r.failure.slice(0, 80)})` : ''} |`,
+      `| ${runLabel(r)} | ${r.games} | ${r.rows?.stints ?? 'n/a'} | ${r.rows?.events ?? 'n/a'} | ${mb(r.parquetBytes?.total)} | ${fmt(r.generateMs === null ? null : r.generateMs / 1000)} | ${fmt(r.loadMs === null ? null : r.loadMs / 1000, 2)} | ${fmt(r.rssAfterLoadMb)} | ${fmt(r.peakRssMb)} | ${fmt(r.duckdbMemoryMb)} | ${r.status}${r.failure ? ` (${r.failure.slice(0, 80)})` : ''} |`,
     );
   }
   lines.push('');
@@ -337,7 +354,7 @@ export function renderMarkdown(report: ScaleReport, violations: readonly Thresho
   lines.push('| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const r of report.runs) {
     lines.push(
-      `| ${r.multiplier}x | ${cell(r, 'query', 'cold')} | ${cell(r, 'query', 'warm')} | ${cell(r, 'chemistry', 'cold')} | ${cell(r, 'chemistry', 'warm')} | ${cell(r, 'ribbons', 'cold')} | ${cell(r, 'ribbons', 'warm')} | ${cell(r, 'mixed', 'cold')} | ${cell(r, 'mixed', 'warm')} |`,
+      `| ${runLabel(r)} | ${cell(r, 'query', 'cold')} | ${cell(r, 'query', 'warm')} | ${cell(r, 'chemistry', 'cold')} | ${cell(r, 'chemistry', 'warm')} | ${cell(r, 'ribbons', 'cold')} | ${cell(r, 'ribbons', 'warm')} | ${cell(r, 'mixed', 'cold')} | ${cell(r, 'mixed', 'warm')} |`,
     );
   }
   lines.push('');
@@ -347,7 +364,7 @@ export function renderMarkdown(report: ScaleReport, violations: readonly Thresho
   lines.push('| ---: | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: | --- |');
   for (const r of report.runs) {
     lines.push(
-      `| ${r.multiplier}x | ${r.counts.ok} | ${r.counts.errors} | ${r.counts.timeouts} | ${r.counts.overloaded} | ${r.config.memoryLimit} | ${r.config.threads} | ${r.config.loadMode} | ${r.config.concurrency} | ${r.config.timeoutMs} | ${r.config.iterations} | ${r.truncated.length ? r.truncated.join(', ') : 'no'} |`,
+      `| ${runLabel(r)} | ${r.counts.ok} | ${r.counts.errors} | ${r.counts.timeouts} | ${r.counts.overloaded} | ${r.config.memoryLimit} | ${r.config.threads} | ${r.config.loadMode} | ${r.config.concurrency} | ${r.config.timeoutMs} | ${r.config.iterations} | ${r.truncated.length ? r.truncated.join(', ') : 'no'} |`,
     );
   }
   if (violations.length > 0) {

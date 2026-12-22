@@ -390,6 +390,45 @@ describe('@fulcrum/engine', () => {
     expect(edge?.netRtg).toBeCloseTo(oracle.netRtg, 4);
   });
 
+  it('matches the oracle on every chemistry pair of every team, filtered and unfiltered', async () => {
+    const filters: Array<QueryAST['filter']> = [
+      undefined,
+      { type: 'context', flag: 'vs_top10_def', value: true },
+      { type: 'range', field: 'score_diff', min: -8, max: 8 },
+    ];
+    for (const subject of ['nikola_jokic', 'stephen_curry', 'jayson_tatum', 'shai_gilgeous_alexander']) {
+      const teamId = runner.players.find((p) => p.id === subject)!.teamId;
+      for (const filter of filters) {
+        const ast = QueryASTSchema.parse({ version: 1, subjectPlayerId: subject, wowy: { withIds: [], withoutIds: [] }, filter });
+        const graph = await runner.executeChemistryQuery(ast);
+        expect(graph.edges.length).toBe(15);
+        for (const e of graph.edges) {
+          const oracle = evaluateChemistryPairWithOracle(teamId, e.source, e.target, filter, raw.stints);
+          expect(e.sharedPossessions).toBe(oracle.sharedPossessions);
+          if (e.netRtg !== null) expect(e.netRtg).toBeCloseTo(oracle.netRtg, 8);
+        }
+      }
+    }
+  });
+
+  it('clusters both fact tables by team at load without changing their rows', async () => {
+    const instance = (runner as unknown as { instance: DuckDBInstance }).instance;
+    const conn = await instance.connect();
+    try {
+      for (const [table, column, count] of [
+        ['stints', 'offense_team_id', raw.stints.length],
+        ['events', 'team_id', raw.events.length],
+      ] as const) {
+        const rows = (await conn.runAndReadAll(`SELECT ${column} AS team FROM ${table}`)).getRowObjects();
+        expect(rows.length).toBe(count);
+        const teams = rows.map((r) => String(r['team']));
+        expect(teams).toEqual([...teams].sort());
+      }
+    } finally {
+      conn.closeSync();
+    }
+  });
+
   it('computes Stint Ribbons and continuity bands under 100ms', async () => {
     const ast = QueryASTSchema.parse({
       version: 1,

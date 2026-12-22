@@ -10,6 +10,8 @@ import path from 'node:path';
 
 export const DATASET_FILES = ['teams.parquet', 'players.parquet', 'stints.parquet', 'events.parquet'] as const;
 export const MANIFEST_FILE = 'MANIFEST.json';
+/** Constants measured on the dataset by `pnpm calibrate` (ADR-0019 Amendment B); not part of the dataset. */
+export const CALIBRATION_FILE = 'CALIBRATION.json';
 /** Bumped when the Parquet column contract changes incompatibly. */
 export const DATASET_SCHEMA_VERSION = 1;
 /** Bumped whenever the synthetic generator would emit different rows for the same seed. */
@@ -36,7 +38,7 @@ export interface DatasetManifest {
   adapter?: { name: string; version: string };
   /** sha256 over the adapter's source file names and contents. */
   sourceDigest?: string;
-  shotQualityModel?: { name: string; version: string };
+  shotQualityModel?: { name: string; version: string; shooterTalent?: boolean };
 }
 
 export class DatasetError extends Error {
@@ -296,6 +298,7 @@ export function clearIngestInProgress(dataDir: string): void {
 export function removeDatasetFiles(dataDir: string): void {
   fs.rmSync(path.join(dataDir, MANIFEST_FILE), { force: true });
   for (const f of DATASET_FILES) fs.rmSync(path.join(dataDir, f), { force: true });
+  fs.rmSync(path.join(dataDir, CALIBRATION_FILE), { force: true });
   clearSeedInProgress(dataDir);
   clearIngestInProgress(dataDir);
 }

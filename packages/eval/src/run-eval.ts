@@ -19,6 +19,10 @@ import {
   simulateGlobalNullInference,
   simulateKnownShiftDetection,
   simulateXRatingSeCalibration,
+  simulateSigmaRecovery,
+  estimateSigmas,
+  regulationDurationSec,
+  RATING_SIGMA,
   X_NET_RATING_SIGMA,
   X_RATING_SIGMA,
   PACE_SIGMA_PER_SQRT_POSS,
@@ -58,6 +62,7 @@ import { measureLatencyP95 } from './latency.js';
 import { runIngestGate } from './gates/ingest.js';
 import { runApiContractGate } from './gates/api-contract.js';
 import { runSecondSportGate } from './gates/second-sport.js';
+import { runTradedPlayerGate } from './gates/traded-player.js';
 
 function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -501,6 +506,42 @@ async function runEval() {
     });
 
     /* ---------------------------------------------------------------------- */
+    /* Gate 2e2: Calibration tool recovers known constants (ADR-0019 Amendment B) */
+    /* ---------------------------------------------------------------------- */
+    const recovery = simulateSigmaRecovery({ seed: 11 });
+    const measured = estimateSigmas(
+      oracleData.stints.map((st) => ({
+        gameId: st.game_id,
+        period: st.period,
+        startSec: st.start_sec,
+        durationSec: st.duration_sec,
+        possessions: st.possessions,
+        points: st.points,
+        expectedPoints: st.expected_points,
+      })),
+      { regulationSec: regulationDurationSec(NBAPlugin) },
+    ).sigmas;
+    const synthOff = [measured.rating / RATING_SIGMA - 1, measured.xRating / X_RATING_SIGMA - 1];
+    gates.push({
+      name: 'Uncertainty Calibration Recovery',
+      passed:
+        Math.abs(recovery.errors.rating) < 0.03 &&
+        Math.abs(recovery.errors.xRating) < 0.03 &&
+        Math.abs(recovery.errors.pace) < 0.04 &&
+        recovery.falseFlagRateMeasured > 0.03 &&
+        recovery.falseFlagRateMeasured < 0.07 &&
+        recovery.falseFlagRateBuiltIn > 0.1 &&
+        Math.abs(synthOff[0]!) < 0.03 &&
+        Math.abs(synthOff[1]!) < 0.02 &&
+        measured.pace > 14.5 &&
+        measured.pace < 16.5,
+      metric: `known-truth errors rating ${(recovery.errors.rating * 100).toFixed(1)}% / xRating ${(recovery.errors.xRating * 100).toFixed(1)}% / pace ${(recovery.errors.pace * 100).toFixed(1)}%; null false-flag rate ${(recovery.falseFlagRateMeasured * 100).toFixed(1)}% measured vs ${(recovery.falseFlagRateBuiltIn * 100).toFixed(1)}% built-in control; synthetic rating ${measured.rating.toFixed(1)}, xRating ${measured.xRating.toFixed(1)}, pace ${measured.pace.toFixed(1)}`,
+      threshold:
+        'known truth within 3/3/4%; null false-flag rate in (3%, 7%) with measured sigma and > 10% with the built-in control; synthetic rating within 3% of 112, xRating within 2% of 46, pace in (14.5, 16.5)',
+      details: { ...recovery, synthetic: measured },
+    });
+
+    /* ---------------------------------------------------------------------- */
     /* Gate 2f: Dataset Content Golden (ADR-0010) + on-disk dataset provenance */
     /* ---------------------------------------------------------------------- */
     const contentDigest = datasetContentDigest(oracleData);
@@ -520,7 +561,7 @@ async function runEval() {
     });
 
     /* ---------------------------------------------------------------------- */
-    /* Gate 3: NL → AST Compiler & URL Codec Round-Trip (26 golden cases)     */
+    /* Gate 3: NL → AST Compiler & URL Codec Round-Trip (31 golden cases)     */
     /* ---------------------------------------------------------------------- */
     let nlExact = 0;
     let urlRoundTrip = 0;
@@ -959,6 +1000,7 @@ async function runEval() {
       await app.close();
     }
 
+    gates.push(await runTradedPlayerGate());
     gates.push(await runIngestGate());
     gates.push(await runApiContractGate({ dataDir }));
     gates.push(await runSecondSportGate());
