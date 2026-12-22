@@ -185,12 +185,12 @@ Measured with `pnpm eval:scale` (not part of `pnpm check`; see [ADR-0026](./docs
 
 | Scale | Stints | Load | DuckDB RAM | Cold query p50 / p95 | Cold chemistry p50 / p95 | Cold 12-parallel mixed p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1x | 12k | 0.16 s | 22 MiB | 23 / 30 ms | 7 / 11 ms | 0.16 s |
-| 10x | 121k | 0.55 s | 177 MiB | 96 / 148 ms | 20 / 24 ms | 0.74 s |
-| league (30 teams, 17-man rosters) | 94k | 0.57 s | 134 MiB | 65 / 95 ms | 12 / 15 ms | 0.53 s |
-| 50x | 605k | 3.2 s | 681 MiB | 403 / 718 ms | 40 / 54 ms | 3.5 s |
+| 1x | 12k | 0.18 s | 22 MiB | 23 / 29 ms | 8 / 10 ms | 0.16 s |
+| 10x | 121k | 0.70 s | 177 MiB | 80 / 126 ms | 20 / 27 ms | 0.61 s |
+| league (30 teams, 17-man rosters) | 94k | 0.77 s | 134 MiB | 47 / 71 ms | 13 / 16 ms | 0.32 s |
+| 50x | 605k | 2.6 s | 658 MiB | 323 / 505 ms | 45 / 56 ms | 2.6 s |
 
-These are from the ADR-0026 amendment, on a shared 12-thread laptop (the 50x row is a single iteration). Repeated (cached) queries have a p95 of a few ms or less. Cold query latency still grows linearly with rows. Run it yourself:
+Repeated (cached) queries have a p95 of a few ms or less. Cold query latency still grows linearly with rows. Run it yourself:
 
 ```bash
 pnpm eval:scale                                          # 1x, 10x and league, checked against packages/eval/scale-thresholds.json

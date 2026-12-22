@@ -88,23 +88,32 @@ The benchmark above only adds games to 4 teams with 6-man rosters. A real league
 
 Two changes followed from it:
 
-1. **Both fact tables are clustered by team at load** (`dataset-loader.ts`: stints by `offense_team_id, game_date, ...`, events by `team_id, game_date, ...`). Load time rather than write time, so ingested, external and legacy Parquet benefit without being rewritten. This corrects the claim above that sorting would not help: it only considered date. Query and ribbon SQL did not change, so their difference below is the row order. We did not profile why DuckDB is faster on it, and no team predicate was added to cohort SQL.
-2. **Chemistry aggregates by lineup** (`GROUP BY offense_ids` / `defense_ids`) and folds node and pair sums in TypeScript, replacing one conditional SQL column per player and pair. On the same 1x and 10x data, 240 random ASTs gave byte-identical chemistry responses before and after; query and ribbon numbers differed only in floating-point summation order (relative difference at most 4e-12).
+1. **Both fact tables are clustered by team at load** (`dataset-loader.ts`: stints by `offense_team_id, game_date, ...`, events by `team_id, game_date, ...`). Load time rather than write time, so ingested, external and legacy Parquet benefit without being rewritten. This corrects the claim above that sorting would not help: it only considered date. Query and ribbon SQL did not change, so their difference below is the row order (cohort SQL already carries the ADR-0028 team predicate in both columns). We did not profile why DuckDB is faster on it.
+2. **Chemistry aggregates by lineup** (`GROUP BY offense_ids` / `defense_ids`) and folds node and pair sums in TypeScript, replacing one conditional SQL column per player and pair; the ADR-0028 tenure predicate stays on all three statements. On the same 1x, 10x and league data, random ASTs (200 / 40 / 40) gave byte-identical chemistry responses before and after; query and ribbon numbers differed only in floating-point summation order (relative difference under 5e-12).
 
 ### Measurements
 
-Same hardware as above (AMD Ryzen 5 PRO 6650U, 12 logical CPUs, 30 GiB RAM, Linux 7.2, Node v26.13.1, DuckDB v2.0.1, production defaults, 3 iterations). The machine was shared: four runs alternated before / after / before / after, each started at a 1-minute load average between 3.4 and 3.7. Load average at the end was 23.0 and 9.7 for the "before" runs and 4.6 and 3.6 for the "after" runs, so the "before" ranges are inflated by contention and the speed-up factors are upper bounds. Each cell is the range over the two runs, p50 / p95 in ms, cold.
+Same hardware as above (AMD Ryzen 5 PRO 6650U, 12 logical CPUs, 30 GiB RAM, Linux 7.2, Node v26.13.1, DuckDB v2.0.1, production defaults, 3 iterations), machine otherwise idle: 1-minute load average 0.8-1.8 at the start of each run, at most 4.8 at the end (the benchmark's own work). "Before" is the same tree with only `dataset-loader.ts`, `cohort-sql.ts` and `chemistry.ts` reverted. 1x, 10x and league ran twice each, alternating before and after; a cell with a range covers both runs. 50x ran once each. Cold, p50 / p95 in ms (p95 only for the mixed workload).
 
 | Scale | query before | query after | chemistry before | chemistry after | mixed x12 p95 before | mixed x12 p95 after |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1x | 28-34 / 38-47 | 23 / 29-30 | 31-99 / 41-160 | 7 / 11 | 214-1,181 | 157-161 |
-| 10x | 201-402 / 367-884 | 96 / 145-148 | 355-466 / 440-1,023 | 20 / 24 | 2,725-4,698 | 743-744 |
-| league | 133-155 / 234-484 | 62-65 / 91-95 | 1,294-1,400 / 1,915-2,991 | 11-12 / 14-15 | 3,330-7,593 | 436-533 |
+| 1x | 28 / 37 | 23-24 / 29-38 | 31 / 35-37 | 8 / 10 | 222-235 | 154-162 |
+| 10x | 142-144 / 225-228 | 79-80 / 123-126 | 227 / 261-266 | 20 / 25-27 | 1,373-1,414 | 605-607 |
+| league | 87-88 / 132-134 | 47 / 70-71 | 1,009-1,010 / 1,043-1,048 | 13 / 16-17 | 1,930-1,938 | 316-317 |
+| 50x | 653 / 1,052 | 323 / 505 | 631 / 854 | 45 / 56 | 5,448 | 2,642 |
 
-League ribbons went from 44-46 / 61-139 to 22 / 29-31. All four runs had 0 errors, timeouts and overloads.
+Ribbons p50 / p95: league 24 / 34-35 before, 24-25 / 31-32 after; 10x 38 / 52-53 before, 31 / 42 after. 1x, 10x and league had 0 errors, timeouts and overloads; 50x shed 4 requests with 503 before and none after.
 
-Cost of sorting at load: load time stayed under 0.6 s at 10x and league; RSS after load rose from about 350 to 473 MiB at 10x and from 344 to 402-435 MiB for the league; DuckDB table memory was unchanged at these sizes. A single-iteration 50x run after the change (load average 2.9 at start) loaded under the 1 GB limit in 3.2 s (1.05 s before), with 681 MiB DuckDB memory (865 MiB), 843 MiB RSS (980 MiB), query 403 / 718 ms and chemistry 40 / 54 ms, and no 503 (20 before). The "before" figures in that sentence are from the original run above, under different load.
+Cost of sorting at load:
+
+| Scale | load s before / after | RSS after load MiB before / after | DuckDB MiB before / after |
+| ---: | ---: | ---: | ---: |
+| 10x | 0.50 / 0.70 | 387-390 / 490-540 | 177 / 177 |
+| league | 0.61-0.62 / 0.77-0.78 | 378-404 / 439-440 | 135 / 134 |
+| 50x | 1.53 / 2.57 | 1,111 / 960 | 865 / 658 |
+
+The 50x set still loads under the default 1 GB DuckDB limit.
 
 ### What this changes
 
-The decision not to build a scaling mode stands. Cold query cost is still linear in rows. The `league` thresholds fail on both "before" runs (chemistry p95 of 1.9 s and 3.0 s against a 200 ms bound) and pass on both "after" runs.
+The decision not to build a scaling mode stands. Cold query cost still grows with rows. The `league` thresholds fail on both "before" runs (chemistry p95 1.0 s against a 200 ms bound) and pass on both "after" runs.
