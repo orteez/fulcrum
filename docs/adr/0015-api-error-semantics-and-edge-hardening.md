@@ -1,6 +1,6 @@
 # ADR-0015: API Error Semantics & Edge Hardening
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0018)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 

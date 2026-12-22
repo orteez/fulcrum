@@ -16,6 +16,7 @@ Enforce Architecture Decision Records (`docs/adr/`) with an automated validator 
 - Sequential 4-digit IDs (`0001..000N`) with no gaps or duplicates
 - Required metadata (`Status`, `Date`) and required sections (`Context`, `Decision`, `Consequences`, `Measurables & Verification`)
 - Bidirectional parity between files in `docs/adr/` and links inside `docs/adr/INDEX.md`
+- A `Status` of `Proposed`, `Accepted`, `Accepted (amended by ADR-XXXX, …)`, `Deprecated` or `Superseded by ADR-XXXX`; every record named there exists and is not the record itself, and the `INDEX.md` Status column equals the file (added 2026-12-21)
 - Every concrete backticked `packages/...` or `apps/...` path mentioned in an ADR or in `INDEX.md` exists in the repository (globs, placeholders such as `<name>`, and lines that say a file was removed/deleted/renamed are skipped), so records cannot silently point at files that no longer exist (added 2026-12-21)
 
 ## Consequences

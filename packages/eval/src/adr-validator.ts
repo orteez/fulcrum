@@ -28,6 +28,18 @@ const ADR_FILE_RE = /^(\d{4})-[a-z0-9-]+\.md$/;
 const STATUS_RE = /^- \*\*Status:\*\*\s*(.+)$/m;
 const DATE_RE = /^- \*\*Date:\*\*\s*(\d{4}-\d{2}-\d{2})\s*$/m;
 const INDEX_LINK_RE = /\[(\d{4})\]\(\.\/([^)]+\.md)\)/g;
+/** An index table row: `| [0001](./0001-x.md) | Decision | Status | ...`. */
+const INDEX_ROW_RE = /^\|\s*\[\d{4}\]\(\.\/([^)]+\.md)\)\s*\|[^|]*\|([^|]*)\|/gm;
+const SIMPLE_STATUSES: ReadonlySet<string> = new Set(['Proposed', 'Accepted', 'Deprecated']);
+const AMENDED_RE = /^Accepted \(amended by (ADR-\d{4}(?:, ADR-\d{4})*)\)$/;
+const SUPERSEDED_RE = /^Superseded by (ADR-\d{4})$/;
+
+/** ADR ids a status names, or `null` when the status is not one of the allowed forms. */
+function statusReferences(status: string): string[] | null {
+  if (SIMPLE_STATUSES.has(status)) return [];
+  const list = (AMENDED_RE.exec(status) ?? SUPERSEDED_RE.exec(status))?.[1];
+  return list === undefined ? null : list.split(', ').map((ref) => ref.slice('ADR-'.length));
+}
 
 /**
  * Contributor-facing docs whose concrete `packages/...` / `apps/...` mentions are verified like ADR mentions
@@ -80,7 +92,9 @@ export function extractPathReferences(markdown: string): PathReference[] {
  * Machine-verifies Architecture Decision Records in `docs/adr/`:
  * - Sequential 4-digit IDs (`0001..000N`) with no gaps or duplicates
  * - Required metadata (`Status`, `Date`) and required sections
- * - 100% bidirectional parity with `docs/adr/INDEX.md`
+ * - 100% bidirectional parity with `docs/adr/INDEX.md`, including each row's Status column
+ * - `Status` is `Proposed`, `Accepted`, `Accepted (amended by ADR-XXXX, ...)`, `Deprecated` or
+ *   `Superseded by ADR-XXXX`, and every record it names exists and is another record
  * - Every concrete backticked `packages/...` / `apps/...` path mentioned in an ADR, the index, AGENTS.md, README.md,
  *   CLAUDE.md, GEMINI.md or the Copilot instructions exists
  *   (globs/placeholders and lines that say a file was removed/deleted are skipped)
@@ -163,6 +177,20 @@ export function validateAdrs(repoRoot: string): AdrValidationResult {
     }
   }
 
+  // Verify status forms and the records they name
+  for (const adr of adrs) {
+    if (adr.status === 'UNKNOWN') continue;
+    const refs = statusReferences(adr.status);
+    if (refs === null) {
+      errors.push(`${adr.filename}: unrecognised status "${adr.status}"`);
+      continue;
+    }
+    for (const ref of refs) {
+      if (ref === adr.id) errors.push(`${adr.filename}: status refers to itself (ADR-${ref})`);
+      else if (!seenIds.has(ref)) errors.push(`${adr.filename}: status refers to missing ADR-${ref}`);
+    }
+  }
+
   // Verify bidirectional parity with INDEX.md
   if (fs.existsSync(indexPath)) {
     const indexContent = fs.readFileSync(indexPath, 'utf8');
@@ -183,6 +211,17 @@ export function validateAdrs(repoRoot: string): AdrValidationResult {
     for (const file of files) {
       if (!indexedFiles.has(file)) {
         errors.push(`ADR file not listed in INDEX.md: ${file}`);
+      }
+    }
+    const indexStatus = new Map<string, string>();
+    for (const row of indexContent.matchAll(INDEX_ROW_RE)) {
+      indexStatus.set(row[1] ?? '', (row[2] ?? '').trim());
+    }
+    for (const adr of adrs) {
+      if (adr.status === 'UNKNOWN' || !indexedFiles.has(adr.filename)) continue;
+      const listed = indexStatus.get(adr.filename);
+      if (listed !== adr.status) {
+        errors.push(`INDEX.md status for ${adr.filename} is "${listed ?? '(no status cell)'}", the file says "${adr.status}"`);
       }
     }
   }

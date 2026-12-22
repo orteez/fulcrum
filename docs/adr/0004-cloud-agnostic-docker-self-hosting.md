@@ -1,6 +1,6 @@
 # ADR-0004: Cloud-Agnostic Single-Container Docker Self-Hosting
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0017, ADR-0018)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 

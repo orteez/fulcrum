@@ -1,8 +1,10 @@
 # ADR-0010: Deterministic Seeded Synthetic Dataset
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0017, ADR-0019, ADR-0024)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+
+> **Amendments:** writes are atomic and manifest-gated, and auto-seed only fills an empty or interrupted directory (ADR-0017); expected values are cross-fitted and the generator version is 1.2.0 (ADR-0019); real feeds now have an ingest path (ADR-0024).
 
 ## Context
 

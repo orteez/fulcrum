@@ -38,7 +38,7 @@ function makeRepo(decisionText: string, files: string[] = [], dirs: string[] = [
   fs.mkdirSync(adrDir, { recursive: true });
   fs.writeFileSync(path.join(adrDir, '0000-template.md'), '# template\n');
   fs.writeFileSync(path.join(adrDir, '0001-test.md'), adrBody(decisionText));
-  fs.writeFileSync(path.join(adrDir, 'INDEX.md'), '| [0001](./0001-test.md) | Test |\n');
+  fs.writeFileSync(path.join(adrDir, 'INDEX.md'), '| [0001](./0001-test.md) | Test | Accepted |\n');
   for (const f of files) {
     fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
     fs.writeFileSync(path.join(root, f), '');
@@ -145,7 +145,66 @@ describe('validateAdrs guide-doc path check (AGENTS.md, README.md, GEMINI.md, Co
   });
 });
 
+describe('validateAdrs status check', () => {
+  /** Two records; the first has `status`, the index row shows `indexStatus`. */
+  function statusErrors(status: string, indexStatus = status): string[] {
+    const root = makeRepo('ok');
+    const adrDir = path.join(root, 'docs', 'adr');
+    fs.writeFileSync(path.join(adrDir, '0001-test.md'), adrBody('ok').replace('Accepted', status));
+    fs.writeFileSync(path.join(adrDir, '0002-next.md'), adrBody('ok'));
+    fs.writeFileSync(
+      path.join(adrDir, 'INDEX.md'),
+      `| [0001](./0001-test.md) | Test | ${indexStatus} |\n| [0002](./0002-next.md) | Next | Accepted |\n`,
+    );
+    return validateAdrs(root).errors;
+  }
+
+  it.each(['Proposed', 'Accepted', 'Deprecated', 'Accepted (amended by ADR-0002)', 'Superseded by ADR-0002'])(
+    'allows "%s"',
+    (status) => {
+      expect(statusErrors(status)).toEqual([]);
+    },
+  );
+
+  it.each(['Approved', 'Accepted (amended)', 'Accepted (amended by 0002)', 'Superseded by ADR-XXXX'])(
+    'rejects "%s"',
+    (status) => {
+      expect(statusErrors(status)).toEqual([`0001-test.md: unrecognised status "${status}"`]);
+    },
+  );
+
+  it('rejects a reference to a missing record, in any position of the list', () => {
+    expect(statusErrors('Accepted (amended by ADR-0002, ADR-0009)')).toEqual([
+      '0001-test.md: status refers to missing ADR-0009',
+    ]);
+    expect(statusErrors('Superseded by ADR-0009')).toEqual(['0001-test.md: status refers to missing ADR-0009']);
+  });
+
+  it('rejects a record that names itself', () => {
+    expect(statusErrors('Accepted (amended by ADR-0001)')).toEqual(['0001-test.md: status refers to itself (ADR-0001)']);
+  });
+
+  it('rejects an index status that differs from the file', () => {
+    expect(statusErrors('Accepted (amended by ADR-0002)', 'Accepted')).toEqual([
+      'INDEX.md status for 0001-test.md is "Accepted", the file says "Accepted (amended by ADR-0002)"',
+    ]);
+  });
+
+  it('rejects an index row without a status cell', () => {
+    const root = makeRepo('ok');
+    fs.writeFileSync(path.join(root, 'docs', 'adr', 'INDEX.md'), '| [0001](./0001-test.md) | Test |\n');
+    expect(validateAdrs(root).errors).toEqual([
+      'INDEX.md status for 0001-test.md is "(no status cell)", the file says "Accepted"',
+    ]);
+  });
+});
+
 describe('validateAdrs on this repository', () => {
+  it('passes every check', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    expect(validateAdrs(repoRoot).errors).toEqual([]);
+  });
+
   it('every concrete path mentioned in docs/adr exists', () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
     const res = validateAdrs(repoRoot);

@@ -1,8 +1,10 @@
 # ADR-0017: Dataset Integrity & Atomic Seeding
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0024)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+
+> **Amendment (ADR-0024):** `external` Parquet is now validated at boot, not trusted by file magic alone; `ingested` is a third manifest source, and an interrupted ingest is refused rather than replaced with synthetic data.
 
 ## Context
 

@@ -1,8 +1,10 @@
 # ADR-0007: OLAP Correctness Invariants, Connection Isolation & Regression Gates
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0023)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+
+> **Amendment:** the fetch guard of decision 6 now lives in the session controller (ADR-0023).
 
 ## Context
 
