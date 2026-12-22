@@ -1,4 +1,4 @@
-import type { DataSource, PlayerLeagueBaseline } from '@fulcrum/core';
+import type { DataSource, InferenceBasis, PlayerLeagueBaseline, RatingSigmas } from '@fulcrum/core';
 import type { runQueryAll } from '../governor.js';
 import type { EntityIndex } from './context.js';
 import type { DatasetCoverage } from './coverage.js';
@@ -14,4 +14,7 @@ export interface EndpointDeps {
   leagueBaselines: readonly PlayerLeagueBaseline[];
   /** Provenance of the dataset, for result wording. */
   dataSource: DataSource;
+  /** Constant sigmas in force: measured on this dataset, else the sport's built-ins. */
+  sigmas: RatingSigmas;
+  basis: InferenceBasis;
 }

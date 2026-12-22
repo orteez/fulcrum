@@ -15,6 +15,7 @@
     "typecheck": "pnpm -r typecheck",
     "seed": "pnpm --filter @fulcrum/engine seed",
     "ingest": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && tsx packages/ingest/src/cli.ts",
+    "calibrate": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && tsx packages/engine/src/calibrate-cli.ts",
     "adr:check": "pnpm --filter @fulcrum/eval adr:check",
     "eval": "pnpm --filter @fulcrum/eval eval",
     "bench:scale": "pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/eval bench:scale",

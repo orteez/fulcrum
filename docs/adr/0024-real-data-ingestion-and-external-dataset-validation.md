@@ -45,3 +45,12 @@ All served data was synthetic. ADR-0017 classifies Parquet files without a manif
 - `packages/ingest/src/__tests__/stint-builder.test.ts`: period-start, simultaneous and dead-ball substitutions, possession counting, overtime, flags.
 - `packages/ingest/src/__tests__/ingest.test.ts`: box-score totals, manifest and boot, out-of-sample shot values, one mutation per validator code, and real `SIGKILL` before and during the commit.
 - `pnpm eval` gate "Real-data Ingestion Audit" (`packages/eval/src/gates/ingest.ts`): 24 oracle raw-total cases on the ingested fixture and rejection of damaged copies.
+
+## Amendment A (2026-12-21): what "luck" may be called
+
+The default `league-zone-prior` model ignores the shooter, so actual minus expected on ingested data contains shooting talent, and nothing in a result said so.
+
+- `ShotQualityModel.shooterTalent` declares whether a model knows the shooter; the manifest's `shotQualityModel` records it. The basis comes from that record, not from the source name: declared true is `shooter_adjusted`; declared false, or a manifest naming `league-zone-prior` without the field, is `league_average`; any other undeclared name, or no model at all on non-synthetic data (an `external` dataset), is `unknown`. Only a synthetic manifest without a model means the generator's cross-fitted shooter-zone-context model.
+- Only `shooter_adjusted` is labelled "luck". Otherwise results carry a warning, and the split card, fingerprint, Delta Court inspector, broadcast export and export warnings say "shooting above league expectation" (or "above expectation" when unknown). API field names (`luckOffDelta`, `luck*`) are unchanged.
+- The calibration limit noted under Trade-offs is addressed by ADR-0019 Amendment B (`pnpm calibrate`).
+

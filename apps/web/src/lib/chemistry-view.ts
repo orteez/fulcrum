@@ -1,4 +1,4 @@
-import type { ChemistryEdge, ChemistryNode } from '@fulcrum/core';
+import { UNCALIBRATED_REASON, type ChemistryEdge, type ChemistryNode } from '@fulcrum/core';
 import { deltaTone, type DeltaTone } from './metric-valence';
 
 /**
@@ -7,10 +7,11 @@ import { deltaTone, type DeltaTone } from './metric-valence';
  *
  *  - `no_data`        the on/off delta is `null` (no defensive possessions on one side): "n/a", neutral, no arrow;
  *  - `low_sample`     fewer shared possessions than the engine floor: kept and shown, but muted;
+ *  - `uncalibrated`   the pair's sigma was not measured on this dataset: shown muted, never judged;
  *  - `within_noise`   the data carries `distinguishable === false` (optional; absent => not judged);
  *  - `distinguishable` coloured by sign.
  */
-export type EdgeState = 'no_data' | 'low_sample' | 'within_noise' | 'distinguishable';
+export type EdgeState = 'no_data' | 'low_sample' | 'uncalibrated' | 'within_noise' | 'distinguishable';
 
 export interface EdgeView {
   state: EdgeState;
@@ -27,6 +28,7 @@ export interface EdgeView {
 type EdgeInput = Pick<ChemistryEdge, 'netRtgDelta' | 'netRtgDeltaSE' | 'lowSample'> & {
   /** Added by core's inference pass; used only when present. */
   distinguishable?: boolean | undefined;
+  uncalibrated?: boolean | undefined;
 };
 
 export function edgeView(edge: EdgeInput): EdgeView {
@@ -38,6 +40,9 @@ export function edgeView(edge: EdgeInput): EdgeView {
   const glyph: EdgeView['glyph'] = delta > 0 ? '▲' : delta < 0 ? '▼' : '–';
   if (edge.lowSample) {
     return { state: 'low_sample', delta, tone: 'neutral', glyph, halfWidth, muted: true, note: 'low sample' };
+  }
+  if (edge.uncalibrated) {
+    return { state: 'uncalibrated', delta, tone: 'neutral', glyph, halfWidth, muted: true, note: UNCALIBRATED_REASON };
   }
   if (edge.distinguishable === false) {
     return { state: 'within_noise', delta, tone: 'neutral', glyph, halfWidth, muted: true, note: 'within noise' };

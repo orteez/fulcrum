@@ -1,4 +1,5 @@
 import type { QueryResult } from '@fulcrum/core';
+import { UNCALIBRATED_REASON } from '@fulcrum/core';
 import { emptyCohortLabels, netRtgVerdict, type NoiseVerdict } from './delta-display';
 import { formatPp, formatSignedNumber, topChangedZone } from './zone-shift';
 
@@ -34,7 +35,9 @@ export function buildHeadline(result: QueryResult): Headline {
   // Same BH-adjusted decision as the card (deltaHalos.netRtg.distinguishable) + result.reliability.
   const noise = netRtgVerdict(result);
   const verdict =
-    noise === 'low_sample'
+    noise === 'uncalibrated'
+      ? UNCALIBRATED_REASON
+      : noise === 'low_sample'
       ? 'low sample, treat as noise'
       : noise === 'beyond_noise'
         ? 'beyond noise'

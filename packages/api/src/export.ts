@@ -62,7 +62,7 @@ const num = (v: number | null | undefined): number | null => (typeof v === 'numb
 
 const QUERY_COLUMNS: ExportColumn[] = [
   t('metric'), t('scope'), d('cohortA'), d('cohortB'), d('delta'), d('se'), d('ci95Low'), d('ci95High'),
-  d('z'), d('p'), d('pAdj'), b('distinguishable'), b('noData'), t('seMethod'), d('df'),
+  d('z'), d('p'), d('pAdj'), b('distinguishable'), b('noData'), b('uncalibrated'), t('seMethod'), d('df'),
   i('cohortAPossessions'), i('cohortBPossessions'), t('reliability'), t('warnings'), t('dataSource'),
 ];
 
@@ -73,6 +73,8 @@ export function queryToDoc(result: QueryResult, dataSource: DataSource): ExportD
     const aOk = cohortHasDataFor(metric, result.cohortA);
     const bOk = cohortHasDataFor(metric, result.cohortB);
     const empty = <T>(v: T): T | null => (noData ? null : v);
+    // Rule 26: an uncalibrated delta keeps its number and interval but carries no test statistics.
+    const untested = <T>(v: T): T | null => (noData || h.uncalibrated ? null : v);
     return [
       metric,
       h.scope,
@@ -82,11 +84,12 @@ export function queryToDoc(result: QueryResult, dataSource: DataSource): ExportD
       empty(num(h.se)),
       empty(num(h.ciLow)),
       empty(num(h.ciHigh)),
-      empty(num(h.z)),
-      empty(num(h.p)),
-      empty(num(h.pAdj)),
+      untested(num(h.z)),
+      untested(num(h.p)),
+      untested(num(h.pAdj)),
       noData ? false : h.distinguishable,
       noData,
+      h.uncalibrated,
       h.seMethod,
       h.df,
       Math.round(result.cohortA.possessions),
@@ -103,14 +106,14 @@ export function queryToDoc(result: QueryResult, dataSource: DataSource): ExportD
     table: { columns: QUERY_COLUMNS, rows },
     warnings: result.warnings,
     footnote: result.footnote,
-    extra: { metricScopes: result.metricScopes, inference: result.inference, reliability: result.reliability },
+    extra: { metricScopes: result.metricScopes, inference: result.inference, reliability: result.reliability, inferenceBasis: result.inferenceBasis },
   };
 }
 
 const CHEM_COLUMNS: ExportColumn[] = [
   t('source'), t('target'), t('scope'), i('sharedPossessions'), i('sharedDefPossessions'),
   d('offRtg'), d('defRtg'), d('netRtg'), d('netRtgDelta'), d('se'), d('ci95Low'), d('ci95High'), d('p'),
-  b('distinguishable'), b('noData'), b('lowSample'), b('exploratory'), t('seMethod'), d('df'),
+  b('distinguishable'), b('noData'), b('lowSample'), b('exploratory'), b('uncalibrated'), t('seMethod'), d('df'),
   b('isSubjectEdge'), d('teamBaselineNetRtg'), t('warnings'), t('dataSource'),
 ];
 
@@ -141,6 +144,7 @@ export function chemistryToDoc(ast: QueryAST, graph: ChemistryGraphData, dataSou
       noData,
       e.lowSample,
       e.exploratory === true,
+      e.uncalibrated === true,
       e.seMethod ?? 'constant_sigma',
       null,
       e.isSubjectEdge,
@@ -156,7 +160,7 @@ export function chemistryToDoc(ast: QueryAST, graph: ChemistryGraphData, dataSou
     table: { columns: CHEM_COLUMNS, rows },
     warnings,
     footnote: graph.footnote,
-    extra: { inference: graph.inference ?? null, minEdgePossessions: graph.minEdgePossessions, subjectPlayerId: graph.subjectPlayerId },
+    extra: { inferenceBasis: graph.inferenceBasis ?? null, inference: graph.inference ?? null, minEdgePossessions: graph.minEdgePossessions, subjectPlayerId: graph.subjectPlayerId },
   };
 }
 

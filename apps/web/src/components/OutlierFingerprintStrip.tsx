@@ -102,7 +102,12 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
           const items = data.items.filter((x) => x.category === grp.id);
           return (
             <div key={grp.id} className="fp-group">
-              <div className="fp-group-label">{grp.label}</div>
+              <div className="fp-group-label">
+                {/* "Luck" only when the shot model knows the shooter (core names the metric accordingly). */}
+                {grp.id === 'efficiency' && data.items.some((i) => i.metricId === 'luckOffDelta' && i.shortLabel !== 'LuckΔ')
+                  ? 'Efficiency vs Expected'
+                  : grp.label}
+              </div>
               <div className="fp-grid">
                 {items.map((item) => {
                   const tone = cohortAEmpty ? 'muted' : fingerprintTone(item);
@@ -112,7 +117,7 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
                       type="button"
                       className={`fp-cell ${TONE_CLASS[tone]}${selected?.metricId === item.metricId ? ' selected' : ''}`}
                       aria-pressed={selected?.metricId === item.metricId}
-                      aria-label={item.unranked ? `${item.label}: ${cohortALabel} ${valA(item)}; ${cohortBLabel} ${valB(item)}. Not ranked, no players to compare with. ${scopeWords(item.scope)}.` : cohortAEmpty ? `${item.label}: ${cohortALabel} n/a, no possessions; ${cohortBLabel} ${valB(item)}` : `${item.label}: ${cohortALabel} ${valA(item)}, percentile ${item.shrunkPercentileA}, ${TONE_WORD[tone]}; ${cohortBLabel} ${valB(item)}${cohortBEmpty ? '' : `, percentile ${item.shrunkPercentileB}`}. ${scopeWords(item.scope)}.${item.suppressed ? ' Extreme tier suppressed, few possessions.' : ''}`}
+                      aria-label={item.unranked ? `${item.label}: ${cohortALabel} ${valA(item)}; ${cohortBLabel} ${valB(item)}. Not ranked, no players to compare with. ${scopeWords(item.scope)}.` : cohortAEmpty ? `${item.label}: ${cohortALabel} n/a, no possessions; ${cohortBLabel} ${valB(item)}` : `${item.label}: ${cohortALabel} ${valA(item)}, percentile ${item.shrunkPercentileA}, ${TONE_WORD[tone]}; ${cohortBLabel} ${valB(item)}${cohortBEmpty ? '' : `, percentile ${item.shrunkPercentileB}`}. ${scopeWords(item.scope)}.${item.suppressed ? ' Extreme tier suppressed, few possessions.' : ''}${item.uncalibrated ? ' Raw rank, uncalibrated, no outlier tier.' : ''}`}
                       onMouseEnter={() => setSelected(item)}
                       onFocus={() => setSelected(item)}
                       onClick={() => setSelected(item)}
@@ -129,7 +134,7 @@ export const OutlierFingerprintStrip: React.FC<OutlierFingerprintStripProps> = (
                       </div>
                       <div className="fp-cell-val tabular">
                         {valA(item)}
-                        <span className="fp-scope">{item.scope}{item.suppressed ? ' · few poss.' : ''}</span>
+                        <span className="fp-scope">{item.scope}{item.suppressed ? ' · few poss.' : ''}{item.uncalibrated ? ' · uncalibrated' : ''}</span>
                       </div>
                     </button>
                   );

@@ -101,6 +101,8 @@ export interface RatingSigmas {
   netRating: number;
   xRating: number;
   xNetRating: number;
+  /** Pace SE x sqrt(possessions per side); default `PACE_SIGMA_PER_SQRT_POSS`. Measured by calibration. */
+  pace?: number;
 }
 
 /** Value ranges the seeded random-AST property test draws this sport's filters from. */

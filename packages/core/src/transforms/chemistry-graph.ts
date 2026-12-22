@@ -3,6 +3,7 @@ import type { PlayerMeta, TeamMeta } from '../schema/player.js';
 import { benjaminiHochberg, twoSidedP } from '../stats/inference.js';
 import { ratingPer100 } from '../stats/rates.js';
 import { RATING_SIGMA } from './split-card.js';
+import { SYNTHETIC_BASIS, type InferenceBasis } from '../stats/provenance.js';
 
 /** Pairs sharing fewer possessions (either side) than this are marked `lowSample`, never dropped. */
 export const MIN_EDGE_POSSESSIONS = 100;
@@ -61,6 +62,8 @@ export interface ChemistryEdge {
   /** Always true: the interval ignores game clustering, so treat a flagged pair as a lead, not a finding. */
   exploratory?: boolean;
   seMethod?: 'constant_sigma';
+  /** The sigma was not measured on this dataset: delta and SE are shown, never tested (ADR-0019 Amendment B). */
+  uncalibrated?: boolean;
 }
 
 export interface ChemistryInference {
@@ -85,6 +88,7 @@ export interface ChemistryGraphData {
   minEdgePossessions: number;
   queryTimeMs: number;
   footnote: string;
+  inferenceBasis?: InferenceBasis;
 }
 
 export interface RawChemistryNodeStat {
@@ -117,6 +121,8 @@ export function computeChemistryGraphData(params: {
   footnote: string;
   /** Per-possession scoring SD of the sport (default: basketball's). */
   ratingSigma?: number;
+  /** Calibration behind `ratingSigma` (default: the synthetic generator's). */
+  inferenceBasis?: InferenceBasis;
 }): ChemistryGraphData {
   const {
     ast,
@@ -128,6 +134,8 @@ export function computeChemistryGraphData(params: {
     queryTimeMs,
     footnote,
   } = params;
+  const inferenceBasis = params.inferenceBasis ?? SYNTHETIC_BASIS;
+  const uncalibrated = inferenceBasis.calibration === 'uncalibrated';
 
   const rating = (pts: number, poss: number) => (poss > 0 ? ratingPer100(pts, poss) : null);
   const net = (offPts: number, offPoss: number, defPts: number, defPoss: number) => {
@@ -222,13 +230,14 @@ export function computeChemistryGraphData(params: {
         distinguishable: false,
         exploratory: true,
         seMethod: 'constant_sigma' as const,
+        uncalibrated,
       };
     });
 
   // Multiplicity: BH across the testable edges (not low-sample, delta and SE defined).
   const testable = edges
     .map((edge, idx) => ({ edge, idx }))
-    .filter(({ edge }) => !edge.lowSample && edge.netRtgDelta !== null && edge.netRtgDeltaSE !== null && edge.netRtgDeltaSE > 0);
+    .filter(({ edge }) => !uncalibrated && !edge.lowSample && edge.netRtgDelta !== null && edge.netRtgDeltaSE !== null && edge.netRtgDeltaSE > 0);
   for (const { edge } of testable) edge.netRtgDeltaP = twoSidedP(edge.netRtgDelta! / edge.netRtgDeltaSE!);
   const bh = benjaminiHochberg(testable.map(({ edge }) => edge.netRtgDeltaP!), 0.05);
   testable.forEach(({ edge }, k) => {
@@ -250,10 +259,13 @@ export function computeChemistryGraphData(params: {
       familySize: testable.length,
       discoveries,
       exploratory: true,
-      note: `Pair deltas use a constant-sigma SE (no game clustering) and Benjamini-Hochberg across ${testable.length} testable pairs: treat flagged pairs as exploratory leads.`,
+      note: uncalibrated
+        ? `${inferenceBasis.calibrationNote} Pair deltas and intervals are descriptive only: no pair is tested or flagged.`
+        : `Pair deltas use a constant-sigma SE (no game clustering) and Benjamini-Hochberg across ${testable.length} testable pairs: treat flagged pairs as exploratory leads.`,
     },
     minEdgePossessions: MIN_EDGE_POSSESSIONS,
     queryTimeMs,
     footnote,
+    inferenceBasis,
   };
 }

@@ -1,5 +1,5 @@
 import React, { useId, useMemo, useReducer, useState } from 'react';
-import { type QueryResult, type ZoneSplitStat } from '@fulcrum/core';
+import { type QueryResult, type ZoneSplitStat, luckWording } from '@fulcrum/core';
 import { buildHeadline } from '../lib/headline';
 import { TOKENS } from '../lib/design-tokens';
 import {
@@ -444,12 +444,15 @@ export const WowyDeltaCourt: React.FC<WowyDeltaCourtProps> = ({ result, widthPx 
             </div>
           </div>
           <div>
-            <div className="inspector-cell-label">Expected (luck ghost)</div>
+            <div className="inspector-cell-label">
+              {result.inferenceBasis.shotModel.basis === 'shooter_adjusted' ? 'Expected (luck ghost)' : 'Expected (xPPS ghost)'}
+            </div>
             <div className="inspector-cell-val" style={{ color: 'var(--ghost)' }}>
               xPPS {activeZone.withXPps?.toFixed(2) ?? '—'}
             </div>
             <div className="inspector-sub tabular">
-              {formatSignedNumber(activeZone.luckDeltaWith)} vs expected
+              {formatSignedNumber(activeZone.luckDeltaWith)}{' '}
+              {result.inferenceBasis.shotModel.basis === 'shooter_adjusted' ? 'vs expected' : luckWording(result.inferenceBasis.shotModel).noun}
             </div>
           </div>
           <div className="inspector-who">

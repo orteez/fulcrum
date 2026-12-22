@@ -121,6 +121,7 @@ export async function computeChemistry(deps: EndpointDeps, ast: QueryAST): Promi
     edgeStats,
     queryTimeMs: Number((performance.now() - startMs).toFixed(2)),
     footnote: ctx.footnote(),
-    ratingSigma: ctx.plugin.ratingSigmas.rating,
+    ratingSigma: deps.sigmas.rating,
+    inferenceBasis: deps.basis,
   });
 }

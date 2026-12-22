@@ -4,6 +4,7 @@ import {
   normalizeQueryAst,
   DEFAULT_SPORT_ID,
   type ChemistryGraphData,
+  type InferenceBasis,
   type PlayerLeagueBaseline,
   type PlayerMeta,
   type QueryAST,
@@ -18,6 +19,7 @@ import {
   ResultCache,
   type QueryCacheStats,
 } from './result-cache.js';
+import { resolveDatasetProvenance, type DatasetProvenance } from './calibration.js';
 import { readManifest, type DatasetManifest, type DatasetSource } from './dataset.js';
 
 /** MANIFEST.json may name the sport (`dataset.ts` passes unknown fields through); absent means the teams decide. */
@@ -78,6 +80,8 @@ export class FulcrumQueryRunner {
   private readonly governor: QueryGovernor;
   private readonly index: EntityIndex;
   private readonly deps: EndpointDeps;
+  /** Calibration and shot model behind this dataset's inference. */
+  readonly inferenceBasis: InferenceBasis;
 
   private constructor(
     private readonly instance: DuckDBInstance,
@@ -95,6 +99,7 @@ export class FulcrumQueryRunner {
     cacheSize: number,
     cacheMaxBytes: number | undefined,
     governor: QueryGovernor,
+    provenance: DatasetProvenance,
   ) {
     this.cache = new ResultCache(cacheSize, cacheMaxBytes);
     this.governor = governor;
@@ -107,7 +112,9 @@ export class FulcrumQueryRunner {
       queryAll: (sql) => this.queryAll(sql),
       leagueBaselines,
       dataSource: datasetInfo.source,
+      ...provenance,
     };
+    this.inferenceBasis = provenance.basis;
   }
 
   private queryAll(sql: string) {
@@ -150,6 +157,7 @@ export class FulcrumQueryRunner {
     }
     // League baselines are normalised by that sport's regulation length. Unregistered sports fail boot.
     const baselines = new BaselineLoader(instance, getSportPlugin(sport));
+    const provenance = resolveDatasetProvenance(dataDir, datasetInfo, getSportPlugin(sport));
     const [leagueBaselines, teamRibbonGameIds] = await Promise.all([
       baselines.loadPlayerBaselines(players),
       baselines.loadRibbonGameIds(),
@@ -170,6 +178,7 @@ export class FulcrumQueryRunner {
       cacheSize,
       resolveQueryCacheMaxBytes(options.cacheMaxBytes, process.env['QUERY_CACHE_MAX_BYTES']),
       new QueryGovernor(options.governor),
+      provenance,
     );
   }
 

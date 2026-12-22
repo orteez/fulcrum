@@ -5,11 +5,13 @@ import { deltaTone, directionGlyph, type DeltaTone } from './metric-valence';
  * ONE decision, shared by the screen (LuckSplitCard, headline, KPIs) and the broadcast export, about how
  * an A-minus-B delta is displayed (ADR-0019, AGENTS rules 15-16):
  *  - `no_data`        a cohort has no possessions / shot attempts behind the metric: shown as "n/a", never as 0;
+ *  - `uncalibrated`   the SE is a constant not measured on this dataset: number and interval shown muted, never
+ *                     judged (ADR-0019 Amendment B);
  *  - `within_noise`   BH-adjusted interval does not exclude zero (`deltaHalos[x].distinguishable === false`): muted, never hidden;
  *  - `distinguishable` the only "real difference" flag: coloured by valence;
  *  - `unmeasured`     no interval exists for this metric (custom / expected metrics): plain valence tone.
  */
-export type DeltaState = 'no_data' | 'within_noise' | 'distinguishable' | 'unmeasured';
+export type DeltaState = 'no_data' | 'uncalibrated' | 'within_noise' | 'distinguishable' | 'unmeasured';
 
 export interface DeltaIntervalView {
   halfWidth: number;
@@ -29,7 +31,7 @@ export interface DeltaView {
   /** Neutral whenever the delta is muted or undefined. */
   tone: DeltaTone;
   glyph: '▲' | '▼' | '–';
-  /** True for `no_data` and `within_noise`: skip tone, glyph emphasis and the interval claim. */
+  /** True for `no_data`, `uncalibrated` and `within_noise`: skip tone, glyph emphasis and the interval claim. */
   muted: boolean;
   interval: DeltaIntervalView | null;
 }
@@ -91,6 +93,9 @@ export function deltaView(result: QueryResult, metricId: string): DeltaView {
     };
   }
   const interval = intervalView(di);
+  if (di.uncalibrated) {
+    return { metricId, state: 'uncalibrated', delta: raw, tone: 'neutral', glyph: directionGlyph(raw), muted: true, interval };
+  }
   if (!di.distinguishable) {
     return { metricId, state: 'within_noise', delta: raw, tone: 'neutral', glyph: directionGlyph(raw), muted: true, interval };
   }
@@ -118,8 +123,8 @@ const SE_LABEL: Record<SeMethod, string> = {
   constant_sigma: 'assumed-variance',
 };
 
-export function seMethodLabel(method: SeMethod): string {
-  return SE_LABEL[method];
+export function seMethodLabel(method: SeMethod, uncalibrated = false): string {
+  return uncalibrated && method === 'constant_sigma' ? `uncalibrated ${SE_LABEL[method]}` : SE_LABEL[method];
 }
 
 /**
@@ -135,7 +140,8 @@ export function intervalMethodsLabel(result: QueryResult, metricIds: readonly st
     const di = (result.deltaHalos as unknown as Record<string, DeltaInference | undefined>)[id];
     if (di?.seMethod) methods.add(di.seMethod);
   }
-  const labels = [...methods].map(seMethodLabel);
+  const uncalibrated = result.inferenceBasis.calibration === 'uncalibrated';
+  const labels = [...methods].map((m) => seMethodLabel(m, uncalibrated));
   if (labels.length === 0) return 'confidence';
   if (labels.length === 1) return labels[0]!;
   return `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]!}`;
@@ -150,7 +156,7 @@ export function bandWording(result: QueryResult, metricIds: readonly string[]): 
 // Headline verdict
 // ---------------------------------------------------------------------------------------------
 
-export type NoiseVerdict = 'within_noise' | 'beyond_noise' | 'low_sample' | 'no_data';
+export type NoiseVerdict = 'within_noise' | 'beyond_noise' | 'low_sample' | 'no_data' | 'uncalibrated';
 
 /**
  * The NetRtg verdict used by the headline and the export. It reads the same BH-adjusted
@@ -160,6 +166,7 @@ export type NoiseVerdict = 'within_noise' | 'beyond_noise' | 'low_sample' | 'no_
 export function netRtgVerdict(result: QueryResult): NoiseVerdict {
   const view = deltaView(result, 'netRtg');
   if (view.state === 'no_data') return 'no_data';
+  if (view.state === 'uncalibrated') return 'uncalibrated';
   const lowSample =
     result.reliability === 'noisy' ||
     result.cohortA.reliability === 'noisy' ||
