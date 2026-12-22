@@ -36,6 +36,7 @@ import { EntityIndex } from './runner/context.js';
 import { loadDataset, type DatasetStats } from './runner/dataset-loader.js';
 import { computeQuery } from './runner/query.js';
 import { computeRibbons, resolveRibbonCacheGameId } from './runner/ribbons.js';
+import type { TenureIndex } from './runner/tenure.js';
 import type { EndpointDeps } from './runner/types.js';
 import { num } from './runner/util.js';
 
@@ -81,6 +82,7 @@ export class FulcrumQueryRunner {
     private readonly instance: DuckDBInstance,
     public readonly players: PlayerMeta[],
     public readonly teams: TeamMeta[],
+    tenure: TenureIndex,
     public readonly stats: DatasetStats,
     leagueBaselines: PlayerLeagueBaseline[],
     private readonly teamRibbonGameIds: Map<string, Set<string>>,
@@ -93,7 +95,7 @@ export class FulcrumQueryRunner {
   ) {
     this.cache = new ResultCache(cacheSize, cacheMaxBytes);
     this.governor = governor;
-    this.index = new EntityIndex(players, teams);
+    this.index = new EntityIndex(players, teams, tenure);
     this.deps = {
       sport,
       index: this.index,
@@ -126,7 +128,7 @@ export class FulcrumQueryRunner {
     dataDir: string,
     options: FulcrumQueryRunnerOptions,
   ): Promise<FulcrumQueryRunner> {
-    const { teams, players, stats } = await loadDataset(instance, dataDir);
+    const { teams, players, stats, tenure } = await loadDataset(instance, dataDir);
 
     let manifest: SportManifest | null = null;
     try {
@@ -153,6 +155,7 @@ export class FulcrumQueryRunner {
       instance,
       players,
       teams,
+      tenure,
       stats,
       leagueBaselines,
       teamRibbonGameIds,
