@@ -1,6 +1,6 @@
 # ADR-0009: WOWY Cohort Semantics, Luck-Adjusted Metrics & Confidence Halos
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0019, ADR-0028)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 
@@ -43,4 +43,8 @@ Lineup splits compare the subject's own shots in both cohorts. The plain ON/OFF 
 
 ## Amended by ADR-0019
 
-[ADR-0019](./0019-statistical-inference-and-uncertainty.md) supersedes the "Confidence halos and reliability tiers" paragraph above: A-B deltas now carry game-clustered SEs, Wilson/empirical intervals and Benjamini-Hochberg flags; reliability tiers use the NetRtg delta SE; expected points are calibrated (no turnover artifact, FT prior) and, per ADR-0019 Amendment A4, estimated out of sample (cross-fitted shooter-zone-context model, no fitted intercept, generator version 1.2.0) and `xEfgPct` uses `expectedPoints - fta * 0.80`; and the oracle compares raw totals instead of importing `buildCohortMetrics`. The cohort semantics above are unchanged.
+[ADR-0019](./0019-statistical-inference-and-uncertainty.md) supersedes the "Confidence halos and reliability tiers" paragraph above: A-B deltas now carry game-clustered SEs, Wilson/empirical intervals and Benjamini-Hochberg flags; reliability tiers use the NetRtg delta SE; expected points are calibrated (no turnover artifact, FT prior) and, per ADR-0019 Amendment A4, estimated out of sample (cross-fitted shooter-zone-context model, no fitted intercept, generator version 1.2.0) and `xEfgPct` uses `expectedPoints - fta * 0.80`; and the oracle compares raw totals instead of importing `buildCohortMetrics`. The cohort split in the table above is unchanged.
+
+## Amended by ADR-0028
+
+"Subject ON" and "subject OFF" above are both restricted to the analysed team and to the games of the subject's tenure with it ([ADR-0028](./0028-player-team-season-identity.md)), in SQL, shot events and the oracle.

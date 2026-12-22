@@ -1,8 +1,10 @@
 # ADR-0008: Versioned QueryAST as the Single Source of Query State
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0018, ADR-0020, ADR-0029)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+
+> **Amendments:** ADR-0018 added schema limits (depth 8, 100 filter nodes, 30 ids per list); ADR-0020 routes every UI change through one undoable commit and keeps `tab` and `game` in the URL too; ADR-0029 added the additive `season` filter node (`version` stays 1).
 
 ## Context
 

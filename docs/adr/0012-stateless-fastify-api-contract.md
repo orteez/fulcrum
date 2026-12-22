@@ -1,12 +1,14 @@
 # ADR-0012: Stateless Fastify API Contract
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0015, ADR-0017, ADR-0018, ADR-0027)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
 
 > **Amended by ADR-0017/0018:** `/api/health` now also reports `dataset.source`/manifest version and runs `SELECT 1` (`503` when DuckDB is unreachable); the AST is parsed once at the edge with schema limits, roster/overlap checks and bounded `issues`; `sqlPreview` is omitted unless `EXPOSE_SQL_PREVIEW=1`.
 
 > **Amendment (2026-12-21):** the "never `500`" rule was superseded by [ADR-0015](./0015-api-error-semantics-and-edge-hardening.md) and [ADR-0018](./0018-resource-governance-and-query-limits.md). Client faults are typed `400`s, unexpected engine faults are a generic logged `500 {error, requestId}`, a query that exceeds its deadline is `504`, and a full governor queue is `503` + `Retry-After`; `413` and `429` come from the edge controls. The factory is `createServer` (it was `buildApp` when this ADR was written).
+
+> **Amendment (ADR-0027):** the route table below is no longer complete. `/api/export`, the OpenAPI document and the optional `/metrics` were added; the generated spec is the current list.
 
 ## Context
 

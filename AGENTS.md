@@ -5,11 +5,11 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 ## Workflow & Verification
 
 - Run `pnpm check` (`build`, `typecheck`, `lint`, `test`, `eval` + `adr:check`) before committing or pushing.
-- Build order is `core` -> `engine` -> `api` -> `web` -> `eval` (`pnpm build`). Only `pnpm dev`, the Docker image and the emitted `dist/` need it: `pnpm test` (vitest alias of `@fulcrum/*` to package `src/`), `pnpm typecheck` (per-package `tsconfig.test.json`: `src` AND tests, `paths` to sibling `src`) and `pnpm eval` (`tsx --tsconfig tsconfig.test.json`) run from source, so a fresh clone needs no build and a stale `dist/` can never make them test old code. Child processes spawned by tests (e.g. `seed-child.ts`) get `TSX_TSCONFIG_PATH` for the same reason.
+- Build order is `core` -> `engine` -> `ingest` -> `api` -> `web` -> `eval` (`pnpm build`). Only `pnpm dev`, the Docker image and the emitted `dist/` need it: `pnpm test` (vitest alias of `@fulcrum/*` to package `src/`), `pnpm typecheck` (per-package `tsconfig.test.json`: `src` AND tests, `paths` to sibling `src`) and `pnpm eval` (`tsx --tsconfig tsconfig.test.json`) run from source (`ingest` has no `tsconfig.test.json` yet, so its `*.test.ts` files are not type-checked), so a fresh clone needs no build and a stale `dist/` can never make them test old code. Child processes spawned by tests (e.g. `seed-child.ts`) get `TSX_TSCONFIG_PATH` for the same reason.
 - Test files are type-checked (`tsconfig.test.json`) but never emitted: `tsconfig.json` excludes `src/**/__tests__/**` so test helpers are not shipped in `dist/` or the Docker image. Add new test files under `src/__tests__/` (or `*.test.ts`).
 - `pnpm eval` is hermetic: it seeds its own temp data dir (set `DATA_DIR` only to audit a specific directory, whose manifest must carry this build's `GENERATOR_VERSION`).
 - Use `pnpm dev` for local development; it builds `@fulcrum/core` and `@fulcrum/engine` before starting the API and Vite dev server.
-- Track significant architectural changes in `docs/adr/` following `docs/adr/0000-template.md` and register them in `docs/adr/INDEX.md` (`pnpm adr:check` enforces sequential IDs, required sections, and bidirectional index parity).
+- Track significant architectural changes in `docs/adr/` following `docs/adr/0000-template.md` and register them in `docs/adr/INDEX.md`. When a record changes part of an earlier one, set the earlier `Status` to `Accepted (amended by ADR-XXXX)` in the file and the index (`pnpm adr:check` enforces sequential IDs, required sections, bidirectional index parity, status form, that named records exist, and that index and file statuses match).
 
 ## Building Patterns
 
@@ -129,6 +129,8 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
     - Decide how an A-B delta is shown only through `deltaView` (`apps/web/src/lib/delta-display.ts`): a cohort with no possessions or shot attempts is `n/a` (no number, tone, glyph or interval), a non-`distinguishable` delta is muted, and the headline, hero KPIs, rows, export, fingerprint and chemistry read the same result. Wording of interval bands comes from `seMethod` in the data (`bandWording`), never a hard-coded "assumed-variance".
     - Mute with a dashed outline, hatch, or text label (`noise-muted`, `zoneLook`, `edgeView`), never opacity; `design-tokens.test.ts` scans components for `opacity`/`fill-opacity`.
 
+27. **A constant measured elsewhere never raises a flag (ADR-0019 B1/B2)**
+    - A number whose SE is a constant sigma (rating fallback, chemistry, fingerprint rating/pace) is tested only if the constant holds for the loaded data: synthetic, or a valid `CALIBRATION.json` for these exact stints and sport. Otherwise it keeps its interval, is marked `uncalibrated`, is never `distinguishable` and stays outside the BH family. A new consumer of a constant sigma takes the dataset's sigmas and honours this; screen and export read it through `deltaView` / `edgeView`. Missing, stale or damaged calibration fails closed.
 28. **Data this build did not generate is validated, and real data is never replaced (ADR-0024)**
     - New sources implement `DatasetAdapter` in `packages/ingest`; publish only through `writeIngestedDataset` (ADR-0017 protocol, ingest marker, `MANIFEST.json` last). An interrupted ingest must never fall through to synthetic auto-seed.
     - Any column, id or invariant a query relies on gets a check in `packages/engine/src/dataset-validate.ts` plus a mutated-copy test; expected values come from a `ShotQualityModel` that never reads the shot's own fold.
@@ -141,6 +143,11 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 31. **Sport differences are plugin declarations (ADR-0025)**
     - Zones, shot event types, scoring unit, shot-diet groups, balance covariates, score-state flags, sigmas and NL period phrasings come from the `SportPlugin`; no such literal in generic core, `engine/src/runner/` or `sql-compiler.ts`. The reference oracle keeps its own literals.
     - Keep basketball generator rows and payloads unchanged when adding a sport, and run oracle parity plus random-AST tests for every sport.
+
+32. **Cohorts follow the player's tenure, not their roster team (ADR-0028)**
+    - `players.teamId` is the current team only; it is never evidence of which games a player played. Every query, chemistry, ribbon and shot predicate (ON and OFF) requires the analysed team AND its tenure games from `runner/tenure.ts`; the reference oracle derives tenure separately. A player may never be in both teams' lineups in one game (`player_two_teams`).
+33. **A flag the dataset never records is unknown, not false (ADR-0029)**
+    - A flag declared `requiresRecording` that appears on no stint makes every filter naming it match nothing, under `value: false` and `NOT` too, with a warning; it is dropped from balance covariates and not offered by `/api/meta`. Declare `requiresRecording` on any new flag that some sources cannot supply.
 
 ## Testing & Eval Discipline
 
