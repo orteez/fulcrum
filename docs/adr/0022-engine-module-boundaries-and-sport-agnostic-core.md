@@ -1,8 +1,11 @@
 # ADR-0022: Engine Module Boundaries & Sport-Agnostic Core
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0025)
 - **Date:** 2026-12-21
 - **Deciders:** Fulcrum Engineering
+- **Areas:** cohort-engine, sport-boundary
+
+> **Amendment (ADR-0025):** adding ice hockey settled two of the trade-offs below: balance covariates and period phrasings are now declared by the sport plugin.
 
 ## Context
 
@@ -34,9 +37,9 @@ Two structural problems had accumulated while the behaviour-focused ADRs (0007, 
 
 ### Trade-offs
 - The root export of `@fulcrum/core` still includes the NBA module (and a deprecated `GOLDEN_NL_CASES` alias) so `apps/web` lib code and tests keep compiling; removing it is a follow-up once the web `NBAPlugin` imports under `apps/web/src/lib/` are migrated.
-- Balance diagnostics (`BalanceRawSums`: top-10 defense, garbage time, clutch, playoffs, back-to-back, 4th period) and the engine's balance SQL still name NBA context flags; making them plugin-declared changes the public `balance` payload and is deferred.
+- Balance diagnostics named NBA context flags when this was written; they are now the plugin's `balanceCovariates` (ADR-0025).
 - `CohortMetrics.rimFreq` remains a field of the generic cohort metrics (only the custom-metric whitelist was made plugin-driven).
-- The NL compiler's quarter / half parsing still assumes four regulation periods.
+- Quarter and half parsing assumed four regulation periods; phrasings now come from the plugin's `nlPeriodRules` (ADR-0025).
 - More files and a `deps` indirection per endpoint; mitigated by each module being a plain function with explicit inputs.
 
 ## Measurables & Verification

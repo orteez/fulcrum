@@ -1,0 +1,19 @@
+name: Feature request
+description: Something you would like Fulcrum to do, including a new data source or sport
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The question you want answered or the task you are stuck on.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+  - type: textarea
+    id: data
+    attributes:
+      label: For a new data source, where does the data come from and under what terms?

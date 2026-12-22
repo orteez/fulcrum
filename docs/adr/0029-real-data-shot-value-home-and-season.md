@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-21
 - **Deciders:** Fulcrum Engineering
+- **Areas:** query-contract, cohort-engine, real-data
 
 ## Context
 

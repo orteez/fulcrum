@@ -45,6 +45,7 @@ ENV NODE_ENV=production \
     STATIC_DIR=/app/apps/web/dist
 
 COPY --from=build /app/package.json /app/pnpm-workspace.yaml ./
+COPY LICENSE ./
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/packages/core/package.json ./packages/core/
 COPY --from=build /app/packages/core/dist ./packages/core/dist

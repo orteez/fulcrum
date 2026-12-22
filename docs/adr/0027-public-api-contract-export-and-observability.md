@@ -1,8 +1,11 @@
 # ADR-0027: Public API Contract, Honest Exports and Observability
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0019)
 - **Date:** 2026-12-21
 - **Deciders:** Fulcrum Engineering
+- **Areas:** api-edge
+
+> **Amendment (ADR-0019 B2):** `query` rows also carry `uncalibrated`. When it is true the delta, SE and interval stay, and `z`, `p` and `pAdj` are empty.
 
 ## Context
 

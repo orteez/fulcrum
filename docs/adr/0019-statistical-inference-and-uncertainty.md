@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0024, ADR-0028, ADR-0029)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** statistics
 
 This record describes the current model. It folds in Amendment A (independent statistical review, items A1..A10) and Amendment B (per-dataset calibration, items B1..B3), both 2026-12-21; the identifiers are kept inline and indexed under [Amendment history](#amendment-history). All measured numbers are from the seeded `pnpm eval` run on the synthetic NBA dataset.
 

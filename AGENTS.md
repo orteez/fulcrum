@@ -9,7 +9,8 @@ Project-specific building patterns and testing invariants derived from Fulcrum's
 - Test files are type-checked (`tsconfig.test.json`) but never emitted: `tsconfig.json` excludes `src/**/__tests__/**` so test helpers are not shipped in `dist/` or the Docker image. Add new test files under `src/__tests__/` (or `*.test.ts`).
 - `pnpm eval` is hermetic: it seeds its own temp data dir (set `DATA_DIR` only to audit a specific directory, whose manifest must carry this build's `GENERATOR_VERSION`).
 - Use `pnpm dev` for local development; it builds `@fulcrum/core` and `@fulcrum/engine` before starting the API and Vite dev server.
-- Track significant architectural changes in `docs/adr/` following `docs/adr/0000-template.md` and register them in `docs/adr/INDEX.md`. When a record changes part of an earlier one, set the earlier `Status` to `Accepted (amended by ADR-XXXX)` in the file and the index (`pnpm adr:check` enforces sequential IDs, required sections, bidirectional index parity, status form, that named records exist, and that index and file statuses match).
+- Before changing a critical area, read its entry in `docs/ARCHITECTURE.md` (guarantees, code, ADRs, tests, gates) and the ADRs it lists.
+- Track significant architectural changes in `docs/adr/` following `docs/adr/0000-template.md`, register them in `docs/adr/INDEX.md`, and name their critical areas in the `Areas` line and in the area map of `docs/ARCHITECTURE.md` (ADR-0030). When a record changes part of an earlier one, set the earlier `Status` to `Accepted (amended by ADR-XXXX)` in the file and the index, and correct the overtaken sentence where it stands (`pnpm adr:check` enforces sequential IDs, required sections, bidirectional index and area-map parity, status form, that named records exist, and that index and file statuses match).
 
 ## Building Patterns
 

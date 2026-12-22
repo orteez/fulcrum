@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0021, ADR-0023, ADR-0025)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** web
 
 > **Amendments:** colours and screen/export parity are governed by ADR-0021, the request guard is owned by the session controller (ADR-0023), and a sport without a half court shows a zone table instead of a court (ADR-0025).
 

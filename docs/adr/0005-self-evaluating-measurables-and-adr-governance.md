@@ -1,8 +1,11 @@
 # ADR-0005: Self-Evaluating Measurables & Automated ADR Governance
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0030)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** delivery
+
+> **Amendment (ADR-0030):** every record also declares its critical areas, checked against the map in `docs/ARCHITECTURE.md`, and the path scan covers all of `docs/` plus the root contributor guides.
 
 ## Context
 

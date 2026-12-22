@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0024)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** delivery
 
 > **Amendment (ADR-0024):** added the `ingest` package (`packages/ingest`) between `engine` and `eval`.
 

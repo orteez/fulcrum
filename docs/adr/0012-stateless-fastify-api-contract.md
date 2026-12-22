@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0015, ADR-0017, ADR-0018, ADR-0027)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** api-edge
 
 > **Amended by ADR-0017/0018:** `/api/health` now also reports `dataset.source`/manifest version and runs `SELECT 1` (`503` when DuckDB is unreachable); the AST is parsed once at the edge with schema limits, roster/overlap checks and bounded `issues`; `sqlPreview` is omitted unless `EXPOSE_SQL_PREVIEW=1`.
 

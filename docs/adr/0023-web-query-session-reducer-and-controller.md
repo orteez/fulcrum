@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-21
 - **Deciders:** Fulcrum Engineering
+- **Areas:** web
 
 > **Amendment (2026-12-21, web review fixes):** The controller owns two guards: `guard` for tab queries and `nlGuard` for NL compiles (see the ADR-0020 amendment), and `dispose()` aborts both. `SessionState` adds `nlPending` and `errorRequestId` (the API `x-request-id`, shown in the error banner); `query/failed` carries the failed `tab` and clears its result slot. New selectors: `selectBusy`, `selectActiveResultStale`, `selectExportableResult`. `api/client.ts` `request<T>()` turns a 200 with an unreadable (non-JSON) body into a typed `ApiError` instead of a `SyntaxError`.
 

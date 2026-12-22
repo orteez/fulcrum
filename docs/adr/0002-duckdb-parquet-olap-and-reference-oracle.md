@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0019, ADR-0026)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** cohort-engine
 
 > **Amendment (2026-12-21):** the oracle imports only types from `@fulcrum/core`, never SQL or the metric layer (`buildCohortMetrics`), and parity is asserted on raw team totals (ADR-0019). It still re-implements the same domain conventions as the SQL (flag perspectives, `score_diff` inversion, expected-points inputs), so a convention both sides get wrong would pass parity; independent domain-invariant tests cover that gap (`AGENTS.md`, Testing rule 1). The import boundary is enforced by `packages/engine/src/__tests__/oracle-independence.test.ts` (import-graph guard, in the style of `sport-boundary.test.ts`).
 

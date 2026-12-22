@@ -3,6 +3,7 @@
 - **Status:** Accepted (amended by ADR-0018)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** api-edge
 
 > **Superseded in part by ADR-0018:** the rate limiter now keys on the matched route (not the raw URL), carries CORS headers on 429, is size-bounded, has a stricter `/api/nl-to-ast` bucket and `TRUST_PROXY`; Zod issues are flattened to <= 10 `{path,message}`; timeouts map to `504`, a full queue to `503` + `Retry-After`.
 

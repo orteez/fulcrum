@@ -17,6 +17,7 @@ function adrBody(extra: string): string {
     '',
     '- **Status:** Accepted',
     '- **Date:** 2026-12-21',
+    '- **Areas:** engine',
     '',
     '## Context',
     'c',
@@ -30,6 +31,12 @@ function adrBody(extra: string): string {
   ].join('\n');
 }
 
+/** A critical-area map with one `engine` area listing `ids`. */
+function areaMap(...ids: string[]): string {
+  const links = ids.map((id) => `[ADR-${id}](adr/${id}-x.md)`).join(', ');
+  return `# Architecture\n\n### Engine (\`engine\`)\n\n- **ADRs:** ${links}\n`;
+}
+
 /** Builds a minimal repo: one valid ADR containing `decisionText`, plus the listed files/dirs. */
 function makeRepo(decisionText: string, files: string[] = [], dirs: string[] = []): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adr-paths-'));
@@ -39,6 +46,7 @@ function makeRepo(decisionText: string, files: string[] = [], dirs: string[] = [
   fs.writeFileSync(path.join(adrDir, '0000-template.md'), '# template\n');
   fs.writeFileSync(path.join(adrDir, '0001-test.md'), adrBody(decisionText));
   fs.writeFileSync(path.join(adrDir, 'INDEX.md'), '| [0001](./0001-test.md) | Test | Accepted |\n');
+  fs.writeFileSync(path.join(root, 'docs', 'ARCHITECTURE.md'), areaMap('0001'));
   for (const f of files) {
     fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
     fs.writeFileSync(path.join(root, f), '');
@@ -103,7 +111,7 @@ describe('validateAdrs path check', () => {
     const res = validateAdrs(root);
     expect(res.passed).toBe(false);
     expect(res.errors).toHaveLength(1);
-    expect(res.errors[0]).toMatch(/^0001-test\.md:9: references missing path `packages\/api\/src\/missing\.ts`/);
+    expect(res.errors[0]).toMatch(/^0001-test\.md:10: references missing path `packages\/api\/src\/missing\.ts`/);
   });
 
   it('does not flag globs, placeholders or paths listed as removed', () => {
@@ -128,8 +136,8 @@ describe('validateAdrs path check', () => {
   });
 });
 
-describe('validateAdrs guide-doc path check (AGENTS.md, README.md, GEMINI.md, Copilot instructions)', () => {
-  it.each(['AGENTS.md', 'README.md', 'GEMINI.md', 'CLAUDE.md', '.github/copilot-instructions.md'])('flags a dead path in %s with file and line', (rel) => {
+describe('validateAdrs guide-doc path check (root guides and docs/)', () => {
+  it.each(['AGENTS.md', 'README.md', 'GEMINI.md', 'CLAUDE.md', 'CONTRIBUTING.md', 'SECURITY.md', 'docs/API.md', '.github/copilot-instructions.md'])('flags a dead path in %s with file and line', (rel) => {
     const root = makeRepo('ok', ['packages/api/src/app.ts']);
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), 'intro\nSee `packages/api/src/app.ts` and `packages/core/src/stats/simulations.ts`.\n');
@@ -152,6 +160,7 @@ describe('validateAdrs status check', () => {
     const adrDir = path.join(root, 'docs', 'adr');
     fs.writeFileSync(path.join(adrDir, '0001-test.md'), adrBody('ok').replace('Accepted', status));
     fs.writeFileSync(path.join(adrDir, '0002-next.md'), adrBody('ok'));
+    fs.writeFileSync(path.join(root, 'docs', 'ARCHITECTURE.md'), areaMap('0001', '0002'));
     fs.writeFileSync(
       path.join(adrDir, 'INDEX.md'),
       `| [0001](./0001-test.md) | Test | ${indexStatus} |\n| [0002](./0002-next.md) | Next | Accepted |\n`,
@@ -196,6 +205,54 @@ describe('validateAdrs status check', () => {
     expect(validateAdrs(root).errors).toEqual([
       'INDEX.md status for 0001-test.md is "(no status cell)", the file says "Accepted"',
     ]);
+  });
+});
+
+describe('validateAdrs critical-area map (ADR-0030)', () => {
+  /** Errors for one record whose `Areas` line is `areasLine`, against `map` (null: no map file). */
+  function areaErrors(areasLine: string, map: string | null): string[] {
+    const root = makeRepo('ok');
+    const file = path.join(root, 'docs', 'adr', '0001-test.md');
+    fs.writeFileSync(file, adrBody('ok').replace('- **Areas:** engine\n', areasLine));
+    const mapFile = path.join(root, 'docs', 'ARCHITECTURE.md');
+    if (map === null) fs.rmSync(mapFile);
+    else fs.writeFileSync(mapFile, map);
+    return validateAdrs(root).errors;
+  }
+  const engine = '- **Areas:** engine\n';
+  const web = '\n### Web (`web`)\n\n- **ADRs:** ';
+
+  it('accepts a record listed under each area it declares', () => {
+    const map = `${areaMap('0001')}${web}[ADR-0001](adr/0001-test.md)\n`;
+    expect(areaErrors('- **Areas:** engine, web\n', map)).toEqual([]);
+  });
+
+  it('requires the map and the Areas line', () => {
+    expect(areaErrors(engine, null)).toEqual(['Missing docs/ARCHITECTURE.md (critical-area map)']);
+    expect(areaErrors('', areaMap())).toEqual(['0001-test.md: missing "- **Areas:** ..." metadata']);
+  });
+
+  it('rejects an area the map does not define', () => {
+    expect(areaErrors('- **Areas:** engine, nope\n', areaMap('0001'))).toEqual([
+      '0001-test.md: unknown area "nope" (not in docs/ARCHITECTURE.md)',
+    ]);
+  });
+
+  it('rejects a disagreement in either direction', () => {
+    expect(areaErrors(engine, areaMap())).toEqual([
+      'docs/ARCHITECTURE.md: area "engine" does not list ADR-0001, which declares it',
+    ]);
+    expect(areaErrors(engine, `${areaMap('0001')}${web}[ADR-0001](adr/0001-test.md)\n`)).toEqual([
+      'docs/ARCHITECTURE.md: area "web" lists ADR-0001, which does not declare it',
+    ]);
+    expect(areaErrors(engine, areaMap('0001', '0009'))).toEqual([
+      'docs/ARCHITECTURE.md: area "engine" lists missing ADR-0009',
+    ]);
+  });
+
+  it('ignores ADR links outside an area section', () => {
+    const map = `${areaMap('0001')}\n## Later\n\n- **ADRs:** [ADR-0009](adr/x.md)\n`;
+    expect(areaErrors(engine, map)).toEqual([]);
   });
 });
 

@@ -9,4 +9,4 @@ Read [AGENTS.md](../AGENTS.md) in full before making any changes. It is the cano
 - **SQL:** no regex rewriting of generated SQL; pass a validated `tableAlias`; numeric aliases, never interpolated entity IDs. No `USING SAMPLE` on filtered selects.
 - **Env vars:** normalize with `.trim() || undefined`; guard non-object JSON bodies so they return 400, never 500.
 - **Tests:** pair oracle parity with independent domain invariants, assert exact counts, and add each fixed bug class to `packages/eval/src/run-eval.ts`.
-- **ADRs:** follow `docs/adr/0000-template.md` and register each in `docs/adr/INDEX.md`.
+- **ADRs:** follow `docs/adr/0000-template.md` and register each in `docs/adr/INDEX.md` and under its areas in `docs/ARCHITECTURE.md`.

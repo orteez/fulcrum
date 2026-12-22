@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-21
 - **Deciders:** Fulcrum Engineering
+- **Areas:** query-contract, web
 
 > **Amendment (2026-12-21, web review fixes):** NL compile now has its own request guard (`nlGuard`), separate from the tab-query guard: a non-committing parse (`ast: null`, `needs_input`) no longer aborts the in-flight tab query and a tab switch no longer discards an NL compile; a chip, preset or undo edit aborts a pending compile so it cannot overwrite the newer edit. `SessionState` gains `nlPending` (NL compile) next to `loading` (tab query); `selectBusy` combines them. A failed tab query clears that tab's slot, results echo the AST they were computed for and Export is enabled only when `selectExportableResult` finds that AST equal to the one on screen (canonical, order-insensitive compare in `lib/result-freshness.ts`), with a stale badge while it is loading. Range inputs in the advanced editor commit on blur/Enter from a validated local draft (one undo step per edit, `lib/range-draft.ts`); the toast pause is keyed to the toast id and focus returns to the invoking element on dismiss; range/date/custom chips are plain labels; JSON apply errors are a three-issue summary (`lib/ast-json.ts`); the `+ Teammate` popover shares `usePopover` with SyntaxHelp (Escape, outside click, focus).
 
