@@ -5,7 +5,7 @@
 # (`docker buildx imagetools inspect node:22-bookworm-slim`), which cannot be resolved offline; a
 # digest copied from a local single-arch pull would break arm64 builds. Dependabot (docker ecosystem,
 # see .github/dependabot.yml) proposes updates; pin the index digest here when you have registry access.
-FROM node:22-bookworm-slim AS base
+FROM node:25-bookworm-slim AS base
 RUN corepack enable && corepack prepare pnpm@10.0.0 --activate
 WORKDIR /app
 
@@ -36,7 +36,7 @@ COPY packages ./packages
 COPY apps ./apps
 RUN pnpm build
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:25-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
