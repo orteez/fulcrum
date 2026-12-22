@@ -11,6 +11,7 @@ import {
 } from '@fulcrum/core';
 import { UnknownEntityError } from '../errors.js';
 import { metricVarsForCohort } from '../runner/aggregates.js';
+import { rollupLineups } from '../runner/chemistry.js';
 import { CohortSqlBuilder, buildChemistrySql, SHOT_DOT_LIMIT } from '../runner/cohort-sql.js';
 import { dateExtent, EntityIndex, resolveContext } from '../runner/context.js';
 import { resolveRibbonCacheGameId } from '../runner/ribbons.js';
@@ -125,19 +126,32 @@ describe('CohortSqlBuilder', () => {
     expect(builder.seasonGames()).toContain('LIMIT 24');
   });
 
-  it('builds chemistry SQL with numeric column aliases, never entity ids', () => {
-    const roster = [player("we'ird_id", 'aaa'), player('b_two', 'aaa'), player('c_x', 'aaa')];
-    const sql = buildChemistrySql(ast(), 'aaa', roster);
-    expect(sql.pairs).toEqual([
-      ["we'ird_id", 'b_two'],
-      ["we'ird_id", 'c_x'],
-      ['b_two', 'c_x'],
-    ]);
-    expect(sql.offense).toContain('AS n_2_fga');
-    expect(sql.offense).toContain('AS e_2_opt');
-    expect(sql.defense).toContain('AS e_2_dpt');
-    expect(sql.offense).toContain("we''ird_id");
-    expect(sql.offense).not.toMatch(/AS [a-z_]*we/);
+  it('builds chemistry SQL that groups by lineup and never names a player', () => {
+    const sql = buildChemistrySql(ast(), 'aaa');
+    expect(sql.offense).toContain('GROUP BY offense_ids');
+    expect(sql.defense).toContain('GROUP BY defense_ids');
+    expect(sql.offense).toContain("offense_team_id = 'aaa'");
+    expect(sql.defense).toContain("defense_team_id = 'aaa'");
+    expect(`${sql.offense}${sql.defense}`).not.toContain('list_has');
+    // A traded subject's tenure restricts all three statements (ADR-0028).
+    const scoped = buildChemistrySql(ast(), 'aaa', NBAPlugin, ['g1']);
+    for (const stmt of [scoped.offense, scoped.defense, scoped.shots]) expect(stmt).toContain("game_id IN ('g1')");
+  });
+
+  it('folds lineup totals into nodes and pairs with set membership', () => {
+    const roster = [player('a', 'aaa'), player('b', 'aaa'), player('c', 'aaa')];
+    const { base, nodes, pairs } = rollupLineups(
+      [
+        { ids: ['b', 'a', 'guest'], poss: 3, pts: 4, fga: 2 },
+        { ids: ['a', 'b', 'c'], poss: 5, pts: 6, fga: 3 },
+        { ids: ['c', 'c'], poss: 7, pts: 1, fga: 1 },
+        { ids: [], poss: 11, pts: 2, fga: 0 },
+      ],
+      roster,
+    );
+    expect(base).toEqual({ poss: 26, pts: 13, fga: 6 });
+    expect(nodes.map((n) => n.poss)).toEqual([8, 8, 12]);
+    expect(pairs.map((row) => row.map((p) => p.poss))).toEqual([[8, 5], [5], []]);
   });
 });
 

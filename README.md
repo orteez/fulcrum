@@ -185,20 +185,21 @@ Unit-level companions (vitest): `oracle-independence.test.ts` (the oracle and `o
 
 Measured with `pnpm eval:scale` (not part of `pnpm check`; see [ADR-0026](./docs/adr/0026-measured-scale-benchmark-and-scaling-decision.md) for hardware, DuckDB settings and the full tables). Defaults: DuckDB 1 GB / 4 threads, 8 query slots.
 
-| Scale | Stints | Seed | Load | DuckDB RAM | Cold query p50 / p95 | Cold 12-parallel mixed p95 |
+| Scale | Stints | Load | DuckDB RAM | Cold query p50 / p95 | Cold chemistry p50 / p95 | Cold 12-parallel mixed p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1x | 12k | 8.9 s | 0.14 s | 22 MiB | 28 / 38 ms | 458 ms |
-| 10x | 121k | 89 s | 0.45 s | 177 MiB | 151 / 276 ms | 1.5 s |
-| 50x | 605k | 575 s | 1.05 s | 865 MiB | 713 / 1,418 ms | 6.7 s (20 requests shed with 503) |
+| 1x | 12k | 0.18 s | 22 MiB | 23 / 29 ms | 8 / 10 ms | 0.16 s |
+| 10x | 121k | 0.70 s | 177 MiB | 80 / 126 ms | 20 / 27 ms | 0.61 s |
+| league (30 teams, 17-man rosters) | 94k | 0.77 s | 134 MiB | 47 / 71 ms | 13 / 16 ms | 0.32 s |
+| 50x | 605k | 2.6 s | 658 MiB | 323 / 505 ms | 45 / 56 ms | 2.6 s |
 
-Repeated (cached) queries stay under ~1.3 ms p95 at every scale. Cold query latency grows linearly with rows, so the interactive 100 ms gate holds to roughly 3x the default dataset, and the default 1 GB DuckDB limit runs out near 55x. Run it yourself:
+Repeated (cached) queries have a p95 of a few ms or less. Cold query latency still grows linearly with rows. Run it yourself:
 
 ```bash
-pnpm eval:scale                                          # 1x and 10x, checked against packages/eval/scale-thresholds.json
+pnpm eval:scale                                          # 1x, 10x and league, checked against packages/eval/scale-thresholds.json
 SCALE_MULTIPLIERS=1,10,50 SCALE_REUSE_DATA=1 pnpm eval:scale   # bigger run, dataset kept for re-runs
 ```
 
-A nightly job (`.github/workflows/nightly-scale.yml`) runs 1x and 10x and uploads `scale-report.json`.
+A nightly job (`.github/workflows/nightly-scale.yml`) runs 1x, 10x and the league scenario and uploads `scale-report.json`.
 
 ## CI
 

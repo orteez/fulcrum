@@ -30,6 +30,7 @@ import {
   type ScaleRunReport,
   type Workload,
 } from './scale-report.js';
+import { LEAGUE_GAMES, writeLeagueDataset } from './scale-league.js';
 import { buildMixedRound, buildScaleWorkloads, type MixedTask, type ScaleWorkloads } from './scale-workload.js';
 
 /**
@@ -46,6 +47,8 @@ const BASE_GAMES = 168;
 
 export interface ScaleOptions {
   multipliers: number[];
+  /** Also run the league-shaped scenario (30 teams, 17-man rosters) after the multipliers. */
+  league?: boolean;
   /** Cold+warm passes per workload (cold clears the result cache first). */
   iterations: number;
   /** Directory that holds one sub-directory per multiplier. */
@@ -84,8 +87,8 @@ function currentRssMb(): number {
   return process.memoryUsage().rss / (1024 * 1024);
 }
 
-export async function generateStage(multiplier: number, dir: string, reuse: boolean): Promise<GenerateStageResult> {
-  const games = BASE_GAMES * multiplier;
+export async function generateStage(multiplier: number | 'league', dir: string, reuse: boolean): Promise<GenerateStageResult> {
+  const games = multiplier === 'league' ? LEAGUE_GAMES : BASE_GAMES * multiplier;
   const sidecar = path.join(dir, GENERATE_SIDECAR);
   if (reuse && hasParquetDataset(dir) && fs.existsSync(sidecar)) {
     const prior = JSON.parse(fs.readFileSync(sidecar, 'utf8')) as { games?: number; generateMs?: number; generatePeakRssMb?: number };
@@ -95,7 +98,8 @@ export async function generateStage(multiplier: number, dir: string, reuse: bool
   }
   fs.rmSync(dir, { recursive: true, force: true });
   const t0 = performance.now();
-  await writeDatasetToParquet(dir, { games });
+  if (multiplier === 'league') await writeLeagueDataset(dir, games);
+  else await writeDatasetToParquet(dir, { games });
   const result: GenerateStageResult = { generateMs: performance.now() - t0, generatePeakRssMb: peakRssMb(), reused: false };
   fs.writeFileSync(sidecar, JSON.stringify({ games, ...result }));
   return result;
@@ -326,7 +330,7 @@ const SELF = fileURLToPath(import.meta.url);
 
 interface WorkerArgs {
   stage: 'generate' | 'measure';
-  multiplier: number;
+  multiplier: number | 'league';
   dir: string;
   result: string;
   reuse: boolean;
@@ -361,13 +365,17 @@ function datasetBytes(dir: string): ScaleRunReport['parquetBytes'] {
   return { total: stints + events + size('teams.parquet') + size('players.parquet'), stints, events };
 }
 
-export async function runScale(multiplier: number, opts: ScaleOptions): Promise<{ run: ScaleRunReport; duckdbVersion: string }> {
-  const games = BASE_GAMES * multiplier;
-  const dir = path.join(opts.dataRoot, `${multiplier}x`);
+export async function runScale(scale: number | 'league', opts: ScaleOptions): Promise<{ run: ScaleRunReport; duckdbVersion: string }> {
+  const games = scale === 'league' ? LEAGUE_GAMES : BASE_GAMES * scale;
+  // The league run reports its size relative to the default season, and is told apart by `scenario`.
+  const multiplier = scale === 'league' ? Math.round(LEAGUE_GAMES / BASE_GAMES) : scale;
+  const label = scale === 'league' ? 'league' : `${scale}x`;
+  const dir = path.join(opts.dataRoot, label);
   fs.mkdirSync(opts.dataRoot, { recursive: true });
-  const resultDir = fs.mkdtempSync(path.join(opts.dataRoot, `.result-${multiplier}x-`));
+  const resultDir = fs.mkdtempSync(path.join(opts.dataRoot, `.result-${label}-`));
   const emptyRun = (status: ScaleRunReport['status'], failure: string): ScaleRunReport => ({
     multiplier,
+    ...(scale === 'league' ? { scenario: scale } : {}),
     games,
     status,
     failure,
@@ -395,18 +403,18 @@ export async function runScale(multiplier: number, opts: ScaleOptions): Promise<
 
   try {
     // ---- generate ----
-    opts.log(`[${multiplier}x] generating ${games} games ...`);
+    opts.log(`[${label}] generating ${games} games ...`);
     let gen: GenerateStageResult | null;
     if (opts.inProcess) {
       try {
-        gen = await generateStage(multiplier, dir, opts.reuseData);
+        gen = await generateStage(scale, dir, opts.reuseData);
       } catch (err) {
         return { run: emptyRun('generate_failed', err instanceof Error ? err.message : String(err)), duckdbVersion: 'unknown' };
       }
     } else {
       const genResult = path.join(resultDir, 'generate.json');
       const w = runWorker(
-        { stage: 'generate', multiplier, dir, result: genResult, reuse: opts.reuseData, iterations: opts.iterations, workloadBudgetMs: opts.workloadBudgetMs },
+        { stage: 'generate', multiplier: scale, dir, result: genResult, reuse: opts.reuseData, iterations: opts.iterations, workloadBudgetMs: opts.workloadBudgetMs },
         opts,
       );
       gen = readJson<GenerateStageResult>(genResult);
@@ -417,7 +425,7 @@ export async function runScale(multiplier: number, opts: ScaleOptions): Promise<
         };
       }
     }
-    opts.log(`[${multiplier}x] generated in ${(gen.generateMs / 1000).toFixed(1)}s${gen.reused ? ' (reused)' : ''}; loading + measuring ...`);
+    opts.log(`[${label}] generated in ${(gen.generateMs / 1000).toFixed(1)}s${gen.reused ? ' (reused)' : ''}; loading + measuring ...`);
 
     // ---- measure ----
     let measured: MeasureStageResult | null;
@@ -429,7 +437,7 @@ export async function runScale(multiplier: number, opts: ScaleOptions): Promise<
       const w = runWorker(
         {
           stage: 'measure',
-          multiplier,
+          multiplier: scale,
           dir,
           result: measureResult,
           reuse: false,
@@ -492,11 +500,11 @@ export async function runScaleBench(opts: ScaleOptions): Promise<ScaleReport> {
   const hardware = collectHardware(); // load average BEFORE the benchmark adds its own load
   const runs: ScaleRunReport[] = [];
   let duckdbVersion = 'unknown';
-  for (const multiplier of opts.multipliers) {
-    const res = await runScale(multiplier, opts);
+  for (const scale of [...opts.multipliers, ...(opts.league ? (['league'] as const) : [])]) {
+    const res = await runScale(scale, opts);
     runs.push(res.run);
     if (res.duckdbVersion !== 'unknown') duckdbVersion = res.duckdbVersion;
-    opts.log(`[${multiplier}x] ${res.run.status}`);
+    opts.log(`[${scale === 'league' ? scale : `${scale}x`}] ${res.run.status}`);
   }
   return {
     schemaVersion: SCALE_REPORT_SCHEMA_VERSION,
@@ -523,6 +531,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): ScaleOptio
   const dataRoot = env['SCALE_DATA_DIR']?.trim() ? path.resolve(env['SCALE_DATA_DIR'].trim()) : path.join(os.tmpdir(), `fulcrum-scale-${process.pid}`);
   return {
     multipliers: parseMultipliers(env['SCALE_MULTIPLIERS']),
+    league: !/^(0|off|false|no)$/i.test(env['SCALE_LEAGUE']?.trim() ?? ''),
     iterations: parsePositiveIntEnv('SCALE_ITERATIONS', env['SCALE_ITERATIONS'], 3),
     dataRoot,
     keepData: envFlag('SCALE_KEEP_DATA') || envFlag('SCALE_REUSE_DATA'),
@@ -561,7 +570,7 @@ async function main(): Promise<void> {
 
   const opts = optionsFromEnv();
   const reportDir = process.env['SCALE_REPORT_DIR']?.trim() ? path.resolve(process.env['SCALE_REPORT_DIR'].trim()) : path.resolve(process.cwd(), '../..');
-  opts.log(`scale bench: multipliers=${opts.multipliers.join(',')} iterations=${opts.iterations} data=${opts.dataRoot}`);
+  opts.log(`scale bench: multipliers=${opts.multipliers.join(',')} league=${String(opts.league)} iterations=${opts.iterations} data=${opts.dataRoot}`);
 
   const report = await runScaleBench(opts);
   if (!opts.keepData) fs.rmSync(opts.dataRoot, { recursive: true, force: true });
