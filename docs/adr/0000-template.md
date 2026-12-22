@@ -1,8 +1,12 @@
 # ADR-0000: Title of Decision
 
-- **Status:** Proposed | Accepted | Deprecated | Superseded by ADR-XXXX
+- **Status:** Proposed | Accepted | Accepted (amended by ADR-XXXX, ADR-YYYY) | Deprecated | Superseded by ADR-XXXX
 - **Date:** YYYY-MM-DD
 - **Deciders:** Fulcrum Engineering
+- **Areas:** one or more area ids from docs/ARCHITECTURE.md, comma-separated
+
+<!-- When a later record changes part of this one, set this Status to "Accepted (amended by ADR-XXXX)", mirror it in INDEX.md and say what changed in the body. `pnpm adr:check` verifies the status form, the named records and the INDEX.
+List this record under each of its areas in docs/ARCHITECTURE.md as well; the same command fails when the two differ. -->
 
 ## Context
 

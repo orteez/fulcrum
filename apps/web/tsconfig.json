@@ -12,7 +12,8 @@
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "noEmit": true
+    "noEmit": true,
+    "paths": { "@fulcrum/core": ["../../packages/core/src/index.ts"] }
   },
   "include": ["src"]
 }

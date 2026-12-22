@@ -1,8 +1,9 @@
 # ADR-0004: Cloud-Agnostic Single-Container Docker Self-Hosting
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0017, ADR-0018)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** delivery
 
 > **Amended by ADR-0017/0018:** the image now installs production dependencies only, runs read-only with a named data volume, a 120s health `start-period`, and `pnpm seed`/`node packages/engine/dist/seed.js` as the production init step; compose passes the full governance env surface and binds to loopback by default.
 

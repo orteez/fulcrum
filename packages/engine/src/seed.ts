@@ -1,5 +1,37 @@
 import path from 'node:path';
 import { ensureDataset, parseBooleanEnv } from './bootstrap.js';
+import {
+  DatasetError,
+  acquireSeedLock,
+  cleanStaleSeedTempDirs,
+  inspectDataset,
+  removeDatasetFiles,
+} from './dataset.js';
+import { writeHockeyDatasetToParquet } from './hockey-generator.js';
+
+/**
+ * `SPORT=hockey` seed with the same safety rules as `ensureDataset` (ADR-0017): lock-protected, only into
+ * an empty or interrupted directory unless forced, never over another sport's data.
+ */
+async function seedHockey(dataDir: string, force: boolean, signal: AbortSignal): Promise<void> {
+  const lock = await acquireSeedLock(dataDir, () => false, { signal });
+  try {
+    const current = inspectDataset(dataDir);
+    if (!force && current.state === 'valid' && (current.manifest as { sport?: string } | null)?.sport === 'hockey') {
+      console.info(`Hockey dataset in ${dataDir} already present; nothing to do. Use --force to regenerate.`);
+      return;
+    }
+    if (!force && current.state !== 'empty' && current.state !== 'interrupted') {
+      throw new DatasetError(`${dataDir} already holds data (${current.state}); choose another DATA_DIR or pass --force`);
+    }
+    if (current.state !== 'empty') removeDatasetFiles(dataDir);
+    cleanStaleSeedTempDirs(dataDir);
+    const res = await writeHockeyDatasetToParquet(dataDir, { signal });
+    console.info(`Seeded synthetic hockey dataset in ${dataDir}: ${res.stintsCount} stints, ${res.eventsCount} events.`);
+  } finally {
+    lock?.release();
+  }
+}
 
 /**
  * `pnpm seed` — the production init step (ADR-0017). Idempotent: a valid dataset is left alone.
@@ -13,6 +45,10 @@ async function main() {
 
   const controller = new AbortController();
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => controller.abort());
+
+  const sport = process.env['SPORT']?.trim() || 'nba';
+  if (sport === 'hockey') return seedHockey(dataDir, forceReseed, controller.signal);
+  if (sport !== 'nba') throw new DatasetError('Unknown SPORT; supported: nba, hockey');
 
   const res = await ensureDataset(dataDir, { forceReseed, signal: controller.signal });
   const elapsed = ((performance.now() - start) / 1000).toFixed(2);

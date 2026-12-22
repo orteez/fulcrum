@@ -42,8 +42,9 @@ export function encodeAstToUrlParam(ast: QueryAST): string {
  * Decodes and Zod-validates a URL-encoded QueryAST parameter.
  * Returns null if the token is malformed or fails schema validation.
  */
-export function decodeAstFromUrlParam(encoded: string | null | undefined): QueryAST | null {
-  if (!encoded || encoded.trim().length === 0) return null;
+export function decodeAstFromUrlParam(encoded: unknown): QueryAST | null {
+  // Callers may forward a raw query-string value: `?ast=a&ast=b` parses to an array, `?ast[x]=1` to an object.
+  if (typeof encoded !== 'string' || encoded.trim().length === 0) return null;
   try {
     const bytes = base64UrlToBytes(encoded.trim());
     const json = new TextDecoder('utf-8', { fatal: true }).decode(bytes);

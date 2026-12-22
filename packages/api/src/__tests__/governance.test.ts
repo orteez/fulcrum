@@ -156,8 +156,8 @@ describe('@fulcrum/api resource governance (ADR-0018)', () => {
 
   describe('health reflects dataset provenance and DuckDB liveness', () => {
     it('reports dataset.source + manifest version and runs SELECT 1; 503 when DuckDB is unreachable', async () => {
-      await withServer({}, async ({ app, runner }) => {
-        const ok = await app.inject({ method: 'GET', url: '/api/health' });
+      await withServer({ healthDetail: true, healthProbeTtlMs: 0 }, async ({ app, runner }) => {
+        const ok = await app.inject({ method: 'GET', url: '/api/health?detail=1' });
         expect(ok.statusCode).toBe(200);
         const body = ok.json();
         expect(body).toMatchObject({ status: 'ok', duckdb: 'ok', dataset: { source: 'synthetic' } });
@@ -165,7 +165,7 @@ describe('@fulcrum/api resource governance (ADR-0018)', () => {
         expect(body.queries).toMatchObject({ maxConcurrent: 8, timeoutMs: 10_000 });
 
         vi.spyOn(runner, 'ping').mockRejectedValueOnce(new Error('duckdb gone'));
-        const down = await app.inject({ method: 'GET', url: '/api/health' });
+        const down = await app.inject({ method: 'GET', url: '/api/health?detail=1' });
         expect(down.statusCode).toBe(503);
         expect(down.json()).toMatchObject({ status: 'degraded', duckdb: 'unreachable' });
       });
@@ -273,12 +273,12 @@ describe('@fulcrum/api resource governance (ADR-0018)', () => {
 
   describe('NL endpoint cache', () => {
     it('serves whitespace/case variants from one normalized-query cache entry', async () => {
-      await withServer({}, async ({ app }) => {
+      await withServer({ healthDetail: true }, async ({ app }) => {
         const a = await app.inject({ method: 'POST', url: '/api/nl-to-ast', payload: { query: 'Jokic with Murray' } });
         const b = await app.inject({ method: 'POST', url: '/api/nl-to-ast', payload: { query: '  jokic   WITH murray ' } });
         expect(a.statusCode).toBe(200);
         expect(b.json().ast.wowy).toEqual(a.json().ast.wowy);
-        expect((await app.inject({ method: 'GET', url: '/api/health' })).json().nlCache.size).toBe(1);
+        expect((await app.inject({ method: 'GET', url: '/api/health?detail=1' })).json().nlCache.size).toBe(1);
       });
     });
   });
@@ -296,7 +296,9 @@ describe('@fulcrum/api resource governance (ADR-0018)', () => {
       expect(parseTrustProxy(undefined)).toBe(false);
       expect(parseTrustProxy('')).toBe(false);
       expect(parseTrustProxy('false')).toBe(false);
-      expect(parseTrustProxy(' TRUE ')).toBe(true);
+      // bare `true` trusts every hop (any client can spoof its IP): refused unless explicitly acknowledged
+      expect(() => parseTrustProxy(' TRUE ')).toThrow(/TRUST_PROXY_UNSAFE_ALLOW_ALL/);
+      expect(parseTrustProxy(' TRUE ', { allowAll: true })).toBe(true);
       expect(parseTrustProxy('2')).toBe(2);
       expect(parseTrustProxy('10.0.0.0/8, loopback, 2001:db8::/32')).toEqual(['10.0.0.0/8', 'loopback', '2001:db8::/32']);
       expect(() => parseTrustProxy('evil;rm -rf')).toThrow(/TRUST_PROXY/);

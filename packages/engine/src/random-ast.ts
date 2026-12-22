@@ -1,4 +1,12 @@
-import { QueryASTSchema, type FilterNode, type PlayerMeta, type QueryAST } from '@fulcrum/core';
+import {
+  DEFAULT_SPORT_ID,
+  getSportPlugin,
+  QueryASTSchema,
+  type FilterNode,
+  type PlayerMeta,
+  type QueryAST,
+  type SportPlugin,
+} from '@fulcrum/core';
 
 /** Small deterministic PRNG (mulberry32) so property tests and eval gates are reproducible. */
 export function createSeededRng(seed: number): () => number {
@@ -12,9 +20,11 @@ export function createSeededRng(seed: number): () => number {
   };
 }
 
-const CONTEXT_FLAGS = ['playoffs', 'clutch', 'garbage_time', 'b2b', 'rest_adv', 'vs_top10_def', 'vs_top10_off'] as const;
 const RANGE_FIELDS = ['score_diff', 'period', 'duration_sec', 'possessions'] as const;
 const DATES = ['2025-11-15', '2025-12-31', '2026-02-01', '2026-03-15', '2026-04-20'] as const;
+
+/** Mostly includes the generators' season, sometimes one a single-season dataset does not have. */
+const SEASON_SETS = [['2025-26'], ['2024-25', '2025-26'], ['2025-26', '2026-27'], ['2024-25']] as const;
 
 function pick<T>(items: readonly T[], rng: () => number): T {
   return items[Math.floor(rng() * items.length)]!;
@@ -29,16 +39,30 @@ function shuffled<T>(items: readonly T[], rng: () => number): T[] {
   return out;
 }
 
-function randomLeaf(players: readonly PlayerMeta[], rng: () => number): FilterNode {
-  const kind = Math.floor(rng() * 4);
+function randomLeaf(players: readonly PlayerMeta[], rng: () => number, plugin: SportPlugin): FilterNode {
+  const fuzz = plugin.fuzz;
+  const kind = Math.floor(rng() * 5);
   if (kind === 0) {
-    return { type: 'context', flag: pick(CONTEXT_FLAGS, rng), value: rng() < 0.6 };
+    return { type: 'context', flag: pick(fuzz.contextFlags, rng), value: rng() < 0.6 };
   }
   if (kind === 1) {
     const field = pick(RANGE_FIELDS, rng);
     const base =
-      field === 'score_diff' ? Math.round((rng() - 0.5) * 30) : field === 'period' ? 1 + Math.floor(rng() * 4) : field === 'duration_sec' ? 70 + Math.floor(rng() * 25) : 1 + Math.floor(rng() * 4);
-    const span = field === 'score_diff' ? 12 : field === 'period' ? 2 : field === 'duration_sec' ? 10 : 2;
+      field === 'score_diff'
+        ? Math.round((rng() - 0.5) * fuzz.scoreDiff.spread)
+        : field === 'period'
+          ? 1 + Math.floor(rng() * plugin.regulationPeriods)
+          : field === 'duration_sec'
+            ? fuzz.durationSec.min + Math.floor(rng() * fuzz.durationSec.spread)
+            : 1 + Math.floor(rng() * fuzz.possessions.spread);
+    const span =
+      field === 'score_diff'
+        ? fuzz.scoreDiff.span
+        : field === 'period'
+          ? 2
+          : field === 'duration_sec'
+            ? fuzz.durationSec.span
+            : fuzz.possessions.span;
     const mode = Math.floor(rng() * 3);
     return {
       type: 'range',
@@ -46,6 +70,9 @@ function randomLeaf(players: readonly PlayerMeta[], rng: () => number): FilterNo
       ...(mode !== 1 ? { min: base } : {}),
       ...(mode !== 0 ? { max: base + span } : {}),
     };
+  }
+  if (kind === 4) {
+    return { type: 'season', seasons: [...pick(SEASON_SETS, rng)] };
   }
   if (kind === 2) {
     const n = 1 + Math.floor(rng() * 2);
@@ -63,19 +90,26 @@ function randomLeaf(players: readonly PlayerMeta[], rng: () => number): FilterNo
   return { type: 'date_range', ...(mode !== 1 ? { start } : {}), ...(mode !== 0 ? { end } : {}) };
 }
 
-function randomFilter(players: readonly PlayerMeta[], rng: () => number, depth: number): FilterNode {
-  if (depth <= 0 || rng() < 0.35) return randomLeaf(players, rng);
-  if (rng() < 0.25) return { type: 'not', child: randomFilter(players, rng, depth - 1) };
+function randomFilter(
+  players: readonly PlayerMeta[],
+  rng: () => number,
+  depth: number,
+  plugin: SportPlugin,
+): FilterNode {
+  if (depth <= 0 || rng() < 0.35) return randomLeaf(players, rng, plugin);
+  if (rng() < 0.25) return { type: 'not', child: randomFilter(players, rng, depth - 1, plugin) };
   const n = 1 + Math.floor(rng() * 3);
   return {
     type: 'group',
     op: rng() < 0.5 ? 'AND' : 'OR',
-    children: Array.from({ length: n }, () => randomFilter(players, rng, depth - 1)),
+    children: Array.from({ length: n }, () => randomFilter(players, rng, depth - 1, plugin)),
   };
 }
 
 /** Deterministic random valid QueryASTs (random subject, WOWY sets, nested AND/OR/NOT filter trees). */
 export function generateRandomAsts(seed: number, count: number, players: readonly PlayerMeta[]): QueryAST[] {
+  // The roster's sport decides the flag vocabulary and value ranges.
+  const plugin = getSportPlugin(players[0]?.sport ?? DEFAULT_SPORT_ID);
   const rng = createSeededRng(seed);
   const asts: QueryAST[] = [];
   for (let i = 0; i < count; i++) {
@@ -91,10 +125,10 @@ export function generateRandomAsts(seed: number, count: number, players: readonl
     asts.push(
       QueryASTSchema.parse({
         version: 1,
-        sport: 'nba',
+        sport: plugin.id,
         subjectPlayerId: subject.id,
         wowy: { withIds, withoutIds },
-        filter: rng() < 0.85 ? randomFilter(players, rng, 2) : undefined,
+        filter: rng() < 0.85 ? randomFilter(players, rng, 2, plugin) : undefined,
         minPossessions: 10,
         customMetrics: [],
       }),

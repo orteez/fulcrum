@@ -1,0 +1,7 @@
+game_id,period,team_id,player_ids
+mini_001,1,gul,ada_arlo;ben_brook;cal_crane;dov_dune;eli_elm
+mini_001,1,pin,gus_gale;hal_heath;ivy_ives;jon_juno;kit_keel
+mini_002,1,pin,gus_gale;hal_heath;ivy_ives;jon_juno;lou_lark
+mini_002,1,gul,ada_arlo;ben_brook;cal_crane;dov_dune;fin_frost
+mini_003,1,gul,ada_arlo;ben_brook;cal_crane;dov_dune;eli_elm
+mini_003,1,pin,gus_gale;hal_heath;ivy_ives;jon_juno;kit_keel

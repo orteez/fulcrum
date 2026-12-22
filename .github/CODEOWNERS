@@ -5,7 +5,10 @@
 /Dockerfile                @orteez
 /docker-compose.yml        @orteez
 /scripts/                  @orteez
-# Data-integrity and resource-governance code (ADR-0017/0018).
+# Critical areas (docs/ARCHITECTURE.md).
+/packages/core/src/        @orteez
 /packages/engine/src/      @orteez
+/packages/ingest/src/      @orteez
 /packages/api/src/         @orteez
-/docs/adr/                 @orteez
+/docs/                     @orteez
+/LICENSE                   @orteez

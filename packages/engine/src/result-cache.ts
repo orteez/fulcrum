@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { QueryAST } from '@fulcrum/core';
+import { QueryAbortedError, resolvePositiveInt } from './governor.js';
 
 export const DEFAULT_QUERY_CACHE_SIZE = 256;
 /** Approximate byte budget for completed entries (JSON length), enforced in addition to entry count. */
@@ -22,31 +23,33 @@ export interface QueryCacheStats {
   maxBytes: number;
 }
 
-/** Resolves the cache byte budget from an option or raw `QUERY_CACHE_MAX_BYTES` (blank/invalid -> default). */
+/**
+ * Resolves the cache byte budget from an option or raw `QUERY_CACHE_MAX_BYTES`. Blank/unset -> default;
+ * a non-positive or non-numeric value is a startup error (never silently the default).
+ */
 export function resolveQueryCacheMaxBytes(option?: number, envValue?: string): number {
-  if (typeof option === 'number' && Number.isSafeInteger(option) && option > 0) return option;
-  const raw = envValue?.trim() || undefined;
-  if (raw !== undefined && /^\d+$/.test(raw)) {
-    const parsed = Number(raw);
-    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
-  }
-  return DEFAULT_QUERY_CACHE_MAX_BYTES;
+  return resolvePositiveInt('QUERY_CACHE_MAX_BYTES', option, envValue, DEFAULT_QUERY_CACHE_MAX_BYTES);
 }
 
 /**
  * Resolves the cache capacity from an explicit option or the raw `QUERY_CACHE_SIZE` env value.
  * Env input is normalized with `.trim() || undefined` (Docker Compose `${VAR:-}` passes `""`).
- * Invalid values (non-integer, negative) fall back to the default; `0` disables caching.
+ * `0` disables caching; any other non-integer or negative value is a startup error.
  */
 export function resolveQueryCacheSize(option?: number, envValue?: string): number {
-  const fromOption = typeof option === 'number' && Number.isInteger(option) && option >= 0;
-  if (fromOption) return option;
-  const raw = envValue?.trim() || undefined;
-  if (raw !== undefined && /^\d+$/.test(raw)) {
-    const parsed = Number(raw);
-    if (Number.isSafeInteger(parsed)) return parsed;
+  if (option !== undefined) {
+    if (!Number.isSafeInteger(option) || option < 0) {
+      throw new Error(`Invalid QUERY_CACHE_SIZE ${String(option)}; expected a non-negative integer (0 disables the cache)`);
+    }
+    return option;
   }
-  return DEFAULT_QUERY_CACHE_SIZE;
+  const raw = envValue?.trim() || undefined;
+  if (raw === undefined) return DEFAULT_QUERY_CACHE_SIZE;
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`Invalid QUERY_CACHE_SIZE "${raw}"; expected a non-negative integer (0 disables the cache)`);
+  }
+  return parsed;
 }
 
 /** Deterministic JSON with sorted object keys; `undefined` members are dropped like `JSON.stringify`. */
@@ -164,7 +167,7 @@ export class LruCache<V> {
  */
 export class ResultCache {
   private readonly lru: LruCache<unknown>;
-  private readonly inflight = new Map<string, Promise<unknown>>();
+  private readonly inflight = new Map<string, InFlight>();
   private hits = 0;
   private misses = 0;
 
@@ -197,36 +200,77 @@ export class ResultCache {
     this.misses = 0;
   }
 
-  async getOrCompute<T>(key: string, compute: () => Promise<T>): Promise<T> {
-    if (!this.enabled) return compute();
+  /**
+   * Returns a cached value, joins an identical in-flight computation, or computes. `signal` is the CALLER's
+   * cancellation: an aborted caller stops waiting (rejects with `QueryAbortedError`) immediately, but the
+   * shared computation only receives an abort once EVERY caller interested in it has gone, so one
+   * disconnecting client never fails the others that joined its in-flight request.
+   */
+  async getOrCompute<T>(key: string, compute: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw new QueryAbortedError();
+    if (!this.enabled) return compute(signal ?? new AbortController().signal);
 
     if (this.lru.has(key)) {
       this.hits += 1;
       return structuredClone(this.lru.get(key) as T);
     }
 
-    const pending = this.inflight.get(key);
-    if (pending) {
+    let entry = this.inflight.get(key) as InFlight<T> | undefined;
+    if (entry) {
       this.hits += 1;
-      return structuredClone((await pending) as T);
+      entry.waiters += 1;
+    } else {
+      this.misses += 1;
+      const controller = new AbortController();
+      const promise = compute(controller.signal);
+      const created: InFlight<T> = { promise, controller, waiters: 1 };
+      entry = created;
+      this.inflight.set(key, created);
+      // Settle bookkeeping on a derived promise so a rejection never goes unhandled here;
+      // the original `promise` still rejects to every awaiting caller below.
+      promise.then(
+        (value) => {
+          if (this.inflight.get(key) === created) {
+            this.inflight.delete(key);
+            this.lru.set(key, structuredClone(value), approxBytes(value));
+          }
+        },
+        () => {
+          if (this.inflight.get(key) === created) this.inflight.delete(key);
+        },
+      );
     }
 
-    this.misses += 1;
-    const promise = compute();
-    this.inflight.set(key, promise);
-    // Settle bookkeeping on a derived promise so a rejection never goes unhandled here;
-    // the original `promise` still rejects to every awaiting caller below.
-    promise.then(
-      (value) => {
-        if (this.inflight.get(key) === promise) {
-          this.inflight.delete(key);
-          this.lru.set(key, structuredClone(value), approxBytes(value));
-        }
-      },
-      () => {
-        if (this.inflight.get(key) === promise) this.inflight.delete(key);
-      },
-    );
-    return structuredClone(await promise);
+    const joined = entry;
+    let onAbort: (() => void) | undefined;
+    try {
+      const value = signal
+        ? await Promise.race([
+            joined.promise,
+            new Promise<never>((_, reject) => {
+              onAbort = () => {
+                joined.waiters -= 1;
+                if (joined.waiters <= 0) {
+                  // Nobody wants this result any more: stop the work and never let a newcomer join it.
+                  if (this.inflight.get(key) === joined) this.inflight.delete(key);
+                  joined.controller.abort();
+                }
+                reject(new QueryAbortedError());
+              };
+              signal.addEventListener('abort', onAbort, { once: true });
+            }),
+          ])
+        : await joined.promise;
+      return structuredClone(value);
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
   }
+}
+
+interface InFlight<T = unknown> {
+  promise: Promise<T>;
+  controller: AbortController;
+  /** Callers still waiting for this computation. */
+  waiters: number;
 }

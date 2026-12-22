@@ -6,6 +6,10 @@ import {
   type Stint,
 } from '@fulcrum/core';
 
+/** The oracle's OWN literals (deliberately not read from the sport plugins): shot events and key zones. */
+const ORACLE_SHOT_TYPES: ReadonlySet<string> = new Set(['shot_2', 'shot_3', 'shot']);
+const ORACLE_KEY_ZONES: ReadonlySet<string> = new Set(['rim', 'inner_slot']);
+
 function hasAll(haystack: readonly string[], needles: readonly string[]): boolean {
   return needles.every((n) => haystack.includes(n));
 }
@@ -25,6 +29,7 @@ function matchesFilter(
     durationSec: number;
     possessions: number;
     gameDate: string;
+    season: string;
   },
 ): boolean {
   switch (node.type) {
@@ -62,7 +67,25 @@ function matchesFilter(
       if (node.start && record.gameDate < node.start) return false;
       if (node.end && record.gameDate > node.end) return false;
       return true;
+    case 'season':
+      return node.seasons.some((s) => s === record.season);
   }
+}
+
+/** The oracle's own literal: flags that mean nothing unless some stint records them (ADR-0029). */
+const ORACLE_RECORDED_ONLY: readonly string[] = ['home'];
+
+/** A filter naming such a flag on a dataset that never records it matches nothing, under either polarity. */
+function oracleFilter(filter: FilterNode | undefined, stints: readonly Stint[]): FilterNode | undefined {
+  const missing = ORACLE_RECORDED_ONLY.filter(
+    (flag) => !stints.some((s) => s.context_flags.includes(flag) || s.defense_context_flags?.includes(flag)),
+  );
+  const names = (node: FilterNode): boolean => {
+    if (node.type === 'context') return missing.includes(node.flag);
+    if (node.type === 'not') return names(node.child);
+    return node.type === 'group' && node.children.some(names);
+  };
+  return filter && names(filter) ? { type: 'group', op: 'OR', children: [] } : filter;
 }
 
 function accumulate(acc: RawTeamTotals, s: Stint): void {
@@ -106,6 +129,51 @@ export interface OracleCohortRaw {
 }
 
 /**
+ * The games that count for `playerId` on `teamId` (ADR-0028), derived game by game from raw lineups and
+ * deliberately not sharing the engine's run-based derivation: a game counts when the player's appearances on
+ * both sides of it (where they exist, within that season) were for this team.
+ */
+function oracleTenure(
+  playerId: string,
+  teamId: string,
+  rosterTeamId: string,
+  stints: readonly Stint[],
+): (gameId: string) => boolean {
+  interface Seen {
+    key: string;
+    season: string;
+    team: string;
+  }
+  const games = new Map<string, { key: string; season: string }>();
+  const seen = new Map<string, Seen>();
+  for (const s of stints) {
+    const key = `${s.game_date} ${s.game_id}`;
+    games.set(s.game_id, { key, season: s.season });
+    if (s.offense_ids.includes(playerId)) seen.set(s.game_id, { key, season: s.season, team: s.offense_team_id });
+    if (s.defense_ids.includes(playerId)) seen.set(s.game_id, { key, season: s.season, team: s.defense_team_id });
+  }
+  const appearances = [...seen.values()].sort((a, b) => (a.key < b.key ? -1 : 1));
+  const latest = appearances[appearances.length - 1];
+  const member = new Set<string>();
+  for (const [gameId, game] of games) {
+    if (!latest) {
+      member.add(gameId);
+      continue;
+    }
+    const season = appearances.filter((a) => a.season === game.season);
+    const before = [...season].reverse().find((a) => a.key <= game.key);
+    const after = season.find((a) => a.key >= game.key);
+    if (!before && !after) continue;
+    if (before && before.team !== teamId) continue;
+    if (after && after.team !== teamId) continue;
+    // Past the last appearance ever, with a roster move elsewhere: gone.
+    if (!after && before === latest && rosterTeamId !== teamId) continue;
+    member.add(gameId);
+  }
+  return (gameId) => member.has(gameId);
+}
+
+/**
  * Raw per-cohort totals only. The oracle intentionally stops BEFORE the shared metric layer
  * (`buildCohortMetrics`): metrics derived from these totals are checked by an independent
  * reimplementation in the tests, so a mirrored bug in the metric layer cannot hide (ADR-0019).
@@ -127,10 +195,15 @@ export function evaluateQueryWithOracle(
   subjectTeamId: string,
   stints: readonly Stint[],
   events: readonly SportEvent[],
+  /** The subject's `players.teamId`; differs from the analysed team only after an unplayed move. */
+  rosterTeamId: string = subjectTeamId,
 ): OracleResult {
   const subject = ast.subjectPlayerId;
   const withIds = ast.wowy.withIds.filter((id) => id !== subject);
   const withoutIds = ast.wowy.withoutIds.filter((id) => id !== subject);
+
+  const inTenure = oracleTenure(subject, subjectTeamId, rosterTeamId, stints);
+  const astFilter = oracleFilter(ast.filter, stints);
 
   const inCohortA = (ids: readonly string[]) => {
     if (!ids.includes(subject)) return false;
@@ -139,7 +212,7 @@ export function evaluateQueryWithOracle(
     return true;
   };
 
-  const inCohortB = (ids: readonly string[], teamId: string) => {
+  const inCohortB = (ids: readonly string[]) => {
     if (withIds.length > 0 && withoutIds.length > 0) {
       return ids.includes(subject) && !(hasAll(ids, withIds) && !hasAny(ids, withoutIds));
     }
@@ -149,7 +222,7 @@ export function evaluateQueryWithOracle(
     if (withoutIds.length > 0) {
       return ids.includes(subject) && hasAny(ids, withoutIds);
     }
-    return teamId === subjectTeamId && !ids.includes(subject);
+    return !ids.includes(subject);
   };
 
   const offA = emptyTotals();
@@ -161,8 +234,8 @@ export function evaluateQueryWithOracle(
   for (const s of stints) {
     // Offensive perspective
     const offOk =
-      !ast.filter ||
-      matchesFilter(ast.filter, {
+      !astFilter ||
+      matchesFilter(astFilter, {
         teamIds: s.offense_ids,
         oppIds: s.defense_ids,
         contextFlags: s.context_flags,
@@ -171,16 +244,17 @@ export function evaluateQueryWithOracle(
         durationSec: s.duration_sec,
         possessions: s.possessions,
         gameDate: s.game_date,
+        season: s.season,
       });
-    if (offOk) {
+    if (offOk && s.offense_team_id === subjectTeamId && inTenure(s.game_id)) {
       if (inCohortA(s.offense_ids)) accumulate(offA, s);
-      if (inCohortB(s.offense_ids, s.offense_team_id)) accumulate(offB, s);
+      if (inCohortB(s.offense_ids)) accumulate(offB, s);
     }
 
     // Defensive perspective (inverted score_diff, defense context flags & swapped team/opponent)
     const defOk =
-      !ast.filter ||
-      matchesFilter(ast.filter, {
+      !astFilter ||
+      matchesFilter(astFilter, {
         teamIds: s.defense_ids,
         oppIds: s.offense_ids,
         contextFlags: s.defense_context_flags ?? s.context_flags,
@@ -189,10 +263,11 @@ export function evaluateQueryWithOracle(
         durationSec: s.duration_sec,
         possessions: s.possessions,
         gameDate: s.game_date,
+        season: s.season,
       });
-    if (defOk) {
+    if (defOk && s.defense_team_id === subjectTeamId && inTenure(s.game_id)) {
       if (inCohortA(s.defense_ids)) accumulate(defA, s);
-      if (inCohortB(s.defense_ids, s.defense_team_id)) accumulate(defB, s);
+      if (inCohortB(s.defense_ids)) accumulate(defB, s);
     }
   }
 
@@ -205,11 +280,11 @@ export function evaluateQueryWithOracle(
   const isOnOffSplit = withIds.length === 0 && withoutIds.length === 0;
 
   for (const e of events) {
-    if (e.event_type !== 'shot_2' && e.event_type !== 'shot_3') continue;
+    if (!ORACLE_SHOT_TYPES.has(e.event_type)) continue;
     const parentStint = stintById.get(e.stint_id);
     const ok =
-      !ast.filter ||
-      matchesFilter(ast.filter, {
+      !astFilter ||
+      matchesFilter(astFilter, {
         teamIds: e.offense_ids,
         oppIds: e.defense_ids,
         contextFlags: e.context_flags,
@@ -218,24 +293,25 @@ export function evaluateQueryWithOracle(
         durationSec: parentStint?.duration_sec ?? 0,
         possessions: parentStint?.possessions ?? 0,
         gameDate: e.game_date,
+        season: e.season,
       });
-    if (!ok) continue;
+    if (!ok || e.team_id !== subjectTeamId || !inTenure(e.game_id)) continue;
 
     const matchAEvent = isOnOffSplit
-      ? e.team_id === subjectTeamId && inCohortA(e.offense_ids)
+      ? inCohortA(e.offense_ids)
       : e.actor_id === subject && inCohortA(e.offense_ids);
     if (matchAEvent) {
       zoneCountsA[e.shot_zone] = (zoneCountsA[e.shot_zone] ?? 0) + 1;
       totalA++;
-      if (e.shot_zone === 'rim') rimA++;
+      if (ORACLE_KEY_ZONES.has(e.shot_zone)) rimA++;
     }
     const matchBEvent = isOnOffSplit
-      ? e.team_id === subjectTeamId && !e.offense_ids.includes(subject)
-      : e.actor_id === subject && inCohortB(e.offense_ids, e.team_id);
+      ? !e.offense_ids.includes(subject)
+      : e.actor_id === subject && inCohortB(e.offense_ids);
     if (matchBEvent) {
       zoneCountsB[e.shot_zone] = (zoneCountsB[e.shot_zone] ?? 0) + 1;
       totalB++;
-      if (e.shot_zone === 'rim') rimB++;
+      if (ORACLE_KEY_ZONES.has(e.shot_zone)) rimB++;
     }
   }
 
@@ -264,17 +340,24 @@ export function evaluateChemistryPairWithOracle(
   playerB: string,
   filter: FilterNode | undefined,
   stints: readonly Stint[],
+  /** Restricts to this player's tenure with the team (ADR-0028); omit for every team game. */
+  subject?: { playerId: string; rosterTeamId?: string },
 ): ChemistryPairOracleResult {
+  const inTenure = subject
+    ? oracleTenure(subject.playerId, teamId, subject.rosterTeamId ?? teamId, stints)
+    : () => true;
+  const effective = oracleFilter(filter, stints);
   let offPoss = 0;
   let offPts = 0;
   let defPoss = 0;
   let defPts = 0;
 
   for (const s of stints) {
+    if (!inTenure(s.game_id)) continue;
     if (s.offense_team_id === teamId && s.offense_ids.includes(playerA) && s.offense_ids.includes(playerB)) {
       const ok =
-        !filter ||
-        matchesFilter(filter, {
+        !effective ||
+        matchesFilter(effective, {
           teamIds: s.offense_ids,
           oppIds: s.defense_ids,
           contextFlags: s.context_flags,
@@ -283,6 +366,7 @@ export function evaluateChemistryPairWithOracle(
           durationSec: s.duration_sec,
           possessions: s.possessions,
           gameDate: s.game_date,
+          season: s.season,
         });
       if (ok) {
         offPoss += s.possessions;
@@ -291,8 +375,8 @@ export function evaluateChemistryPairWithOracle(
     }
     if (s.defense_team_id === teamId && s.defense_ids.includes(playerA) && s.defense_ids.includes(playerB)) {
       const ok =
-        !filter ||
-        matchesFilter(filter, {
+        !effective ||
+        matchesFilter(effective, {
           teamIds: s.defense_ids,
           oppIds: s.offense_ids,
           contextFlags: s.defense_context_flags ?? s.context_flags,
@@ -301,6 +385,7 @@ export function evaluateChemistryPairWithOracle(
           durationSec: s.duration_sec,
           possessions: s.possessions,
           gameDate: s.game_date,
+          season: s.season,
         });
       if (ok) {
         defPoss += s.possessions;

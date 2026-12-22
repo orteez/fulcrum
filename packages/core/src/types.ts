@@ -1,3 +1,4 @@
+import type { InferenceBasis } from './stats/provenance.js';
 import type { QueryAST } from './ast/query-ast.js';
 import type { DeltaCourtData } from './transforms/delta-court.js';
 import type {
@@ -38,6 +39,8 @@ export interface QueryResult {
   };
   /** A - B delta with SE, 95% interval, z and a Benjamini-Hochberg "distinguishable" flag (ADR-0019). */
   deltaHalos: DeltaHalos;
+  /** Calibration and shot model behind the intervals and expected points. */
+  inferenceBasis: InferenceBasis;
   /** Multiplicity bookkeeping for the displayed family of deltas. */
   inference: InferenceSummary;
   /** Reliability of the A-vs-B comparison, tiered on the NetRtg delta SE (both cohorts). */
@@ -78,7 +81,12 @@ export interface PresetQuery {
   ast: QueryAST;
 }
 
+/** Where the served dataset came from (ADR-0010 / ADR-0024); synthetic numbers are never presented as real. */
+export const DATA_SOURCES = ['synthetic', 'external', 'ingested'] as const;
+export type DataSource = (typeof DATA_SOURCES)[number];
+
 export interface MetaResponse {
+  dataSource: DataSource;
   sport: {
     id: string;
     name: string;

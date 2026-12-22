@@ -2,6 +2,12 @@
   "name": "fulcrum",
   "version": "0.1.0",
   "private": true,
+  "description": "Self-hostable basketball lineup analytics with honest uncertainty",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/orteez/fulcrum.git"
+  },
   "type": "module",
   "packageManager": "pnpm@10.0.0",
   "engines": {
@@ -9,15 +15,19 @@
   },
   "scripts": {
     "dev": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/api --filter @fulcrum/web --parallel dev",
-    "build": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/api build && pnpm --filter @fulcrum/web build && pnpm --filter @fulcrum/eval build",
+    "build": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/ingest build && pnpm --filter @fulcrum/api build && pnpm --filter @fulcrum/web build && pnpm --filter @fulcrum/eval build",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
     "seed": "pnpm --filter @fulcrum/engine seed",
+    "ingest": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && tsx packages/ingest/src/cli.ts",
+    "calibrate": "pnpm --filter @fulcrum/core build && pnpm --filter @fulcrum/engine build && tsx packages/engine/src/calibrate-cli.ts",
     "adr:check": "pnpm --filter @fulcrum/eval adr:check",
     "eval": "pnpm --filter @fulcrum/eval eval",
+    "bench:scale": "pnpm --filter @fulcrum/engine build && pnpm --filter @fulcrum/eval bench:scale",
     "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test && pnpm eval",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "eval:scale": "pnpm --filter @fulcrum/eval eval:scale"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

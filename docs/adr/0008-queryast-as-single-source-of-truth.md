@@ -1,8 +1,11 @@
 # ADR-0008: Versioned QueryAST as the Single Source of Query State
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by ADR-0018, ADR-0020, ADR-0029)
 - **Date:** 2026-12-20
 - **Deciders:** Fulcrum Engineering
+- **Areas:** query-contract
+
+> **Amendments:** ADR-0018 added schema limits (depth 8, 100 filter nodes, 30 ids per list); ADR-0020 routes every UI change through one undoable commit and keeps `tab` and `game` in the URL too; ADR-0029 added the additive `season` filter node (`version` stays 1).
 
 ## Context
 
@@ -32,6 +35,6 @@ Represent every query as one typed, versioned `QueryAST` defined with Zod in `pa
 
 ## Measurables & Verification
 
-- `pnpm eval` Gate #3: `100%` Zod validity and `100%` lossless URL codec round-trip across all golden NL cases.
+- `pnpm eval` gate "NL → AST Compiler & Codec": `100%` Zod validity and `100%` lossless URL codec round-trip across all golden NL cases.
 - `core.test.ts` covers lossless codec round-trips and AST → filter chip projection.
 - `api.test.ts` asserts `GET /api/query?ast=not-valid` and injection-shaped `subjectPlayerId` payloads both return `400`.

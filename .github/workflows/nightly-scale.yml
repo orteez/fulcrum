@@ -1,0 +1,63 @@
+name: Nightly scale benchmark
+
+# ADR-0026: measured 1x / 10x scale numbers against packages/eval/scale-thresholds.json.
+# Deliberately NOT part of `pnpm check` / ci.yml: the 10x dataset takes ~2 minutes to seed.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      multipliers:
+        description: 'SCALE_MULTIPLIERS (comma separated, e.g. 1,10,50)'
+        required: false
+        default: '1,10'
+
+concurrency:
+  group: nightly-scale-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  scale:
+    name: eval:scale
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # pnpm version is read from the `packageManager` field in package.json.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # The eval package imports the built engine/core/api packages.
+      - run: pnpm build
+
+      # Exits non-zero when any threshold in packages/eval/scale-thresholds.json is exceeded.
+      - name: Run scale benchmark
+        env:
+          SCALE_MULTIPLIERS: ${{ github.event.inputs.multipliers || '1,10' }}
+          SCALE_ITERATIONS: '3'
+        run: pnpm eval:scale
+
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f scale-report.md ]; then cat scale-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload scale report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scale-report
+          path: |
+            scale-report.json
+            scale-report.md
+          if-no-files-found: warn

@@ -10,15 +10,19 @@ import path from 'node:path';
 
 export const DATASET_FILES = ['teams.parquet', 'players.parquet', 'stints.parquet', 'events.parquet'] as const;
 export const MANIFEST_FILE = 'MANIFEST.json';
+/** Constants measured on the dataset by `pnpm calibrate` (ADR-0019 Amendment B); not part of the dataset. */
+export const CALIBRATION_FILE = 'CALIBRATION.json';
 /** Bumped when the Parquet column contract changes incompatibly. */
 export const DATASET_SCHEMA_VERSION = 1;
 /** Bumped whenever the synthetic generator would emit different rows for the same seed. */
-export const GENERATOR_VERSION = '1.1.0';
+export const GENERATOR_VERSION = '1.2.0';
 
 const SEED_MARKER = '.seed-in-progress';
 const SEED_LOCK = '.seed.lock';
+/** Brackets the commit phase of `pnpm ingest` (ADR-0024). Deliberately NOT the seed marker: real data is never auto-reseeded. */
+const INGEST_MARKER = '.ingest-in-progress';
 
-export type DatasetSource = 'synthetic' | 'external';
+export type DatasetSource = 'synthetic' | 'external' | 'ingested';
 
 export interface DatasetManifest {
   schemaVersion: number;
@@ -29,6 +33,12 @@ export interface DatasetManifest {
   createdAt: string;
   counts: { teams: number; players: number; stints: number; events: number };
   files: Record<string, { bytes: number; sha256: string }>;
+  /** `source: 'ingested'` only (ADR-0024). */
+  sport?: string;
+  adapter?: { name: string; version: string };
+  /** sha256 over the adapter's source file names and contents. */
+  sourceDigest?: string;
+  shotQualityModel?: { name: string; version: string; shooterTalent?: boolean };
 }
 
 export class DatasetError extends Error {
@@ -92,12 +102,30 @@ export function fsyncFile(file: string): void {
   }
 }
 
-/** Writes `contents` to `file` via a sibling temp file + fsync + rename so readers never see a torn file. */
+/**
+ * Flushes a directory entry table (new names, renames, unlinks) to stable storage. Without it a power loss
+ * after `rename` can resurrect the old name even though the file contents were fsynced. Best effort:
+ * Windows and some network filesystems cannot open or fsync a directory.
+ */
+export function fsyncDir(dir: string): void {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch {
+    // unsupported on this platform/filesystem
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** Writes `contents` to `file` via a sibling temp file + fsync + rename + directory fsync so readers never see a torn file. */
 export function writeFileAtomic(file: string, contents: string): void {
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, contents);
   fsyncFile(tmp);
   fs.renameSync(tmp, file);
+  fsyncDir(path.dirname(file));
 }
 
 export function writeManifest(dataDir: string, manifest: DatasetManifest): void {
@@ -120,7 +148,7 @@ export function readManifest(dataDir: string): DatasetManifest | null {
     typeof m !== 'object' ||
     typeof m.schemaVersion !== 'number' ||
     typeof m.generatorVersion !== 'string' ||
-    (m.source !== 'synthetic' && m.source !== 'external') ||
+    (m.source !== 'synthetic' && m.source !== 'external' && m.source !== 'ingested') ||
     !m.files ||
     typeof m.files !== 'object' ||
     !m.counts
@@ -177,8 +205,10 @@ export type DatasetState =
   | 'version-mismatch'
   /** All four Parquet files present and well-formed but no manifest: user-supplied data. Never overwritten. */
   | 'external'
-  /** A previous seed died between its first rename and the manifest write. Safe to reseed. */
+  /** The seed-in-progress marker is present AND the manifest is absent: a previous seed died mid-commit. Safe to reseed. */
   | 'interrupted'
+  /** The ingest marker is present AND the manifest is absent: `pnpm ingest` died mid-commit. Never auto-seeded. */
+  | 'ingest-interrupted'
   /** Non-empty and not recognisable as any of the above. Refused unless FORCE_RESEED=1. */
   | 'invalid';
 
@@ -198,13 +228,16 @@ export function inspectDataset(dataDir: string): DatasetInspection {
   const meaningful = entries.filter((e) => !isIgnorableEntry(e));
   const interrupted = entries.includes(SEED_MARKER);
 
+  if (entries.includes(INGEST_MARKER) && !entries.includes(MANIFEST_FILE)) {
+    return { state: 'ingest-interrupted', manifest: null, reason: 'a previous `pnpm ingest` was interrupted while committing' };
+  }
   if (meaningful.length === 0) return { state: 'empty', manifest: null };
 
   let manifest: DatasetManifest | null = null;
   try {
     manifest = readManifest(dataDir);
   } catch (err) {
-    if (interrupted) return { state: 'interrupted', manifest: null, reason: String(err) };
+    // The manifest is written via temp file + rename, so an unreadable one is damage, not a torn seed.
     return { state: 'invalid', manifest: null, reason: err instanceof Error ? err.message : String(err) };
   }
 
@@ -224,7 +257,9 @@ export function inspectDataset(dataDir: string): DatasetInspection {
       };
     }
     if (manifestFilesMatch(dataDir, manifest)) return { state: 'valid', manifest };
-    if (interrupted) return { state: 'interrupted', manifest, reason: 'files do not match manifest' };
+    // A present manifest is never "our interrupted seed": the commit phase removes the manifest before it
+    // renames any file and writes it last, so manifest + marker + mismatching files means later damage (or a
+    // marker left by a crash between writeManifest and clearSeedInProgress) and must not trigger an auto-wipe.
     return { state: 'invalid', manifest, reason: 'files do not match MANIFEST.json sizes (torn or modified dataset)' };
   }
 
@@ -241,17 +276,31 @@ export function inspectDataset(dataDir: string): DatasetInspection {
 
 export function markSeedInProgress(dataDir: string): void {
   fs.writeFileSync(path.join(dataDir, SEED_MARKER), `${process.pid}\n`);
+  fsyncDir(dataDir);
 }
 
 export function clearSeedInProgress(dataDir: string): void {
   fs.rmSync(path.join(dataDir, SEED_MARKER), { force: true });
+  fsyncDir(dataDir);
+}
+
+export function markIngestInProgress(dataDir: string): void {
+  fs.writeFileSync(path.join(dataDir, INGEST_MARKER), `${process.pid}\n`);
+  fsyncDir(dataDir);
+}
+
+export function clearIngestInProgress(dataDir: string): void {
+  fs.rmSync(path.join(dataDir, INGEST_MARKER), { force: true });
+  fsyncDir(dataDir);
 }
 
 /** Removes dataset files + manifest + marker (not unrelated user files). Used by FORCE_RESEED and recovery. */
 export function removeDatasetFiles(dataDir: string): void {
   fs.rmSync(path.join(dataDir, MANIFEST_FILE), { force: true });
   for (const f of DATASET_FILES) fs.rmSync(path.join(dataDir, f), { force: true });
+  fs.rmSync(path.join(dataDir, CALIBRATION_FILE), { force: true });
   clearSeedInProgress(dataDir);
+  clearIngestInProgress(dataDir);
 }
 
 /** Deletes `.seed-*` temp dirs left by crashed seeders. Only call while holding the seed lock. */
@@ -274,23 +323,34 @@ interface LockInfo {
   pid: number;
   host: string;
   startedAt: number;
+  /** Random per-PROCESS id. A restarted container reuses pid 1 AND its hostname; only this tells incarnations apart. */
+  nonce?: string;
+  /** Random per-ACQUISITION id; `release()`, the heartbeat and the takeover re-check compare it, never the pid. */
+  token?: string;
 }
+
+/** Identifies THIS process incarnation inside every lock it writes (see `LockInfo.nonce`). */
+const PROCESS_NONCE = randomBytes(8).toString('hex');
 
 export interface SeedLockOptions {
   /** Max time to wait for another seeder to finish before giving up. Default 5 min. */
   waitTimeoutMs?: number;
   /**
-   * A lock whose file mtime is older than this is considered abandoned (cross-host recovery;
-   * same-host locks are additionally recovered immediately when the owner pid is dead).
-   * Seeding blocks the event loop for tens of seconds at large scale, so no heartbeat is relied on.
+   * A lock whose mtime (refreshed by the owner's heartbeat) is older than this is abandoned. Default 10 min.
+   * Same-host locks of dead or previous-incarnation owners are additionally recovered immediately.
    */
   staleMs?: number;
+  /** The owner `utimes()` the lock this often while seeding. Default 15s (must be well below `staleMs`). */
+  heartbeatMs?: number;
   pollMs?: number;
   signal?: AbortSignal;
 }
 
 export const DEFAULT_SEED_WAIT_MS = 5 * 60_000;
 export const DEFAULT_SEED_LOCK_STALE_MS = 10 * 60_000;
+export const DEFAULT_SEED_LOCK_HEARTBEAT_MS = 15_000;
+/** A takeover guard older than this was left by a crashed waiter and is removed. */
+const TAKEOVER_GUARD_STALE_MS = 30_000;
 
 function pidAlive(pid: number): boolean {
   try {
@@ -301,19 +361,88 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-function lockIsStale(lockPath: string, staleMs: number): boolean {
+function readLockInfo(lockPath: string): LockInfo | undefined {
   try {
-    const stat = fs.statSync(lockPath);
-    let info: LockInfo | undefined;
-    try {
-      info = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as LockInfo;
-    } catch {
-      // Torn lock write (owner died between open and write) -> only mtime can judge it.
-    }
-    if (info && info.host === os.hostname() && !pidAlive(info.pid)) return true;
-    return Date.now() - stat.mtimeMs > staleMs;
+    const info = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<LockInfo> | null;
+    return info && typeof info === 'object' && typeof info.pid === 'number' && typeof info.host === 'string'
+      ? (info as LockInfo)
+      : undefined;
   } catch {
-    return false; // vanished: the next acquire attempt will simply succeed
+    return undefined; // missing, or a torn write (owner died between open and write) -> only mtime can judge it
+  }
+}
+
+/**
+ * Decides whether a lock may be taken over. Never steals from a live owner with a fresh heartbeat:
+ *  - same host + same pid + a DIFFERENT nonce is a previous incarnation of this container (pid 1 and the
+ *    hostname survive `docker restart`) and is stale immediately; with our own nonce it is a live sibling
+ *    task of this process and is judged by its heartbeat;
+ *  - same host + another pid is stale when that pid is dead;
+ *  - everything else (other host, unparseable lock, live pid) is stale only when the heartbeat stopped.
+ */
+function lockIsStale(lockPath: string, staleMs: number): { stale: boolean; token?: string } {
+  let mtimeMs: number;
+  try {
+    mtimeMs = fs.statSync(lockPath).mtimeMs;
+  } catch {
+    return { stale: false }; // vanished: the next acquire attempt will simply succeed
+  }
+  const info = readLockInfo(lockPath);
+  const token = info?.token;
+  if (info && info.host === os.hostname()) {
+    if (info.pid === process.pid) {
+      if (info.nonce !== PROCESS_NONCE) return { stale: true, token };
+    } else if (!pidAlive(info.pid)) {
+      return { stale: true, token };
+    }
+  }
+  return { stale: Date.now() - mtimeMs > staleMs, token };
+}
+
+/**
+ * Removes a lock judged stale without ever removing a lock someone else just created. Waiters
+ * serialise on a short-lived `.takeover` guard, re-verify under it that the lock still carries the
+ * token they judged, and move it aside with a unique name (a rename is atomic; the loser of a race
+ * finds nothing to move). The moved file is re-read and put back if it turns out to be a fresh lock.
+ */
+function takeOverStaleLock(lockPath: string, judgedToken: string | undefined, staleMs: number): boolean {
+  const guardPath = `${lockPath}.takeover`;
+  try {
+    fs.closeSync(fs.openSync(guardPath, 'wx'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    try {
+      if (Date.now() - fs.statSync(guardPath).mtimeMs > TAKEOVER_GUARD_STALE_MS) fs.rmSync(guardPath, { force: true });
+    } catch {
+      // guard vanished: fine
+    }
+    return false;
+  }
+  try {
+    const current = lockIsStale(lockPath, staleMs);
+    if (!current.stale || current.token !== judgedToken) return false; // changed hands or recovered meanwhile
+    const aside = `${lockPath}.stale-${randomBytes(6).toString('hex')}`;
+    try {
+      fs.renameSync(lockPath, aside);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw err;
+    }
+    const moved = readLockInfo(aside);
+    if (moved?.token !== judgedToken) {
+      // We displaced a lock that was created after our check: put it back (link fails if the path is taken again).
+      try {
+        fs.linkSync(aside, lockPath);
+      } catch {
+        // someone else already holds a new lock; the displaced owner's release() will see a foreign token and leave it alone
+      }
+      fs.rmSync(aside, { force: true });
+      return false;
+    }
+    fs.rmSync(aside, { force: true });
+    return true;
+  } finally {
+    fs.rmSync(guardPath, { force: true });
   }
 }
 
@@ -325,55 +454,88 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function lockTimeout(dataDir: string, lockPath: string, waitTimeoutMs: number): DatasetError {
+  return new DatasetError(
+    `Timed out after ${waitTimeoutMs}ms waiting for another process to finish seeding ${dataDir}. ` +
+      `If no seeder is running, delete ${lockPath} and retry.`,
+  );
+}
+
+function ownsLock(lockPath: string, token: string): boolean {
+  const info = readLockInfo(lockPath);
+  return info?.nonce === PROCESS_NONCE && info.token === token;
+}
+
 /**
  * Takes an exclusive `wx` lockfile in the data dir. Returns the lock, or `null` if another live
  * seeder held it and `isDone()` became true while waiting (the loser then just uses the dataset).
- * Throws on timeout or abort.
+ * Throws on timeout or abort. While held, the owner refreshes the lock's mtime (heartbeat) so a long
+ * seed is never mistaken for an abandoned one; `release()` deletes the lock only if it is still ours.
  */
 export async function acquireSeedLock(
   dataDir: string,
   isDone: () => boolean,
   options: SeedLockOptions = {},
 ): Promise<SeedLock | null> {
-  const { waitTimeoutMs = DEFAULT_SEED_WAIT_MS, staleMs = DEFAULT_SEED_LOCK_STALE_MS, pollMs = 200, signal } = options;
+  const {
+    waitTimeoutMs = DEFAULT_SEED_WAIT_MS,
+    staleMs = DEFAULT_SEED_LOCK_STALE_MS,
+    heartbeatMs = DEFAULT_SEED_LOCK_HEARTBEAT_MS,
+    pollMs = 200,
+    signal,
+  } = options;
   fs.mkdirSync(dataDir, { recursive: true });
   const lockPath = path.join(dataDir, SEED_LOCK);
   const deadline = Date.now() + waitTimeoutMs;
 
   for (;;) {
     if (signal?.aborted) throw new SeedAbortedError();
+    const token = randomBytes(8).toString('hex');
     try {
       const fd = fs.openSync(lockPath, 'wx');
       try {
-        const info: LockInfo = { pid: process.pid, host: os.hostname(), startedAt: Date.now() };
+        const info: LockInfo = { pid: process.pid, host: os.hostname(), startedAt: Date.now(), nonce: PROCESS_NONCE, token };
         fs.writeSync(fd, JSON.stringify(info));
       } finally {
         fs.closeSync(fd);
       }
+      const release = () => {
+        if (ownsLock(lockPath, token)) fs.rmSync(lockPath, { force: true });
+      };
       // Re-check: the previous owner may have finished between our last poll and the acquire.
       if (isDone()) {
-        fs.rmSync(lockPath, { force: true });
+        release();
         return null;
       }
+      const heartbeat = setInterval(() => {
+        try {
+          if (ownsLock(lockPath, token)) {
+            const now = new Date();
+            fs.utimesSync(lockPath, now, now);
+          }
+        } catch {
+          // best effort: a failed touch only matters if the lock is also unreadable to waiters
+        }
+      }, heartbeatMs);
+      heartbeat.unref();
       return {
         release: () => {
-          fs.rmSync(lockPath, { force: true });
+          clearInterval(heartbeat);
+          release();
         },
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
     if (isDone()) return null;
-    if (lockIsStale(lockPath, staleMs)) {
-      fs.rmSync(lockPath, { force: true });
+    const verdict = lockIsStale(lockPath, staleMs);
+    if (verdict.stale) {
+      // Retry the wx immediately after a takeover; when another waiter holds the guard, back off briefly.
+      if (!takeOverStaleLock(lockPath, verdict.token, staleMs)) await sleep(Math.min(pollMs, 10));
+      if (Date.now() > deadline) throw lockTimeout(dataDir, lockPath, waitTimeoutMs);
       continue;
     }
-    if (Date.now() > deadline) {
-      throw new DatasetError(
-        `Timed out after ${waitTimeoutMs}ms waiting for another process to finish seeding ${dataDir}. ` +
-          `If no seeder is running, delete ${lockPath} and retry.`,
-      );
-    }
+    if (Date.now() > deadline) throw lockTimeout(dataDir, lockPath, waitTimeoutMs);
     await sleep(pollMs);
   }
 }

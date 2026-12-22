@@ -1,0 +1,43 @@
+name: Bug report
+description: Something is wrong, including a number that looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Security problem? Please use the private form in SECURITY.md instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: For a wrong number, paste the page URL. It contains the whole query.
+    validations:
+      required: true
+  - type: dropdown
+    id: data
+    attributes:
+      label: Dataset
+      options:
+        - Synthetic (the default)
+        - Ingested with pnpm ingest
+        - My own Parquet files
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit, and how you run it
+      placeholder: "c5eee60, Docker"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error message
+      description: Include the request id if one is shown. Remove any secrets.
+      render: text

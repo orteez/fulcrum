@@ -13,6 +13,7 @@ FROM base AS deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/engine/package.json ./packages/engine/
+COPY packages/ingest/package.json ./packages/ingest/
 COPY packages/api/package.json ./packages/api/
 COPY packages/eval/package.json ./packages/eval/
 COPY apps/web/package.json ./apps/web/
@@ -23,6 +24,7 @@ FROM base AS prod-deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/engine/package.json ./packages/engine/
+COPY packages/ingest/package.json ./packages/ingest/
 COPY packages/api/package.json ./packages/api/
 COPY packages/eval/package.json ./packages/eval/
 COPY apps/web/package.json ./apps/web/
@@ -43,6 +45,7 @@ ENV NODE_ENV=production \
     STATIC_DIR=/app/apps/web/dist
 
 COPY --from=build /app/package.json /app/pnpm-workspace.yaml ./
+COPY LICENSE ./
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/packages/core/package.json ./packages/core/
 COPY --from=build /app/packages/core/dist ./packages/core/dist

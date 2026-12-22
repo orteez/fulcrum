@@ -24,12 +24,17 @@ services:
       - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
       - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
       # Edge hardening (ADR-0015/0018)
-      - RATE_LIMIT_PER_MIN=${RATE_LIMIT_PER_MIN:-600}   # per client IP; the code default is 0 (disabled)
-      - NL_RATE_LIMIT_PER_MIN=${NL_RATE_LIMIT_PER_MIN:-}
+      # RATE_LIMIT_PER_MIN is one bucket per CLIENT (IPv4 address / IPv6 /64) as seen by the app. While TRUST_PROXY is
+      # unset every request behind a reverse proxy arrives from the proxy's address, so ALL users share ONE bucket of
+      # 600/min. Set TRUST_PROXY to the hop count or proxy CIDR to get per-client buckets. The code default is 0 (off).
+      - RATE_LIMIT_PER_MIN=${RATE_LIMIT_PER_MIN:-600}
+      - NL_RATE_LIMIT_PER_MIN=${NL_RATE_LIMIT_PER_MIN:-}  # positive integer; 0 is rejected; empty = a tenth of the global limit
       - CORS_ORIGINS=${CORS_ORIGINS:-}
       - LOG_LEVEL=${LOG_LEVEL:-}
       - BODY_LIMIT_BYTES=${BODY_LIMIT_BYTES:-}
-      - TRUST_PROXY=${TRUST_PROXY:-}                     # e.g. 1 (one proxy hop) or 10.0.0.0/8; empty = never trust X-Forwarded-For
+      - TRUST_PROXY=${TRUST_PROXY:-}                     # e.g. 1 (one proxy hop) or 10.0.0.0/8; empty = never trust X-Forwarded-For; bare "true" is refused
+      - TRUST_PROXY_UNSAFE_ALLOW_ALL=${TRUST_PROXY_UNSAFE_ALLOW_ALL:-}
+      - HEALTH_DETAIL=${HEALTH_DETAIL:-}                 # 1 enables /api/health?detail=1 (cache, governor, manifest, warnings)
       - EXPOSE_SQL_PREVIEW=${EXPOSE_SQL_PREVIEW:-}
       # Query governance (ADR-0018)
       - QUERY_CACHE_SIZE=${QUERY_CACHE_SIZE:-}
@@ -37,8 +42,10 @@ services:
       - QUERY_TIMEOUT_MS=${QUERY_TIMEOUT_MS:-}
       - MAX_CONCURRENT_QUERIES=${MAX_CONCURRENT_QUERIES:-}
       - MAX_QUEUED_QUERIES=${MAX_QUEUED_QUERIES:-}
+      - MAX_QUEUE_WAIT_MS=${MAX_QUEUE_WAIT_MS:-}
       - DUCKDB_MEMORY_LIMIT=${DUCKDB_MEMORY_LIMIT:-}
       - DUCKDB_THREADS=${DUCKDB_THREADS:-}
+      - DUCKDB_TEMP_DIR=${DUCKDB_TEMP_DIR:-}             # spill dir (must be writable); empty = os.tmpdir(), i.e. the /tmp tmpfs below
       # Dataset lifecycle (ADR-0017). AUTO_SEED: empty = seed only an EMPTY data dir; 0 = never seed.
       # FORCE_RESEED=1 wipes dataset files and regenerates (one boot only; unset it afterwards).
       - AUTO_SEED=${AUTO_SEED:-}
@@ -49,6 +56,13 @@ services:
       # uid 1000), otherwise the seed fails with EACCES on a root-owned directory.
       - fulcrum-data:/app/data
     restart: unless-stopped
+    # tini as pid 1: forwards SIGTERM to node and reaps children. Without it node itself is pid 1, which ignores
+    # default signal dispositions and (with a stable hostname) made a restarted container look like its own
+    # predecessor's seed-lock owner (fixed in the lock itself too; see ADR-0017 amendment).
+    init: true
+    # A SIGTERM during the first-boot seed aborts at the next await and cleans up; the 10s docker default can kill it
+    # mid-write. 60s covers the seed abort + app.close() + the API's own 10s forced-exit watchdog with margin.
+    stop_grace_period: 60s
     read_only: true
     tmpfs:
       # DuckDB spill files and the seed lock/temp live here or in the data volume; nothing else is writable.
@@ -57,7 +71,12 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    mem_limit: 2g
+    # Memory budget (the cgroup counts tmpfs pages): DuckDB buffer pool (DUCKDB_MEMORY_LIMIT, default 1 GiB)
+    # + /tmp tmpfs (512 MiB: DuckDB spill files + seed temp files live there, charged to this container)
+    # + Node heap/RSS incl. the result cache (QUERY_CACHE_MAX_BYTES 64 MiB, stored AND cloned) ~= 512 MiB
+    # = 2 GiB worst case, plus ~25% headroom for DuckDB overhead outside its limit, thread stacks and page cache
+    # => 3g. A lower mem_limit lets the kernel OOM-kill the container when a heavy query spills to a full tmpfs.
+    mem_limit: 3g
     pids_limit: 256
 
 volumes:

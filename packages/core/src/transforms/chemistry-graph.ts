@@ -1,6 +1,9 @@
 import type { QueryAST } from '../ast/query-ast.js';
 import type { PlayerMeta, TeamMeta } from '../schema/player.js';
+import { benjaminiHochberg, twoSidedP } from '../stats/inference.js';
+import { ratingPer100 } from '../stats/rates.js';
 import { RATING_SIGMA } from './split-card.js';
+import { SYNTHETIC_BASIS, type InferenceBasis } from '../stats/provenance.js';
 
 /** Pairs sharing fewer possessions (either side) than this are marked `lowSample`, never dropped. */
 export const MIN_EDGE_POSSESSIONS = 100;
@@ -48,6 +51,29 @@ export interface ChemistryEdge {
   /** Fewer than MIN_EDGE_POSSESSIONS shared possessions: shown, but flagged as unreliable. */
   lowSample: boolean;
   isSubjectEdge: boolean;
+  /** Two-sided p-value of `netRtgDelta / netRtgDeltaSE` (normal, constant sigma); null when untestable. */
+  netRtgDeltaP?: number | null;
+  /**
+   * Benjamini-Hochberg (FDR 5%) across every testable edge of the graph (>= MIN_EDGE_POSSESSIONS shared
+   * possessions, defined delta). False for low-sample or untestable edges. Because the SE is the
+   * constant-sigma approximation (no per-game pair totals are scanned), every flag is `exploratory`.
+   */
+  distinguishable?: boolean;
+  /** Always true: the interval ignores game clustering, so treat a flagged pair as a lead, not a finding. */
+  exploratory?: boolean;
+  seMethod?: 'constant_sigma';
+  /** The sigma was not measured on this dataset: delta and SE are shown, never tested (ADR-0019 Amendment B). */
+  uncalibrated?: boolean;
+}
+
+export interface ChemistryInference {
+  method: 'benjamini-hochberg';
+  fdrQ: number;
+  /** Edges in the BH family (testable edges). */
+  familySize: number;
+  discoveries: number;
+  exploratory: true;
+  note: string;
 }
 
 export interface ChemistryGraphData {
@@ -58,9 +84,11 @@ export interface ChemistryGraphData {
   teamBaselineDefRtg: number;
   nodes: ChemistryNode[];
   edges: ChemistryEdge[];
+  inference?: ChemistryInference;
   minEdgePossessions: number;
   queryTimeMs: number;
   footnote: string;
+  inferenceBasis?: InferenceBasis;
 }
 
 export interface RawChemistryNodeStat {
@@ -91,6 +119,10 @@ export function computeChemistryGraphData(params: {
   edgeStats: readonly RawChemistryEdgeStat[];
   queryTimeMs: number;
   footnote: string;
+  /** Per-possession scoring SD of the sport (default: basketball's). */
+  ratingSigma?: number;
+  /** Calibration behind `ratingSigma` (default: the synthetic generator's). */
+  inferenceBasis?: InferenceBasis;
 }): ChemistryGraphData {
   const {
     ast,
@@ -102,8 +134,10 @@ export function computeChemistryGraphData(params: {
     queryTimeMs,
     footnote,
   } = params;
+  const inferenceBasis = params.inferenceBasis ?? SYNTHETIC_BASIS;
+  const uncalibrated = inferenceBasis.calibration === 'uncalibrated';
 
-  const rating = (pts: number, poss: number) => (poss > 0 ? (pts / poss) * 100 : null);
+  const rating = (pts: number, poss: number) => (poss > 0 ? ratingPer100(pts, poss) : null);
   const net = (offPts: number, offPoss: number, defPts: number, defPoss: number) => {
     const o = rating(offPts, offPoss);
     const d = rating(defPts, defPoss);
@@ -179,7 +213,7 @@ export function computeChemistryGraphData(params: {
       const netRtgDeltaSE =
         netRtgDelta === null
           ? null
-          : RATING_SIGMA * Math.sqrt(1 / e.offPoss + 1 / e.defPoss + 1 / offWo + 1 / defWo);
+          : (params.ratingSigma ?? RATING_SIGMA) * Math.sqrt(1 / e.offPoss + 1 / e.defPoss + 1 / offWo + 1 / defWo);
       return {
         source: e.playerA,
         target: e.playerB,
@@ -192,8 +226,24 @@ export function computeChemistryGraphData(params: {
         netRtgDeltaSE,
         lowSample: Math.min(e.offPoss, e.defPoss) < MIN_EDGE_POSSESSIONS,
         isSubjectEdge: e.playerA === ast.subjectPlayerId || e.playerB === ast.subjectPlayerId,
+        netRtgDeltaP: null as number | null,
+        distinguishable: false,
+        exploratory: true,
+        seMethod: 'constant_sigma' as const,
+        uncalibrated,
       };
     });
+
+  // Multiplicity: BH across the testable edges (not low-sample, delta and SE defined).
+  const testable = edges
+    .map((edge, idx) => ({ edge, idx }))
+    .filter(({ edge }) => !uncalibrated && !edge.lowSample && edge.netRtgDelta !== null && edge.netRtgDeltaSE !== null && edge.netRtgDeltaSE > 0);
+  for (const { edge } of testable) edge.netRtgDeltaP = twoSidedP(edge.netRtgDelta! / edge.netRtgDeltaSE!);
+  const bh = benjaminiHochberg(testable.map(({ edge }) => edge.netRtgDeltaP!), 0.05);
+  testable.forEach(({ edge }, k) => {
+    edge.distinguishable = bh.rejected[k] ?? false;
+  });
+  const discoveries = edges.filter((e) => e.distinguishable).length;
 
   return {
     team,
@@ -203,8 +253,19 @@ export function computeChemistryGraphData(params: {
     teamBaselineDefRtg: baseDefRtg,
     nodes,
     edges,
+    inference: {
+      method: 'benjamini-hochberg',
+      fdrQ: 0.05,
+      familySize: testable.length,
+      discoveries,
+      exploratory: true,
+      note: uncalibrated
+        ? `${inferenceBasis.calibrationNote} Pair deltas and intervals are descriptive only: no pair is tested or flagged.`
+        : `Pair deltas use a constant-sigma SE (no game clustering) and Benjamini-Hochberg across ${testable.length} testable pairs: treat flagged pairs as exploratory leads.`,
+    },
     minEdgePossessions: MIN_EDGE_POSSESSIONS,
     queryTimeMs,
     footnote,
+    inferenceBasis,
   };
 }

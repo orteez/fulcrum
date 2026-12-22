@@ -5,7 +5,7 @@ export interface StintRibbonSegment {
   gameId: string;
   gameDate: string;
   period: number;
-  /** Seconds elapsed in the game (0..2880 for regulation) */
+  /** Seconds elapsed in the game (0..regulation length for regulation, see `regulationDurationSec`) */
   startSec: number;
   endSec: number;
   durationSec: number;

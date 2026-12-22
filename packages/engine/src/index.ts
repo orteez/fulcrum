@@ -1,10 +1,17 @@
 export * from './roster-data.js';
 export * from './generator.js';
+export { writeParquetDataset, type ParquetDatasetSource } from './parquet-writer.js';
+export * from './hockey-generator.js';
 export * from './sql-compiler.js';
 export * from './query-runner.js';
 export * from './reference-oracle.js';
 export * from './random-ast.js';
 export * from './result-cache.js';
 export * from './dataset.js';
+export * from './dataset-validate.js';
 export * from './bootstrap.js';
 export * from './governor.js';
+export * from './errors.js';
+export * from './content-digest.js';
+export * from './traded-fixture.js';
+export * from './calibration.js';

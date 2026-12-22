@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { encodeAstToUrlParam } from '@fulcrum/core';
+import { UnknownEntityError } from '@fulcrum/engine';
 import { createServer } from '../app.js';
 import { NBA_PRESET_QUERIES } from '../presets.js';
 import { classifyError, BadRequestError } from '../errors.js';
@@ -15,7 +16,7 @@ describe('@fulcrum/api', () => {
   let app: Awaited<ReturnType<typeof createServer>>['app'];
 
   beforeAll(async () => {
-    const ctx = await createServer({ dataDir: tmpDir, autoSeed: true });
+    const ctx = await createServer({ dataDir: tmpDir, autoSeed: true, healthDetail: true });
     app = ctx.app;
   });
 
@@ -25,7 +26,7 @@ describe('@fulcrum/api', () => {
   });
 
   it('GET /api/health returns ok with dataset metrics', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/health' });
+    const res = await app.inject({ method: 'GET', url: '/api/health?detail=1' });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.status).toBe('ok');
@@ -54,6 +55,21 @@ describe('@fulcrum/api', () => {
     expect(body.ast.wowy.withIds).toEqual(['jamal_murray']);
     expect(body.ast.wowy.withoutIds).toEqual(['aaron_gordon']);
     expect(body.mode).toBe('deterministic');
+    expect(body.state).toBe('clear');
+  });
+
+  it('POST /api/nl-to-ast never invents a subject: no player returns ast null and needs_input', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/nl-to-ast',
+      payload: { query: 'clutch non-garbage splits' },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.ast).toBeNull();
+    expect(body.state).toBe('needs_input');
+    expect(body.needs).toBe('needs_subject');
+    expect(body.warnings.join(' ')).toMatch(/No player name recognized/);
   });
 
   it('POST /api/query and GET /api/query?ast= return matching analytics', async () => {
@@ -138,9 +154,9 @@ describe('@fulcrum/api', () => {
   });
 
   it('disables LLM compiler when llmApiKey is whitespace only', async () => {
-    const ctx = await createServer({ dataDir: tmpDir, autoSeed: false, llmApiKey: '   ' });
+    const ctx = await createServer({ dataDir: tmpDir, autoSeed: false, llmApiKey: '   ', healthDetail: true });
     try {
-      const res = await ctx.app.inject({ method: 'GET', url: '/api/health' });
+      const res = await ctx.app.inject({ method: 'GET', url: '/api/health?detail=1' });
       expect(res.statusCode).toBe(200);
       expect(res.json().llmCompilerEnabled).toBe(false);
     } finally {
@@ -249,6 +265,13 @@ describe('@fulcrum/api', () => {
     it('classifyError maps typed errors by class, not by message text', () => {
       expect(classifyError(new BadRequestError('x', [1])).statusCode).toBe(400);
       expect(classifyError(new Error('Unknown subjectPlayerId "x"')).statusCode).toBe(500);
+      // The ONE mapping point for engine lookups: unknown player = client input (400); a dangling team is a dataset fault.
+      expect(classifyError(new UnknownEntityError('player', 'x', 'Unknown subjectPlayerId "x"'))).toMatchObject({
+        statusCode: 400,
+        body: { error: 'Unknown subjectPlayerId "x"' },
+        isServerFault: false,
+      });
+      expect(classifyError(new UnknownEntityError('team', 't9'))).toMatchObject({ statusCode: 500, isServerFault: true });
       const fastifyLike = Object.assign(new Error('too big'), { statusCode: 413 });
       expect(classifyError(fastifyLike)).toMatchObject({ statusCode: 413, isServerFault: false });
       expect(classifyError('weird')).toMatchObject({ statusCode: 500, isServerFault: true });

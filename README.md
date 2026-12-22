@@ -1,108 +1,75 @@
 # Fulcrum
 
-Cloud-agnostic, self-hostable, sport-agnostic advanced sports analytics platform (**NBA first**).
+[![CI](https://github.com/orteez/fulcrum/actions/workflows/ci.yml/badge.svg)](https://github.com/orteez/fulcrum/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Architecture
+Self-hostable basketball lineup analytics. Ask a question such as "Jokic without Murray in the 4th quarter" and Fulcrum compares the minutes that match with the minutes that don't: ratings, shot chart, teammate chemistry and stint timeline. Every difference is shown with its uncertainty, and differences the data cannot support are marked as noise.
 
-Monorepo built with **pnpm**, strict **TypeScript**, **DuckDB + Parquet**, **Fastify**, **React 19 + Vite + D3**, and **Vanilla CSS**.
+It runs as one container with no external services or API keys. The data model also supports other sports; ice hockey works through the API ([ADR-0025](docs/adr/0025-second-sport-ice-hockey.md)).
 
-| Package / App | Responsibility |
+> **The bundled numbers are synthetic.** They are generated, attached to real player and team names, and are not NBA statistics. No real data ships with the project; you can [load your own](docs/DATA.md).
+
+## Quick start
+
+With Docker:
+
+```bash
+docker compose up --build    # then open http://localhost:3001
+```
+
+From source, with Node 22 or later and pnpm 10:
+
+```bash
+pnpm install
+pnpm dev                     # then open http://localhost:5173
+```
+
+The first start generates the synthetic dataset, which takes roughly 10-25 seconds.
+
+## What it does
+
+- **Questions in plain English**, compiled by a local, deterministic parser into a query you can see, edit, undo and share as a URL. An LLM is optional and never computes statistics.
+- **With/without comparisons**: split card, shot-zone court, percentile strip, chemistry graph and stint timeline.
+- **Honest uncertainty**: 95% intervals, correction for multiple comparisons, and "no data" that is never shown as zero.
+- **Checked results**: the SQL engine is compared with an independent TypeScript implementation on every CI run.
+- **Exports**: CSV, JSON, Parquet, and SVG or PNG cards.
+
+## Documentation
+
+| Read this | For |
 | --- | --- |
-| `@fulcrum/core` | Universal sport-agnostic `Stint` / `SportEvent` Zod schemas, `SportPlugin` interface + `NBAPlugin`, URL-serializable `QueryAST` (v1), safe custom metric expression parser (no `eval()`), chart data transforms, and dual NL → AST semantic compiler. |
-| `@fulcrum/engine` | DuckDB + Parquet OLAP engine (`@duckdb/node-api`), deterministic synthetic NBA dataset generator (with causal teammate chemistry effects), safe AST → SQL compiler (`list_has_all`, `list_has_any`), and independent brute-force TypeScript reference oracle. |
-| `@fulcrum/api` | Stateless Fastify API serving `/api/health`, `/api/meta`, `/api/nl-to-ast`, `/api/query`, `/api/chemistry`, and `/api/ribbons` (`GET` & `POST`), plus optional static SPA hosting for single-container self-hosting. |
-| `@fulcrum/web` | Responsive Desktop **Workbench Mode** & Mobile **Card Mode** UI featuring the NL → Filter Chip bar, expandable Power-User AST Workbench, **WOWY Delta Court**, **Luck-Adjusted Split Card**, **Outlier Fingerprint Strip** (16-metric percentile strip), **Interactive Chemistry Graph** (force-directed click-to-toggle network), **Stint Ribbons** (game/season timeline + lineup continuity bands), and 1-click SVG / 2× PNG Broadcast Card export. |
-| `@fulcrum/eval` | Automated self-evaluation suite producing quantitative measurables (`eval-report.json`) for OLAP latency, oracle accuracy, NL compiler accuracy, API health, Chemistry/Ribbons parity, and **ADR governance**. |
+| [Architecture](docs/ARCHITECTURE.md) | How it fits together, and the critical areas with their code, ADRs and tests |
+| [Decision records](docs/adr/INDEX.md) | Why it is built this way |
+| [Operations](docs/OPERATIONS.md) | Deploying, configuring and securing a server |
+| [Real data](docs/DATA.md) | Ingesting play-by-play or bringing your own Parquet |
+| [HTTP API](docs/API.md) | Endpoints and export format |
+| [Evaluation](docs/EVALUATION.md) | Quality gates, performance measurements and CI |
+| [Contributing](CONTRIBUTING.md) | Setup, workflow and what a pull request needs |
 
-## Architecture Decision Records (ADRs)
-
-All key architectural decisions are tracked in [`docs/adr/INDEX.md`](./docs/adr/INDEX.md) and machine-verified for sequential IDs, required sections, and index parity (with repository building patterns and testing invariants documented in [`AGENTS.md`](./AGENTS.md)):
-
-```bash
-pnpm adr:check
-```
-
-## Self-Hosting with Docker (Cloud-Agnostic)
-
-```bash
-docker compose up --build
-```
-
-Open `http://localhost:3001`. On first boot with an empty `./data` volume, Fulcrum automatically generates compressed ZSTD Parquet files (`teams.parquet`, `players.parquet`, `stints.parquet`, `events.parquet`).
-
-### Optional LLM Semantic Compiler
-
-By default, Fulcrum runs its fast deterministic NL → AST compiler with zero external dependencies. To enable an OpenAI-compatible LLM adapter (which strictly compiles NL into Zod-validated `QueryAST` JSON and never computes stats), pass:
-
-```bash
-LLM_API_KEY=... LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini docker compose up --build
-```
-
-### API Hardening (optional environment variables)
-
-See [ADR-0015](docs/adr/0015-api-error-semantics-and-edge-hardening.md). All are optional; blank values are treated as unset.
-
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `LOG_LEVEL` | `info` (`silent` under test) | Fastify/pino log level; unexpected `500`s are always logged with full detail |
-| `CORS_ORIGINS` | unset (permissive, reflects any origin) | Comma-separated exact-origin allowlist |
-| `RATE_LIMIT_PER_MIN` | `0` in code (disabled); `600` in `docker-compose.yml` | Per-IP fixed-window limit on every `/api/*` route except the exact `/api/health` route, keyed on the matched route so URL spellings cannot dodge it; `429` + `Retry-After` + CORS headers |
-| `NL_RATE_LIMIT_PER_MIN` | a tenth of `RATE_LIMIT_PER_MIN` | Stricter per-IP limit on `/api/nl-to-ast` |
-| `TRUST_PROXY` | unset (never trust `X-Forwarded-For`) | `true`, a hop count (`1`) or a CIDR list (`10.0.0.0/8`) for Fastify `trustProxy` |
-| `BODY_LIMIT_BYTES` | `262144` | Max POST body; larger returns `413` |
-| `PORT` | `3001` | Blank is treated as unset; must be 1-65535 |
-| `LLM_BASE_URL` | OpenAI | Must be `https://` (`http://` only for localhost) |
-| `EXPOSE_SQL_PREVIEW` | unset | `1` includes `sqlPreview` in `/api/query` responses (debug) |
-
-### Resource governance & dataset lifecycle (ADR-0017, ADR-0018)
-
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `QUERY_TIMEOUT_MS` | `10000` | Per-request wall-clock deadline; DuckDB is interrupted and the API answers `504` |
-| `MAX_CONCURRENT_QUERIES` / `MAX_QUEUED_QUERIES` | `8` / `64` | Concurrency slots and bounded wait queue; overflow answers `503` + `Retry-After` |
-| `DUCKDB_MEMORY_LIMIT` / `DUCKDB_THREADS` / `DUCKDB_TEMP_DIR` | `1GB` / `min(4, cores)` / `os.tmpdir()` | Explicit DuckDB instance limits (spill dir must be writable; mount a tmpfs at `/tmp` when the root fs is read-only) |
-| `QUERY_CACHE_SIZE` / `QUERY_CACHE_MAX_BYTES` | `256` / `67108864` | Result-cache entry and approximate byte bounds |
-| `AUTO_SEED` | seed only an empty data dir | `0` never seeds; a non-empty dir without a valid `MANIFEST.json` is never overwritten |
-| `FORCE_RESEED` | unset | `1` wipes dataset files and regenerates synthetic data (one boot) |
-
-AST limits: filter depth <= 8, <= 100 nodes, <= 30 ids per lineup/wowy list. `/api/health` reports `dataset.source` (`synthetic` or `external`), the manifest version and DuckDB liveness.
-
-**Production data path.** Seeding inside server boot takes ~8s (default scale) to ~100s (9x) before the port opens. In production run the init step once instead (idempotent, lock-protected, atomic): `docker run --rm -v fulcrum-data:/app/data fulcrum:local node packages/engine/dist/seed.js` (`--force` to regenerate). `docker-compose.yml` uses a named volume, a read-only root filesystem, dropped capabilities, resource limits and a loopback-only port binding by default (`BIND_ADDR=0.0.0.0` to expose; if you bind-mount a host directory instead of the volume, `chown -R 1000:1000` it first).
-
-## Local Development & Verification
+## Development
 
 ```bash
 pnpm install
 pnpm seed        # Idempotent atomic seed of ./data (--force to regenerate)
-pnpm adr:check   # Validate docs/adr/ records and INDEX.md parity
+pnpm adr:check   # Validate ADRs, INDEX.md, the critical-area map and doc paths
+pnpm test        # vitest, straight from source: no build needed on a fresh clone
+pnpm typecheck   # src AND test files, from source (tsconfig.test.json per package)
 pnpm check       # Run build, typecheck, lint, test, and all eval gates
 pnpm dev         # Run API (:3001) + Vite dev server (:5173)
 ```
 
-### Evaluation Gates (`pnpm eval`)
+`pnpm build` (core, engine, ingest, api, web, eval, in that order) is only needed for `pnpm dev`, the Docker image and the emitted `dist/`; tests, type-checking and `pnpm eval` resolve `@fulcrum/*` to package `src/`, so a stale `dist/` can never make them test old code. Test files are type-checked but not emitted to `dist/`.
 
-- **OLAP Latency**: 50 diverse WOWY + context queries — gate: `p95 < 100ms`
-- **Oracle Accuracy Audit**: 14 complex queries comparing DuckDB SQL vs brute-force TypeScript oracle (including defensive `vs_top10_def`, `duration_sec`, and `rimFreq`) — gate: `100%` exact parity
-- **NL → AST Compiler & URL Codec**: 26 golden queries — gate: `>= 95%` exact match, `100%` Zod valid & lossless codec round-trip
-- **API End-to-End Audit**: Fastify route tests (incl. 400/500 split and request ids) — gate: `100%` pass & `< 100ms`
-- **ADR Governance Audit**: Validates sequential ADRs, metadata, sections, and `INDEX.md` parity — gate: `100%`
-- **Chemistry & Ribbons Audit**: `/api/chemistry` and `/api/ribbons` latency & pair oracle parity — gate: `< 100ms` & exact match
-- **Oracle Raw-Total Property Test**: 100 seeded random valid ASTs, SQL vs brute-force oracle on raw `RawTeamTotals` (before the metric layer) — gate: `100%` exact
-- **Null Simulation & Coverage**: Delta Court vectors under a random split, BH false-flag rate, TS% and game-clustered interval coverage (ADR-0019) — gate: vectors `<= 10%`, coverage `>= 93%`
-- **Luck Calibration**: pooled league/shot actual-minus-expected over 5 seeds — gate: `|z| < 2.5`
-- **Query Result Cache**: warm vs cold latency over the 50 benchmark queries — gate: warm `p95 < 10ms`, `< cold p50 / 5`, and `100%` exact cache hits
+## Project status
 
-## CI
+Version 0.1, developed in the open. There are no published packages or releases yet, and the API may change. Known limits are listed under "Trade-offs" in each [decision record](docs/adr/INDEX.md).
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:
+## Security
 
-- **`check`**: Node 22 + the pnpm version pinned in `package.json` (`packageManager`), `pnpm install --frozen-lockfile`, then `pnpm check` (build, typecheck, lint, test, eval, ADR governance). `eval-report.json` is uploaded as a build artifact on every run.
-- **`docker-smoke`**: builds the `Dockerfile`, starts the container with the hardened production flags (read-only root, `cap-drop ALL`, named volume), proves `SIGTERM` during the first-boot seed leaves a recoverable empty data dir, then waits for `GET /api/health`, then verifies `GET /` and `POST /api/query` return `200` and tears the container down.
+Fulcrum has no authentication; read [Before you expose it](docs/OPERATIONS.md#before-you-expose-it) first. Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
-Run the Docker smoke test locally (requires Docker; first boot generates the Parquet dataset, so allow a minute or two):
+## License
 
-```bash
-scripts/docker-smoke.sh
-```
+[MIT](LICENSE). The license covers this project's code and documentation, not any data you load into it.
 
-Set `SKIP_BUILD=1` to reuse an existing `IMAGE_TAG` (default `fulcrum:smoke`), or `WAIT_TIMEOUT=<seconds>` to adjust the health wait. See [ADR-0014](./docs/adr/0014-continuous-integration-and-docker-smoke.md).
+Fulcrum is an independent project, not affiliated with or endorsed by the NBA, its teams or its players. Names are used only to identify them.
