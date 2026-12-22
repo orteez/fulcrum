@@ -7,6 +7,7 @@ import {
   type TeamMeta,
 } from '@fulcrum/core';
 import { UnknownEntityError } from '../errors.js';
+import { coveredAst, coveredPlugin, type DatasetCoverage } from './coverage.js';
 import { TenureIndex } from './tenure.js';
 
 /** Immutable id -> entity lookups over the dataset's teams and players. */
@@ -50,6 +51,7 @@ export class EntityIndex {
 
 /** Everything `query`, `chemistry` and `ribbons` resolve identically from a validated AST. */
 export interface QueryContext {
+  /** The AST SQL is generated from: unrecorded-flag filters already match nothing (ADR-0029). */
   ast: QueryAST;
   plugin: SportPlugin;
   subject: PlayerMeta;
@@ -68,7 +70,12 @@ export interface QueryContext {
  * `UnknownEntityError` (never a bare `Error`) so the API maps it once: unknown subject -> 400,
  * dangling team -> dataset fault.
  */
-export function resolveContext(index: EntityIndex, ast: QueryAST, datasetSport?: string): QueryContext {
+export function resolveContext(
+  index: EntityIndex,
+  ast: QueryAST,
+  datasetSport?: string,
+  coverage: DatasetCoverage = { seasons: [], recordedFlags: new Set() },
+): QueryContext {
   const plugin = getSportPlugin(ast.sport);
   if (datasetSport !== undefined && ast.sport !== datasetSport) {
     // Client input fault (400). Typed as an unknown player: no player of that sport exists in this dataset.
@@ -89,8 +96,8 @@ export function resolveContext(index: EntityIndex, ast: QueryAST, datasetSport?:
   }
   const gameIds = index.tenure.gameIds(subject, team.id);
   return {
-    ast,
-    plugin,
+    ast: coveredAst(ast, plugin, coverage),
+    plugin: coveredPlugin(plugin, coverage),
     subject,
     team,
     gameIds,

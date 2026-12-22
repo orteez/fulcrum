@@ -100,7 +100,7 @@ describe('sport-agnostic core boundary (ADR-0022)', () => {
   it('exposes the NBA module through the plugin registry and the regulation length from the plugin', () => {
     expect(getSportPlugin('nba')).toBe(NBAPlugin);
     expect(regulationDurationSec(NBAPlugin)).toBe(2880);
-    expect(NBA_GOLDEN_NL_CASES).toHaveLength(26);
+    expect(NBA_GOLDEN_NL_CASES).toHaveLength(31);
   });
 });
 

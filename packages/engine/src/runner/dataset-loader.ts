@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
 import type { PlayerMeta, TeamMeta } from '@fulcrum/core';
+import type { DatasetCoverage } from './coverage.js';
 import { TenureIndex } from './tenure.js';
 import { num, parseStringList, sqlEscape, str } from './util.js';
 
@@ -28,6 +29,7 @@ export interface LoadedDataset {
   players: PlayerMeta[];
   stats: DatasetStats;
   tenure: TenureIndex;
+  coverage: DatasetCoverage;
 }
 
 /**
@@ -138,10 +140,23 @@ export async function loadDataset(instance: DuckDBInstance, dataDir: string): Pr
       dateMin: str(statsRow?.['min_date']),
       dateMax: str(statsRow?.['max_date']),
     };
-    return { teams, players, stats, tenure: await loadTenure(setupConn) };
+    return { teams, players, stats, tenure: await loadTenure(setupConn), coverage: await loadCoverage(setupConn) };
   } finally {
     setupConn.closeSync();
   }
+}
+
+/** Seasons and context flags the data actually holds (ADR-0029). */
+async function loadCoverage(conn: DuckDBConnection): Promise<DatasetCoverage> {
+  const column = async (sql: string) => (await conn.runAndReadAll(sql)).getRowObjects().map((r) => str(r['v']));
+  return {
+    seasons: await column('SELECT DISTINCT season AS v FROM stints ORDER BY 1'),
+    recordedFlags: new Set(
+      await column(
+        'SELECT UNNEST(context_flags) AS v FROM stints UNION SELECT UNNEST(defense_context_flags) FROM stints',
+      ),
+    ),
+  };
 }
 
 /** Who was on which team in which game (ADR-0028), from the lineups of both sides. */

@@ -63,9 +63,9 @@ export function rollupLineups(rows: readonly LineupTotals[], roster: readonly Pl
  */
 export async function computeChemistry(deps: EndpointDeps, ast: QueryAST): Promise<ChemistryGraphData> {
   const startMs = performance.now();
-  const ctx = resolveContext(deps.index, ast, deps.sport);
+  const ctx = resolveContext(deps.index, ast, deps.sport, deps.coverage);
   const { team, teamPlayers } = ctx;
-  const sql = buildChemistrySql(ast, team.id, ctx.plugin, ctx.gameIds);
+  const sql = buildChemistrySql(ctx.ast, team.id, ctx.plugin, ctx.gameIds);
 
   const [offRes, defRes, shotsRes] = await Promise.all([
     deps.queryAll(sql.offense),

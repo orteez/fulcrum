@@ -44,7 +44,7 @@ const ast = (over: Partial<QueryAST> = {}): QueryAST =>
 
 describe('resolveContext (shared by query / chemistry / ribbons)', () => {
   it('resolves plugin, subject, team and roster once', () => {
-    const ctx = resolveContext(index, ast());
+    const ctx = resolveContext(index, ast(), undefined, { seasons: ['2025-26'], recordedFlags: new Set(['home']) });
     expect(ctx.plugin).toBe(NBAPlugin);
     expect(ctx.subject.id).toBe('a_one');
     expect(ctx.team.id).toBe('aaa');

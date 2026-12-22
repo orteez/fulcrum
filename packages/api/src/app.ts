@@ -402,7 +402,10 @@ export async function createServer(options: CreateServerOptions): Promise<Fulcru
         periodLabel: plugin.periodLabel,
         surface: plugin.surface,
         zones: plugin.zones,
-        contextFlags: plugin.contextFlags,
+        // Flags the data cannot answer are not offered (ADR-0029).
+        contextFlags: plugin.contextFlags.filter(
+          (f) => !f.requiresRecording || runner.coverage.recordedFlags.has(f.id),
+        ),
         metrics: plugin.metrics,
       },
       teams: runner.teams,

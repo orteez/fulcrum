@@ -46,10 +46,10 @@ export async function computeRibbons(
   requestedGameId?: string,
 ): Promise<StintRibbonData> {
   const startMs = performance.now();
-  const ctx = resolveContext(deps.index, ast, deps.sport);
+  const ctx = resolveContext(deps.index, ast, deps.sport, deps.coverage);
   const { plugin, subject, team, teamPlayers } = ctx;
   const regulationSec = regulationDurationSec(plugin);
-  const sql = new CohortSqlBuilder(ast, team.id, ctx.shortName, plugin, ctx.gameIds);
+  const sql = new CohortSqlBuilder(ctx.ast, team.id, ctx.shortName, plugin, ctx.gameIds);
 
   // The team's latest games with the Cohort A breakdown
   const seasonRes = await deps.queryAll(sql.seasonGames());

@@ -191,6 +191,14 @@ export async function validateExternalDataset(
     }
     const zones = plugin.zones.map((z) => lit(z.id)).join(', ');
     await check('error', 'unknown_zone', 'events', 'shot_zone not defined by the plugin', `SELECT event_id AS k FROM events WHERE event_type IN ('shot_2', 'shot_3') AND shot_zone NOT IN (${zones})`);
+    // A warning, not an error: the dataset still serves, but its zone chart and 3PA rate disagree.
+    for (const { eventType, isThree } of plugin.shotValueTypes ?? []) {
+      const wrong = plugin.zones.filter((z) => z.isThree !== isThree).map((z) => lit(z.id)).join(', ');
+      await check('warning', 'shot_value_zone_mismatch', 'events', `${eventType} shots sit in zones worth a different value`,
+        `SELECT event_id AS k FROM events WHERE event_type = ${lit(eventType)} AND shot_zone IN (${wrong})`);
+    }
+    await check('warning', 'event_flags_mismatch', 'events', 'context_flags differ from the parent stint (context filters would disagree between stints and shots)',
+      joined('list_sort(e.context_flags) <> list_sort(s.context_flags)'));
     await check('error', 'negative_value', 'events', 'value / expected_value must be finite and >= 0', 'SELECT event_id AS k FROM events WHERE NOT (value >= 0 AND expected_value >= 0 AND isfinite(value) AND isfinite(expected_value))');
 
     const limit = Math.max(1, Math.floor(options.sampleRows ?? 500));

@@ -9,6 +9,7 @@ export type FilterChipKind =
   | 'context'
   | 'range'
   | 'date_range'
+  | 'season'
   | 'min_possessions'
   | 'custom_filter';
 
@@ -153,6 +154,15 @@ export function astToFilterChips(
         removable: true,
         flippable: false,
       });
+    } else if (child.type === 'season') {
+      chips.push({
+        id: `season:${idx}`,
+        kind: 'season',
+        prefix: 'SEASON',
+        label: child.seasons.join(', '),
+        removable: true,
+        flippable: false,
+      });
     } else {
       chips.push({
         id: `custom:${idx}`,
@@ -200,6 +210,8 @@ function summarizeFilterNode(
       return formatRangeChip(node);
     case 'date_range':
       return formatDateChip(node);
+    case 'season':
+      return `season ${node.seasons.join(', ')}`;
     case 'not':
       return `NOT (${summarizeFilterNode(node.child, players, plugin)})`;
     case 'group':

@@ -5,7 +5,7 @@ import type { NlNeedsReason, NlParseState } from '../nl/compiler.js';
 export type { GoldenNlCase };
 
 /**
- * 26 golden natural-language evaluation cases verifying semantic compiler accuracy against the NBA
+ * 31 golden natural-language evaluation cases verifying semantic compiler accuracy against the NBA
  * plugin and the default synthetic roster. They live in the NBA module, not the generic compiler.
  */
 export const NBA_GOLDEN_NL_CASES: readonly GoldenNlCase[] = [
@@ -246,6 +246,61 @@ export const NBA_GOLDEN_NL_CASES: readonly GoldenNlCase[] = [
       withoutIds: [],
       minPossessions: 100,
       filter: { type: 'date_range', start: '2026-01-01' },
+    },
+  },
+  {
+    id: 'jokic_home_games',
+    query: 'Jokic with Murray at home',
+    expected: {
+      subjectPlayerId: 'nikola_jokic',
+      withIds: ['jamal_murray'],
+      withoutIds: [],
+      minPossessions: 100,
+      filter: { type: 'context', flag: 'home', value: true },
+    },
+  },
+  {
+    id: 'jokic_road_games',
+    query: 'Jokic on the road',
+    expected: {
+      subjectPlayerId: 'nikola_jokic',
+      withIds: [],
+      withoutIds: [],
+      minPossessions: 100,
+      filter: { type: 'context', flag: 'home', value: false },
+    },
+  },
+  {
+    id: 'jokic_season',
+    query: 'Jokic with Murray 2025-26 season',
+    expected: {
+      subjectPlayerId: 'nikola_jokic',
+      withIds: ['jamal_murray'],
+      withoutIds: [],
+      minPossessions: 100,
+      filter: { type: 'season', seasons: ['2025-26'] },
+    },
+  },
+  {
+    id: 'jokic_two_seasons',
+    query: 'Jokic in 2024-25 and 2025-26',
+    expected: {
+      subjectPlayerId: 'nikola_jokic',
+      withIds: [],
+      withoutIds: [],
+      minPossessions: 100,
+      filter: { type: 'season', seasons: ['2024-25', '2025-26'] },
+    },
+  },
+  {
+    id: 'jokic_excluding_season',
+    query: 'Jokic excluding the 2024-25 season',
+    expected: {
+      subjectPlayerId: 'nikola_jokic',
+      withIds: [],
+      withoutIds: [],
+      minPossessions: 100,
+      filter: { type: 'not', child: { type: 'season', seasons: ['2024-25'] } },
     },
   },
   {

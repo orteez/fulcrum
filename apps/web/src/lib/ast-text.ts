@@ -1,5 +1,6 @@
 import {
   astToFilterChips,
+  isNlSeason,
   NBAPlugin,
   type FilterNode,
   type PlayerMeta,
@@ -12,6 +13,7 @@ const CONTEXT_PHRASES: Record<string, { true?: string; false?: string }> = {
   garbage_time: { true: 'garbage time', false: 'non-garbage' },
   clutch: { true: 'clutch', false: 'non-clutch' },
   playoffs: { true: 'playoffs', false: 'regular season' },
+  home: { true: 'home games', false: 'away games' },
   b2b: { true: 'b2b' },
   rest_adv: { true: 'rest advantage' },
   vs_top10_def: { true: 'vs top 10 defense' },
@@ -42,6 +44,12 @@ function phraseForFilter(node: FilterNode): string | null {
     }
     case 'date_range':
       return node.start && !node.end ? `since ${node.start}` : null;
+    case 'season':
+      return node.seasons.every((s) => isNlSeason(s)) ? `${node.seasons.join(' and ')} season` : null;
+    case 'not':
+      return node.child.type === 'season' && node.child.seasons.every((s) => isNlSeason(s))
+        ? `excluding ${node.child.seasons.join(' and ')} season`
+        : null;
     default:
       return null;
   }
